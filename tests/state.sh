@@ -370,6 +370,29 @@ t_revise() {   # accept of a NEEDS_UPDATE item keeps its place and what the draf
   draft R10; edit drafts/R10.json '.item.id = "R11"'; no "must have item.id R10" accept R10
 }
 
+# ---- rollback of merges, next after a requeue, the loop's status between runs ---------------------
+put() { mkdir -p "$(dirname "$1/$2")"; printf '%s\n' "$3" > "$1/$2"; git -C "$1" add "$2"; git -C "$1" commit -qm "$4"; }   # $1 = checkout, $2 = file, $3 = content, $4 = message
+holds() { checks=$((checks + 1)); [ -e "$1" ] || fail "missing: $1"; }
+gone_from() { checks=$((checks + 1)); [ ! -e "$1" ] || fail "should not be there: $1"; }
+refs() { git rev-parse HEAD; git status --porcelain; git for-each-ref; git worktree list; }
+two_tasks() {   # R01 with two tasks that ran at the same time, both merged into _int
+  working; local i=$S/wt/_int; "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; "$L" wt T2 > /dev/null
+  put "$S/wt/T1" src/a.x a t1; put "$S/wt/T2" src/b.x b t2; git -C "$i" merge -q --no-ff -m m1 lbo/R01/T1; git -C "$i" merge -q --no-ff -m m2 lbo/R01/T2
+}
+undone() { gone_from src/a.x; gone_from src/b.x; same "" "$(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; }
+t_rollback_merges() {
+  two_tasks; ok land ff; ok rollback R01; undone; same 'Revert "R01: one"' "$(git log -1 --format=%s)" "the subject"; same "$(git rev-parse 'lbo/R01^{commit}')" "$(git rev-parse HEAD^)" "the commit before the undoing one"
+  for i in $(git log -1 --format=%b | grep -oE '[0-9a-f]{40}'); do git merge-base --is-ancestor "$i" HEAD || fail "the message names $i, which is on no branch"; done
+  two_tasks; put . late.x later later; git -C "$S/wt/_int" merge -q --no-ff -m "main by hand" main; ok land ff; put . after.x after after; ok rollback R01; undone; holds late.x; holds after.x
+  two_tasks; ok land squash "R01 in one"; put . after.x after after; ok rollback R01; undone; holds after.x
+}
+t_rollback_conflict() {   # refused, and the checkout is as before
+  two_tasks; ok land ff; put . src/a.x changed later; local was; was=$(refs); no "conflicts with later work" rollback R01; same "$was" "$(refs)" "branches and checkout"
+  [ ! -e .git/REVERT_HEAD ] || fail "a revert is still under way"; same changed "$(cat src/a.x)" "the later work"
+  two_tasks; ok land ff; was=$(refs); mkdir -p "$T/hooks"; printf '#!/bin/sh\nexit 1\n' > "$T/hooks/prepare-commit-msg"; chmod +x "$T/hooks/prepare-commit-msg"
+  git config core.hooksPath "$T/hooks"; no "could not commit" rollback R01; same "$was" "$(refs)" "after a commit that failed"
+}
+
 ran=0
 for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do
   [ "${ONLY:-$t}" = "$t" ] || continue

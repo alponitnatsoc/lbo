@@ -1355,8 +1355,13 @@ EOT
       --reset) [ "$(git -C "$r" rev-parse HEAD)" = "$after" ] || die "commits were added after $id${later:+ (landed later:$later)}; use: lbo.sh rollback $id"
                [ -z "$(git -C "$r" for-each-ref --contains "$after" refs/remotes)" ] || die "$id was already pushed, and --reset would rewrite shared history; use: lbo.sh rollback $id"
                git -C "$r" reset -q --keep "$before" ;;
-      revert)  git -C "$r" revert --no-edit "$before..$after" >/dev/null 2>&1 || { git -C "$r" revert --abort 2>/dev/null || true
-                 die "reverting $id conflicts with later work${later:+ (landed later:$later)}; roll those back first, or resolve it by hand"; } ;;
+      revert)  # The whole difference as one commit: git cannot revert merges one by one, and main may have been merged in by hand.
+               what=$(jq -r --arg id "$id" '.items[] | select(.id == $id) | "\($id)\(if .title then ": \(.title)" else "" end)" | gsub("\\s+"; " ")' "$bl")
+               whole=$(git -C "$r" commit-tree "$after^{tree}" -p "$before" -m "$what") || die "git could not prepare the revert of $id; nothing was changed"
+               git -C "$r" revert --no-commit "$whole" >/dev/null 2>&1 || { git -C "$r" reset -q --merge || true
+                 die "reverting $id conflicts with later work${later:+ (landed later:$later)}; roll those back first, or resolve it by hand"; }
+               git -C "$r" commit -q --no-verify --allow-empty -m "Revert \"$what\"" -m "This undoes $before..$after." || { git -C "$r" reset -q --merge || true
+                 die "git could not commit the revert of $id; nothing was changed"; } ;;
       *) die "usage: lbo.sh rollback <id> [--reset]" ;;
     esac
     core rolled-back -- "$id"
