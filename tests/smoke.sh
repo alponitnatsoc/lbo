@@ -8,9 +8,9 @@ export LC_ALL=C
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
-# What the README describes: commands, roles, closing steps, reference files, and every rule an agent follows
+# What the guides (docs/) describe: commands, roles, closing steps, reference files, and every rule an agent follows
 # (SKILL.md and references/ without the version line, the role contracts, the brief text, the script header,
-# the config keys). Any change to these fails the smoke test, and so every push, until the README is reviewed.
+# the config keys). Any change to these fails the smoke test, and so every push, until the guides are reviewed.
 DOCS_SRC="SKILL.md references templates/config.json scripts/lbo.sh"
 fingerprint() {
   { grep -o '^  [a-z][a-z-]*)' "$L"; grep '^ROLES=' "$L"; grep -o 'TESTS VERIFY REVIEW DOCS LAND CLOSED' "$L" | head -1
@@ -18,9 +18,9 @@ fingerprint() {
     sed -n '/^contract() {/,/^}/p' "$L"; sed -n '/^  brief)/,/^    ;;/p' "$L"; sed -n '2,/^set -eu/p' "$L"
     jq -r 'paths | join(".")' "$SKILL/templates/config.json"; } | cksum | cut -d' ' -f1
 }
-if [ "${1:-}" = --stamp ]; then   # run only after reviewing the README against the changes the failure listed
-  sed -i.bak -E "s/<!-- (diagrams|docs)-checked: [0-9]* -->/<!-- docs-checked: $(fingerprint) -->/" "$SKILL/README.md" && rm "$SKILL/README.md.bak"
-  echo "README marked as reviewed against the current rules, commands, roles, steps and config"; exit 0
+if [ "${1:-}" = --stamp ]; then   # run only after reviewing docs/ against the changes the failure listed
+  sed -i.bak -E "s/<!-- (diagrams|docs)-checked: [0-9]* -->/<!-- docs-checked: $(fingerprint) -->/" "$SKILL/docs/how-it-works.md" && rm "$SKILL/docs/how-it-works.md.bak"
+  echo "Guides marked as reviewed against the current rules, commands, roles, steps and config"; exit 0
 fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
@@ -40,37 +40,49 @@ for ref in $(grep -o 'references/[a-z-]*\.md' "$SKILL/SKILL.md" | sort -u); do [
 pass "syntax, templates, frontmatter"
 
 # Documentation must match the scripts. Fix the docs (or the script) rather than relaxing a check.
-D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); readme=$(cat "$D/README.md")
+D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); usage=$(cat "$D/docs/usage.md")
+people=$(cat "$D"/README.md "$D"/CONTRIBUTING.md "$D"/AGENTS.md "$D"/docs/*.md)
 cmds=$(grep -o '^  [a-z][a-z-]*)' "$L" | tr -d ' )' | sort -u)
-for c in $(printf '%s\n%s\n' "$agent" "$readme" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
+for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
   printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo.sh $c' is mentioned but is not a command"
 done
 for c in $cmds; do
   sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
   printf '%s\n' "$agent" | grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
-  printf '%s\n' "$readme" | grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" || fail "docs: README.md does not mention lbo.sh $c"
+  printf '%s\n' "$usage" | grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" || fail "docs: docs/usage.md does not mention lbo.sh $c"
 done
 for f in "$D"/references/*.md; do
   n=references/$(basename "$f")
   grep -q "$n" "$D/SKILL.md" || fail "docs: $n is not in the reading table of SKILL.md"
-  grep -q "$n" "$D/README.md" || fail "docs: $n is not in the repository layout of README.md"
+  grep -q "$n" "$D/CONTRIBUTING.md" || fail "docs: $n is not in the repository layout of CONTRIBUTING.md"
 done
-for k in $(jq -r 'keys[]' "$D/templates/config.json"); do grep -q "\`$k\`" "$D/README.md" || fail "docs: config key $k is not explained in README.md"; done
+for k in $(jq -r 'keys[]' "$D/templates/config.json"); do grep -q "\`$k\`" "$D/docs/setup.md" || fail "docs: config key $k is not explained in docs/setup.md"; done
 for r in $(grep '^ROLES=' "$L" | cut -d'"' -f2); do
-  grep -qi "^| .*$r" "$D/README.md" && grep -qi "^| .*$r" "$D/references/roles.md" || fail "docs: role $r is missing from a roles table (README.md, references/roles.md)"
+  grep -qi "^| .*$r" "$D/docs/how-it-works.md" && grep -qi "^| .*$r" "$D/references/roles.md" || fail "docs: role $r is missing from a roles table (docs/how-it-works.md, references/roles.md)"
 done
 v=$(grep -m1 'version:' "$D/SKILL.md" | tr -dc '0-9.')
 grep -q "^## \[$v\]" "$D/CHANGELOG.md" || [ "$(grep -m2 -c '^## \[Unreleased\]' "$D/CHANGELOG.md")" = 1 ] || fail "docs: CHANGELOG.md has no entry for version $v"
 grep -q -- "--branch v$v" "$D/README.md" || grep -q '^## \[Unreleased\]' "$D/CHANGELOG.md" || fail "docs: the version pin example in README.md is not v$v"
-diagrams=$(awk '/^```mermaid/{m=1; next} /^```/{m=0} m' "$D/README.md")
+diagrams=$(awk '/^```mermaid/{m=1; next} /^```/{m=0} m' "$D/docs/how-it-works.md")
 for w in TESTS VERIFY REVIEW DOCS LAND CLOSED Analyst Architect Worker Validator Verifier Diagnostician Backlog request; do
-  printf '%s\n' "$diagrams" | grep -qi "$w" || fail "docs: the README diagrams do not show $w"
+  printf '%s\n' "$diagrams" | grep -qi "$w" || fail "docs: the diagrams in docs/how-it-works.md do not show $w"
 done
-if [ "$(grep -o 'docs-checked: [0-9]*' "$D/README.md" | tr -dc '0-9')" != "$(fingerprint)" ]; then
-  c=$(git -C "$D" log -1 --format=%h -E -G'(docs|diagrams)-checked' -- README.md 2>/dev/null || true)
-  [ -z "$c" ] || { echo "Changed since the README was last reviewed ($c):"; git -C "$D" diff --stat "$c" -- $DOCS_SRC 2>/dev/null | sed 's/^/  /'; }
-  fail "docs: agent rules, commands, roles, steps or config changed since the README was last reviewed. Update the README where it describes them (both diagrams, the roles and command tables, config keys, troubleshooting) and the CHANGELOG, then run: tests/smoke.sh --stamp"
+if [ "$(grep -o 'docs-checked: [0-9]*' "$D/docs/how-it-works.md" | tr -dc '0-9')" != "$(fingerprint)" ]; then
+  c=$(git -C "$D" log -1 --format=%h -E -G'(docs|diagrams)-checked' -- docs/how-it-works.md 2>/dev/null || true)
+  [ -z "$c" ] || { echo "Changed since the guides were last reviewed ($c):"; git -C "$D" diff --stat "$c" -- $DOCS_SRC 2>/dev/null | sed 's/^/  /'; }
+  fail "docs: agent rules, commands, roles, steps or config changed since the guides were last reviewed. Update docs/ where it describes them (both diagrams, the roles and command tables, config keys, troubleshooting) and the CHANGELOG, then run: tests/smoke.sh --stamp"
 fi
+anchors() {   # the link targets GitHub makes from a file's headings
+  awk '/^```/{c=!c; next} !c && /^#+ /' "$1" | sed -E 's/^#+ //' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 _-]//g; s/ /-/g'
+}
+for f in "$D"/*.md "$D"/docs/*.md; do
+  for link in $(grep -oE '\]\([^) ]+\)' "$f" | sed 's/^](//; s/)$//' | grep -v '^[a-z]*:' | sort -u); do
+    to=${link%%#*}; at=""; case $link in *'#'*) at=${link#*#} ;; esac
+    if [ -n "$to" ]; then to=$(dirname "$f")/$to; else to=$f; fi
+    [ -e "$to" ] || fail "docs: ${f#"$D"/} links to $link, which does not exist"
+    [ -z "$at" ] || anchors "$to" | grep -qx -- "$at" || fail "docs: ${f#"$D"/} links to $link, but that heading does not exist"
+  done
+done
 pass "documentation matches the scripts"
 
 mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
