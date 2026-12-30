@@ -133,6 +133,46 @@ t_lock_holder() {   # a lock of the calling lbo command stays; one whose process
   ln -s "$other" "$LBO_HOME/.lock"; ok loop note reused; kill -0 "$other" || fail "the other program should still run"
   rm -f "$T/hold"; wait "$other" || true; clean_up_left "a reused process id"; is "$S/board.json" '.loop.note == "reused"'
 }
+# Commands of the system that answer as a sandbox does: `ps` fails. Process 1 cannot be signalled by a normal user either.
+sandboxed() { mkdir -p "$T/sandbox"; printf '#!/bin/sh\necho "ps: Operation not permitted" >&2; exit 1\n' > "$T/sandbox/ps"; chmod +x "$T/sandbox/ps"; PATH=$T/sandbox:$PATH "$@"; }
+t_sandbox() {   # what a sandbox does not let lbo ask about counts as alive: its lock, its task and its check stay
+  working; ln -s 1 "$LBO_HOME/.lock"; echo '{"rate_limits":{"five_hour":{"used_percentage":33}}}' > "$T/in"; sandboxed ok statusline < "$T/in"
+  same 1 "$(readlink "$LBO_HOME/.lock")" "the lock of a process that may not be signalled"; rm -f "$LBO_HOME/.lock"
+  ok start T1; edit board.json '.tasks[0].owner = "1|x"'; sandboxed ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  local run=$S/logs/R01-x.log.run; : > "$S/logs/R01-x.log"
+  jq -n --arg log "$S/logs/R01-x.log" --argjson now "$(date +%s)" '{pid: 1, pg: 1, name: "R01-x", cwd: "/", log: $log, start: $now, max: 30, usual: null}' > "$run"
+  ok watch; says "RUNNING R01-x"; [ -f "$run" ] || fail "watch deleted the record of a check that runs"
+  ok status; [ -f "$run" ] || fail "status deleted the record of a check that runs"
+  sleep 0 & local gone=$!; wait; edit board.json ".tasks[0].owner = \"$gone|x\""; sandboxed ok recover; is "$S/board.json" '.tasks[0].status == "READY"'   # certainly gone
+  ok start T1; edit board.json ".tasks[0].owner = \"$$|another start\""; ok recover; is "$S/board.json" '.tasks[0].status == "READY"'   # the number belongs to another program now
+}
+t_no_kill_program() {   # some small Linux images have no `kill` program: a dead lock is still found
+  working; sleep 0 & local gone=$! c; wait; rm -rf "$T/few"; mkdir "$T/few"; for c in sh ps; do ln -s "$(command -v "$c")" "$T/few/$c"; done
+  ln -s "$gone" "$LBO_HOME/.lock"; checks=$((checks + 1))
+  PATH=$T/few "$LBO_CORE" reading --home "$LBO_HOME" --project "$S" --lane "$S" --root "$T/repo" --runtime claude --used 5 --keep yes -- > "$T/out" 2>&1 || fail "reading ended with $?"
+  clean_up_left "a dead lock without a kill program"; is "$LBO_HOME/accounts/claude-0.reading.json" '.used_pct == 5'
+}
+t_busy() {   # another command writes for long: a waiting loop tries again; any other failure still ends it
+  working; mkdir -p "$T/other"; : > "$T/other/hold"; (cd "$T/other" && exec sh -c ": lbo; $HOLD") & local holder=$! i loop rc=0
+  ln -s "$holder" "$LBO_HOME/.lock"; LBO_LOCK_WAIT_MS=50 "$L" loop wake > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "the exit code of a busy lock"; rm -f "$LBO_HOME/.lock" "$T/second"
+  cat > "$T/session" <<X
+#!/bin/sh
+if [ -e "$T/second" ]; then exec "$L" loop "done" finished; fi
+: > "$T/second"; "$L" loop wait 1700000000 && ln -s "$holder" "$LBO_HOME/.lock"
+X
+  chmod +x "$T/session"; : > "$T/out"
+  LBO_LOCK_WAIT_MS=50 LBO_CMD=$T/session LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1 & loop=$!
+  for i in $(seq 1 100); do ! grep -q 'trying again' "$T/out" || break; kill -0 "$loop" 2>/dev/null || break; sleep 0.1; done
+  rm -f "$LBO_HOME/.lock" "$T/other/hold"; rc=0; wait "$loop" || rc=$?; wait "$holder" || true; same 0 "$rc" "loop.sh while the lock was busy"; is "$S/board.json" '.loop.status == "DONE" and .loop.note == "finished"'
+  working; ok loop wait; echo '{"ledger_pct": "a"}' > "$LEDGER"; checks=$((checks + 1)); if LBO_CMD=false LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1; then fail "a damaged ledger should end the loop"; fi; says "ledger_pct"
+}
+t_refused_write() {   # a folder that refuses a file: nothing changes, and other projects go on
+  [ "$(id -u)" != 0 ] || return 0   # nothing refuses root
+  working; chmod 500 "$LBO_HOME/accounts"; no "cannot write" start T1; ! grep -q IN_PROGRESS "$T/out" || fail "a refused start says that the task runs"
+  is "$S/board.json" '.tasks[0].status == "READY"'; clean_up_left "a refused write"
+  git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; ok status; ok request "a wish"
+  cd "$T/repo"; chmod 700 "$LBO_HOME/accounts"; ok start T1; says "T1 IN_PROGRESS"; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+}
 t_deleted_project() {   # an interrupted change of a project folder that was deleted since: its other files are finished, the folder stays away
   working; local gone=$S rc=0; LBO_STOP_AFTER_WRITES=1 "$L" start T1 > "$T/out" 2>&1 || rc=$?; same 137 "$rc" "start stopped after its journal"
   is "$LBO_HOME/.unfinished.json" 'keys | length == 2'; rm -rf "$gone"; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base
@@ -232,6 +272,10 @@ t_next() {
   is "$S/board.json" ".feature | .id == \"R01\" and .base == \"$(git rev-parse HEAD)\" and .land == \"ff\" and .gate == \"WORK\" and .path == \"serial\" and .writes == [\"src/**\"] and .checks == [\"make test\"]"
   is "$S/backlog.json" '[.items[].status] == ["ACTIVE", "PENDING", "PENDING"]'; no "still on the board" next; no "still on the board" next R03
   fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].status = "ACTIVE"'; no "already ACTIVE" next R01; ok next; is "$S/board.json" '.feature.id == "R03"'   # two may be ACTIVE
+  fresh; ok backlog import "$ITEMS"; ok start R09 analyst; ok next R01; ok finish R09 analyst DONE 2; is "$LEDGER" '.ledger_pct == 2'   # started before any requirement
+  closing; ok close; ok start R09 analyst; ok start D1 decider; ok next R03; is "$S/board.json" '[.steps[].id] == ["R09", "D1"]'   # steps for what comes next go on
+  no "R03 is still on the board" next R02; ok finish R09 analyst DONE 2; echo 'Decision: yes' > "$S/findings/decision-D1.md"; ok finish D1 decider DONE 1; is "$S/decisions.jsonl" '.id == "D1" and .decision == "yes"'
+  working; ok tasks drop T2; ok tasks drop T1; ok start R01 validator; edit board.json '.feature.gate = "CLOSED"'; no "still on the board" next R03   # a step of an open requirement
   fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2].reverify = ["R01"]'; ok next R03; is "$S/board.json" '.feature.checks == ["make test"]'
 }
 t_tasks() {
@@ -244,6 +288,7 @@ t_tasks() {
   echo '{"id":"T5","title":"file","writes":["f"],"role":"worker"}' > "$T/in"; ok tasks "$T/in"; sed 's/T5/T6/' "$T/in" > "$T/in2"; ok tasks - < "$T/in2"; is "$S/board.json" '[.tasks[].id] == ["T1", "T5", "T6"]'
 }
 t_start_finish() {
+  working; edit board.json '.tasks[0].fix = 4'; ok start T1 architect; ok finish T1 architect DONE; ok tasks '{"id":"T1","title":"again","writes":["x"],"role":"worker","fix":4}'; ok start T1   # a new row keeps the review
   working; ok start T1; ok finish T1 FAILED; no "T2 waits on unfinished tasks: T1" start T2   # FAILED is not DONE
   working; edit board.json '.tasks[0].fix = 4'; no "fix round 4" start T1; ok start T1 architect; ok finish T1 architect FAILED   # only a DONE review counts
   is "$S/board.json" '.steps == [] and .tasks[0].arch_review != true'; no "fix round 4" start T1
@@ -279,6 +324,12 @@ t_close() {
   closing; edit board.json '.tasks[1].status = "PAUSED"'; no "unfinished tasks" close
   closing; edit board.json '.loop.autonomy = "decide"'; ok close; is "$S/board.json" '.loop.status == "RUN"'   # unattended, and more can start
 }
+t_close_ended() {   # closing frees the board; what was rolled back or replaced meanwhile does not become DONE
+  local status; for status in ROLLED_BACK REPLACED; do
+    closing; edit backlog.json ".items[0].status = \"$status\""; ok close; says "item stays $status"
+    is "$S/backlog.json" ".items[0] | .status == \"$status\" and (has(\"result\") | not)"; is "$S/board.json" '.tasks == []'; same 2 "$(grep -c . "$S/archive.jsonl")" "archived tasks"; ok next R03
+  done
+}
 t_backlog() {
   fresh; no "needs a title" backlog import '[{"id":"R01"}]'; no "in the backlog already" backlog import '[{"id":"R01","title":"x"},{"id":"R01","title":"x"}]'; no "PENDING or DONE" backlog import '[{"id":"R01","title":"x","status":"ACTIVE"}]'
   no "land is" backlog import '{"land":"push","items":[]}'; ok backlog import "$ITEMS"; ok backlog import '[{"id":"R04","title":"four","status":"DONE"}]'; is "$S/backlog.json" '(.items | length) == 4 and .land == "ff" and .items[3].status == "DONE"'
@@ -291,6 +342,26 @@ t_backlog() {
 t_park() {   # also before the requirement has a worktree, where park stopped without a word up to 0.8.1
   working; [ ! -d "$S/wt/_int" ] || fail "this needs a requirement without a worktree"; ok park why; says "parked R01: why"; is "$S/board.json" '.feature.id == "" and .tasks == []'
   is "$S/parked/R01.board.json" '[.tasks[].id] == ["T1", "T2"]'; is "$S/backlog.json" '.items[0] | .status == "PARKED" and .parked.reason == "why"'
+}
+t_park_work() {   # park removes every worktree, so it first keeps what is unfinished in each of them
+  working; local w; w=$("$L" wt T1); ok start T1; echo b > "$w/a"; mkdir -p "$w/src"; echo new > "$w/src/a.x"; echo out > "$w/built"; ok finish T1 PAUSED
+  git -C "$w" checkout -q --detach; no "nothing was removed" park why; [ -d "$w" ] || fail "a refused park removed a worktree"; git -C "$w" checkout -q lbo/R01/T1
+  mkdir -p .git/hooks; printf '#!/bin/sh\nexit 1\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; no "git refused" park why; [ -d "$w" ] || fail "a refused park removed a worktree"; rm .git/hooks/pre-commit
+  ok park why; says "kept on lbo/R01/T1"; says "not kept from T1 (untracked, e.g. build output): built"; [ ! -d "$w" ] || fail "the worktree should be gone"
+  same "WIP T1 (parked): why" "$(git log -1 --format=%s lbo/R01/T1)" "the commit"; same "b new" "$(git show lbo/R01/T1:a | tr '\n' ' ')$(git show lbo/R01/T1:src/a.x)" "the files on the branch"
+}
+t_park_status() {   # what is done or has landed cannot be parked, and nothing is touched; an ended one only frees the board
+  local w status; working; w=$("$L" wt _int); echo b > "$w/a"; edit backlog.json '.items[0].status = "DONE"'; no "nothing to park" park why
+  edit backlog.json '.items[0].status = "ACTIVE" | .items[0].checkpoint = {before: "x"}'; no "has landed" park why; same b "$(cat "$w/a")" "the file in the worktree"; same base "$(git log -1 --format=%s lbo/R01/integration)" "the branch"
+  for status in REPLACED REMOVED ROLLED_BACK NEEDS_UPDATE; do
+    working; edit backlog.json ".items[0].status = \"$status\""; ok park why; says "It stays $status"; is "$S/backlog.json" ".items[0] | .status == \"$status\" and (has(\"parked\") | not)"; is "$S/board.json" '.feature.id == "" and .tasks == []'
+  done
+  working; for w in one two three; do edit board.json ".mine = \"$w\""; ok park "$w"; ok backlog requeue R01; ok next R01; done   # each earlier board stays
+  same "three one two" "$(jq -r .mine "$S/parked/R01.board.json" "$S/parked/R01.board-1.json" "$S/parked/R01.board-2.json" | tr '\n' ' ' | sed 's/ $//')" "the parked boards"
+  ok park x; edit backlog.json '.items[0].checkpoint = {before: "x"}'; no "lbo.sh rollback R01" backlog requeue R01   # parked by 0.8.1 after it had landed
+}
+t_no_program() {   # without the Rust program, a command that needs it fails
+  working; local LBO_CORE=$T/none; export LBO_CORE; no "Rust program" loop runtime; no "Rust program" usage 5; no "Rust program" loop run
 }
 t_revise() {   # accept of a NEEDS_UPDATE item keeps its place and what the draft does not mention
   working; ok park x; draft R09; ok accept R09; is "$S/backlog.json" '.items[2] | .id == "R03" and .status == "NEEDS_UPDATE"'; no "NEEDS_UPDATE" next R03; no "revise it through add" backlog requeue R03

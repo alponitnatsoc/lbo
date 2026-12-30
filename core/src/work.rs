@@ -286,6 +286,7 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         match books.board.task_mut(&task.id) {
             Some(old) => {
                 task.attempts = task.attempts.max(old.attempts);
+                task.arch_review = task.arch_review.or(old.arch_review);
                 task.handoff = task.handoff.or(old.handoff.take());
                 *old = task;
             }

@@ -18,6 +18,7 @@ mod ledger;
 mod locate;
 mod model;
 mod paths;
+mod process;
 mod report;
 mod requirement;
 mod stale;
@@ -30,7 +31,6 @@ use std::fmt::Display;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use args::Args;
 
@@ -46,7 +46,7 @@ impl Failure {
     }
 }
 
-/// Commands add their text to `out`, so what was found before a failure is still shown.
+/// Commands add their text to `out`; `main` decides what of it is shown after a failure.
 fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<ExitCode, Failure> {
     let command = given.next().unwrap_or_default();
     if command == "lock" {
@@ -92,13 +92,19 @@ fn lock(pid: Option<String>) -> Result<ExitCode, Failure> {
     let pid = pid.and_then(|pid| pid.parse().ok());
     let home = std::env::var_os("LBO_HOME").map(PathBuf::from);
     let (Some(pid), Some(home)) = (pid, home) else { return Err(Failure::new(2, "usage: lbo-core lock <pid>, with LBO_HOME set")) };
-    store::take_lock(&home, pid, Duration::from_secs(60))?;
+    store::take_lock(&home, pid, store::patience())?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     let mut out = String::new();
     let result = run(std::env::args().skip(1), &mut out);
+    // A command that failed changed nothing, so it must not say what it was about to change. These only read, or list
+    // before they refuse what the person has to agree to first.
+    let shows_anyway = ["status", "report", "stale", "accept"];
+    if result.is_err() && !std::env::args().nth(1).is_some_and(|command| shows_anyway.contains(&command.as_str())) {
+        out.clear();
+    }
     // The reader may have closed the pipe already (`lbo status | head -1`); that is not an error.
     let _ = std::io::stdout().write_all(out.as_bytes());
     match result {

@@ -12,8 +12,11 @@ SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
 # (SKILL.md and references/ without the version line, the role contracts, the brief text, the script header,
 # the config keys). Any change to these fails the smoke test, and so every push, until the guides are reviewed.
 DOCS_SRC="SKILL.md references templates/config.json scripts/lbo.sh"
+commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`
+  grep -o '^  [a-z][a-z|-]*)' "$L" | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
+}
 fingerprint() {
-  { grep -o '^  [a-z][a-z-]*)' "$L"; grep '^ROLES=' "$L"; grep -o 'TESTS VERIFY REVIEW DOCS LAND CLOSED' "$L" | head -1
+  { commands; grep '^ROLES=' "$L"; grep -o 'TESTS VERIFY REVIEW DOCS LAND CLOSED' "$L" | head -1
     ls "$SKILL/references"; grep -hv '^  version:' "$SKILL/SKILL.md"; cat "$SKILL"/references/*.md
     sed -n '/^contract() {/,/^}/p' "$L"; sed -n '/^  brief)/,/^    ;;/p' "$L"; sed -n '2,/^set -eu/p' "$L"
     jq -r 'paths | join(".")' "$SKILL/templates/config.json"; } | cksum | cut -d' ' -f1
@@ -42,7 +45,7 @@ pass "syntax, templates, frontmatter"
 # Documentation must match the scripts. Fix the docs (or the script) rather than relaxing a check.
 D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); usage=$(cat "$D/docs/usage.md")
 people=$(cat "$D"/README.md "$D"/CONTRIBUTING.md "$D"/AGENTS.md "$D"/docs/*.md)
-cmds=$(grep -o '^  [a-z][a-z-]*)' "$L" | tr -d ' )' | sort -u)
+cmds=$(commands)
 for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
   printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo.sh $c' is mentioned but is not a command"
 done
@@ -87,7 +90,7 @@ pass "documentation matches the scripts"
 
 mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
 "$T/bin/lbo" help | grep -q 'loop-budgeted orchestration v' || fail "lbo started through a link should find the skill"
-for c in $(grep -o '^  [a-z][a-z-]*)' "$L" | tr -d ' )'); do
+for c in $cmds; do
   "$L" help | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
 done
 "$L" help exec | grep -q '^lbo exec \[-n N\]' || fail "lbo help <command>"

@@ -44,6 +44,9 @@ impl Folders {
     pub fn draft(&self, name: &str) -> PathBuf {
         self.project.join("drafts").join(name)
     }
+    pub fn parked(&self, name: &str) -> PathBuf {
+        self.project.join("parked").join(format!("{name}.json"))
+    }
     pub fn requirement(&self, id: &str) -> PathBuf {
         self.project.join("reqs").join(format!("{id}.md"))
     }

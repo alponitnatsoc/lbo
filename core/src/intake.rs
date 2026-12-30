@@ -340,6 +340,10 @@ fn requeue(folders: &Folders, id: &str, out: &mut String) -> Result<(), Failure>
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
     match &item.status {
+        // Parked after it had landed, by 0.8.1: requeue would drop the checkpoint, the only way to undo the landing.
+        Some(ItemStatus::Parked) if item.checkpoint.is_some() => {
+            return refuse(format!("{id} has landed; undo that first: lbo.sh rollback {id}"));
+        }
         Some(ItemStatus::Parked | ItemStatus::RolledBack) => {}
         Some(ItemStatus::NeedsUpdate) => return refuse(format!("{id} is NEEDS_UPDATE: revise it through add {id}, then lbo.sh accept {id}")),
         status => return refuse(format!("{id} is {}; only a PARKED or ROLLED_BACK item goes back to PENDING", shown(&status.as_ref().map(name)))),

@@ -2,12 +2,12 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
 use crate::folders::Folders;
 use crate::model;
+use crate::process::is_gone;
 use crate::time::{Minutes, Seconds};
 
 #[derive(Deserialize)]
@@ -49,9 +49,9 @@ pub fn running(folders: &Folders, now: Seconds) -> Vec<Check> {
     for path in paths {
         // An unreadable record may be one that is being written at this moment: leave it alone.
         let Ok(record) = model::read::<Record>(&path) else { continue };
-        let watchdog = if is_alive(record.pid) {
+        let watchdog = if !is_gone(&record.pid.to_string()) {
             Watchdog::Alive
-        } else if is_alive(record.pg) {
+        } else if !is_gone(&record.pg.to_string()) {
             Watchdog::Gone
         } else {
             let _ = fs::remove_file(&path); // another command may have deleted it first
@@ -69,10 +69,4 @@ pub fn running(folders: &Folders, now: Seconds) -> Vec<Check> {
         });
     }
     checks
-}
-
-/// Uses the `kill` command, because asking the system directly needs `unsafe` code or another package.
-fn is_alive(pid: u32) -> bool {
-    let answer = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status();
-    answer.is_ok_and(|status| status.success())
 }

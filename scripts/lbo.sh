@@ -111,7 +111,7 @@ core() {   # $1 = command, then options, --, and what the user typed. The projec
 lock() {
   local h; need_core; h=$(readlink "$LBO_HOME/.lock" 2>/dev/null || true)
   [ -z "$h" ] || [ "${LBO_LOCK:-}" != "$h" ] || return 0
-  LBO_HOME=$LBO_HOME "$CORE" lock $$ || exit 1
+  LBO_HOME=$LBO_HOME "$CORE" lock $$ || exit $?
   export LBO_LOCK=$$; trap '[ "$(readlink "$LBO_HOME/.lock" 2>/dev/null)" != "$$" ] || rm -f "$LBO_HOME/.lock"' EXIT
 }
 now_s() { echo "${LBO_NOW:-$(date +%s)}"; }   # the time in seconds; LBO_NOW fixes it for tests/core.sh
@@ -226,9 +226,18 @@ owner_proc() {   # "pid|start time" of the claude or codex process this command 
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
   done
 }
+# True only when the system says there is no such process: a sandbox may refuse to signal one that lives. The Rust program
+# has the same rule (core/src/process.rs).
+gone() {
+  case $( (LC_ALL=C; kill -0 "$1") 2>&1) in *"No such process"*) return 0 ;; esac
+  return 1
+}
 owner_gone() {   # $1 "pid|start": true only when that session has certainly ended (a reused pid has another start time)
+  local was now
   [ -n "$1" ] && [ "$1" != null ] || return 1
-  [ "$(ps -o lstart= -p "${1%%|*}" 2>/dev/null | xargs)" != "${1#*|}" ]
+  if gone "${1%%|*}"; then return 0; fi
+  was=${1#*|}; now=$(ps -o lstart= -p "${1%%|*}" 2>/dev/null | xargs) || now=""   # a ps that fails proves nothing
+  [ -n "$was" ] && [ -n "$now" ] && [ "$now" != "$was" ]
 }
 GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
 
@@ -242,7 +251,7 @@ live_runs() {
   for rf in "$1"/logs/*.run; do
     [ -e "$rf" ] || continue
     pid=$(jq -r .pid "$rf" 2>/dev/null) || continue; pg=$(jq -r .pg "$rf")
-    if kill -0 "$pid" 2>/dev/null; then st=RUNNING; elif kill -0 "$pg" 2>/dev/null; then st=ORPHAN; else st=GONE; fi
+    if ! gone "$pid"; then st=RUNNING; elif ! gone "$pg"; then st=ORPHAN; else st=GONE; fi
     jq -r --arg st "$st" --argjson now "$now" --argjson m "$(mtime "$(jq -r .log "$rf")")" \
       '[$st, .name, ($now - .start), (.usual // ""), .max, ($now - $m), .cwd, .log, .pg] | map(tostring) | join("\u001f")' "$rf"
     [ "$st" != GONE ] || rm -f "$rf"
@@ -275,7 +284,7 @@ state() {  # repo root -> isolated state dir
   case $(cd "$h" && pwd -P)/ in "$(cd "$r" && pwd -P)"/*) die "LBO_HOME ($LBO_HOME) is inside the repository. State must stay outside it: unset LBO_HOME. If the sandbox blocks the default location, stop and report BLOCKED: sandbox" ;; esac
   ensure_home
   # a killed command left a change half made: finish it before anything here reads the state
-  if [ -e "$LBO_HOME/.unfinished.json" ] && [ -x "$CORE" ]; then LBO_HOME=$LBO_HOME "$CORE" settle || exit 1; fi
+  if [ -e "$LBO_HOME/.unfinished.json" ] && [ -x "$CORE" ]; then LBO_HOME=$LBO_HOME "$CORE" settle || exit $?; fi
   s=$LBO_HOME/projects/$(printf %s "$(basename "$r")" | tr -c 'A-Za-z0-9._-' '_')-$(printf %s "$r" | cksum | cut -d' ' -f1)
   mkdir -p "$s/briefs" "$s/wt" "$s/reqs" "$s/logs" "$s/drafts" "$s/findings"   # also for state made by an older version
   if [ ! -f "$s/board.json" ]; then
@@ -937,7 +946,7 @@ EOF
     ;;
   loop)
     s=$(state); r=$(root)
-    if [ "$*" = runtime ]; then core runtime -- | head -1; else core loop -- "$@"; fi
+    if [ "$*" = runtime ]; then rt=$(core runtime --); echo "${rt%%$'\n'*}"; else core loop -- "$@"; fi
     ;;
   recover)
     # Running work whose session has ended, or that shows no activity past iteration_timeout_min, goes back on the
@@ -1360,12 +1369,28 @@ EOT
     reason=${1:?usage: lbo.sh park "<reason>"}; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     [ "$(jq '[.tasks[] | select(.status == "IN_PROGRESS")] + (.steps // []) | length' "$b")" = 0 ] || die "a task or step is still running; finish it first"
-    int=$s/wt/_int
-    if [ -d "$int" ] && [ -n "$(git -C "$int" status --porcelain --untracked-files=no)" ]; then   # keep unfinished work on the requirement's branch
-      git -C "$int" add -u && git -C "$int" commit -q -m "WIP $fid (parked): $reason"
-    fi
-    un=$([ ! -d "$int" ] || git -C "$int" ls-files --others --exclude-standard | head -5)
-    [ -z "$un" ] || echo "not kept (untracked, e.g. build output): $(printf '%s' "$un" | tr '\n' ' ')"
+    core park --check yes -- "$reason"
+    # Keep the unfinished work of every worktree on its branch, because clean removes them all: changes to tracked files,
+    # and new files where the tasks of that worktree may write.
+    for w in "$s"/wt/*; do
+      [ -e "$w/.git" ] || continue
+      case $(git -C "$w" symbolic-ref -q --short HEAD || true) in lbo/*) ;; *) die "$w is not on a branch of lbo, so its work could be lost; nothing was removed. Switch it back to its branch, then park again" ;; esac
+    done
+    for w in "$s"/wt/*; do
+      [ -e "$w/.git" ] || continue
+      wtn=${w##*/}; br=$(git -C "$w" symbolic-ref -q --short HEAD); name=$wtn; of=" from $wtn"; [ "$wtn" != _int ] || { name=$fid; of=""; }
+      pats=$(jq -r --arg w "$wtn" '.tasks[] | select((.wt // .id) == $w) | (.writes // [])[]' "$b"); files=(); un=()
+      while IFS= read -r -d '' file; do
+        if in_paths "$file" "$pats"; then files+=("$file"); else un+=("$file"); fi
+      done < <(git -C "$w" ls-files -z --others --exclude-standard)
+      dirty=$(git -C "$w" status --porcelain --untracked-files=no) || die "git cannot read $w; nothing was removed"
+      if [ "${#files[@]}" -gt 0 ] || [ -n "$dirty" ]; then
+        { git -C "$w" add -u && { [ "${#files[@]}" -eq 0 ] || git -C "$w" --literal-pathspecs add -- "${files[@]}"; } &&
+          git -C "$w" commit -q -m "WIP $name (parked): $reason"; } || die "git refused to commit the unfinished work in $w; nothing was removed. Commit it by hand, then park again"
+        [ "$wtn" = _int ] || echo "kept on $br: the unfinished work of $wtn"
+      fi
+      [ "${#un[@]}" -eq 0 ] || echo "not kept$of (untracked, e.g. build output): ${un[*]:0:5}"
+    done
     "$0" clean >/dev/null
     core park -- "$reason"
     ;;
@@ -1416,7 +1441,8 @@ EOF
       [ -n "$used" ] || die "no Codex usage in a session log from the last 10 minutes under $d; give the figure from /status: lbo.sh usage <percent> codex"
       core reading --runtime codex --used "$(jq -r .used_pct <<<"$used")" --resets "$(jq -r .resets_at <<<"$used")" --ctx "$ctx" --source codex-session --
     else
-      p=${1:?$u}; rt=${2:-$(core runtime -- | head -1)}
+      p=${1:?$u}; rt=${2:-}
+      if [ -z "$rt" ]; then rt=$(core runtime --); rt=${rt%%$'\n'*}; fi
       case $p in ''|*[!0-9.]*) die "$u" ;; esac
       core reading --runtime "$rt" --used "$p" --source user -- >/dev/null
       echo "recorded for $rt: $p% used"

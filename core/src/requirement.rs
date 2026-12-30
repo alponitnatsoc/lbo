@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::fs;
 
 use serde_json::{Map, Value, json};
 
@@ -33,7 +34,9 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     if let Some(on_board) = board.active() {
         let is_active = backlog.item(on_board).is_none_or(|item| item.status == Some(ItemStatus::Active));
-        if !board.open_work().is_empty() || !board.tasks.is_empty() || (is_active && board.feature.gate != Some(Gate::Closed)) {
+        // After a requirement has closed, a running step belongs to the next one, such as its analyst.
+        let is_open = is_active && (!board.steps.is_empty() || board.feature.gate != Some(Gate::Closed));
+        if is_open || !board.tasks.is_empty() {
             return refuse(format!("{on_board} is still on the board; finish it (lbo.sh gate) or set it aside (lbo.sh park) first"));
         }
         if is_active && wanted.is_none() && backlog.item(on_board).is_some() {
@@ -62,7 +65,6 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         gate: Some(Gate::Work),
         ..Feature::default()
     };
-    board.steps.clear();
     board.run.status = Some(LoopStatus::Run);
     board.run.wait_until = None;
     board.run.note = Some(String::new());
@@ -188,9 +190,15 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     result.insert("retries".to_string(), json!(board.tasks.iter().filter_map(|task| task.attempts).sum::<u64>()));
     result.insert("fix_rounds".to_string(), json!(board.tasks.iter().filter_map(|task| task.fix).max().unwrap_or(0)));
     result.extend(given);
-    if let Some(item) = backlog.item_mut(&id) {
-        item.status = Some(ItemStatus::Done);
-        item.result = Some(result);
+    // One that was rolled back or replaced meanwhile keeps that status: closing it only frees the board.
+    let mut outcome = "item DONE".to_string();
+    match backlog.item_mut(&id) {
+        Some(item) if is_active => {
+            item.status = Some(ItemStatus::Done);
+            item.result = Some(result);
+        }
+        Some(item) => outcome = format!("item stays {}", shown(&item.status.as_ref().map(name))),
+        None => {}
     }
     let count = board.tasks.len();
     board.tasks.clear();
@@ -204,8 +212,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         let parked: Vec<&str> = parked.collect();
         board.run.note = Some(if parked.is_empty() { String::new() } else { format!("parked: {}", parked.join(" ")) });
     }
-    let _ = writeln!(out, "closed {id}: {count} tasks archived, item DONE, loop {}", name(&status));
-    if board.feature.land.as_deref().unwrap_or("manual") == "manual" {
+    let _ = writeln!(out, "closed {id}: {count} tasks archived, {outcome}, loop {}", name(&status));
+    if is_active && board.feature.land.as_deref().unwrap_or("manual") == "manual" {
         let _ = writeln!(out, "  after the person has merged lbo/{id}/integration: lbo.sh clean");
     }
     board.run.status = Some(status);
@@ -216,22 +224,48 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     store.save(change.json(folders.board(), &board)?)
 }
 
-/// Records that the active requirement was set aside. lbo.sh has saved its unfinished work on its branch.
+/// Whether an item becomes PARKED when it is set aside. One that was replaced, removed, rolled back or needs an update
+/// keeps that status, and only the board is freed.
+fn becomes_parked(item: &Item) -> Result<bool, Failure> {
+    let id = &item.id;
+    match item.status {
+        Some(ItemStatus::Done) => refuse(format!("{id} is DONE, so there is nothing to park")),
+        Some(ItemStatus::Active) if item.checkpoint.is_some() => {
+            refuse(format!("{id} has landed: finish it (lbo.sh gate, then lbo.sh close) or undo it (lbo.sh rollback {id})"))
+        }
+        Some(ItemStatus::Replaced | ItemStatus::Removed | ItemStatus::RolledBack | ItemStatus::NeedsUpdate) => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+/// Records that the active requirement was set aside. lbo.sh has saved its unfinished work on its branches; before it does
+/// that, it asks with `--check yes` whether the requirement can be parked at all.
 pub fn park(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let [reason] = args.words.as_slice() else { return refuse("usage: lbo.sh park \"<reason>\"") };
     let store = Store::open(folders)?;
     let mut board = Board::read(folders)?;
     let id = active(&board)?;
-    let mut change = Change::default().json(folders.project.join("parked").join(format!("{id}.board.json")), &board)?;
-    if let Some(mut backlog) = Backlog::read(folders)? {
-        if let Some(item) = backlog.item_mut(&id) {
+    let mut backlog = Backlog::read(folders)?;
+    let item = backlog.as_mut().and_then(|backlog| backlog.item_mut(&id));
+    let is_parked = item.as_deref().map_or(Ok(true), becomes_parked)?;
+    if args.option("check").is_some() {
+        return Ok(());
+    }
+    let mut outcome = String::new();
+    if let Some(item) = item {
+        if is_parked {
             let mut other = Map::new();
             other.insert("at".to_string(), json!(number(Seconds::now().0.floor())));
             other.insert("branch".to_string(), json!(format!("lbo/{id}/integration")));
             item.status = Some(ItemStatus::Parked);
             item.parked = Some(Parked { reason: Some(reason.clone()), other });
+        } else {
+            outcome = format!(" It stays {}.", shown(&item.status.as_ref().map(name)));
         }
-        change = change.json(folders.backlog(), &backlog)?;
+    }
+    let mut change = keep_parked_board(folders, &id)?.json(folders.parked(&format!("{id}.board")), &board)?;
+    if let Some(backlog) = &backlog {
+        change = change.json(folders.backlog(), backlog)?;
     }
     board.feature = Feature {
         id: Some(String::new()),
@@ -248,8 +282,20 @@ pub fn park(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     board.run.wait_until = None;
     board.run.note = Some(format!("parked {id}: {reason}"));
     store.save(change.json(folders.board(), &board)?)?;
-    let _ = writeln!(out, "parked {id}: {reason}. Branch lbo/{id}/integration and parked/{id}.board.json are kept; the next requirement can start");
+    let _ = writeln!(out, "parked {id}: {reason}.{outcome} Branch lbo/{id}/integration and parked/{id}.board.json are kept; the next requirement can start");
     Ok(())
+}
+
+/// The board of an earlier park of this requirement moves to `<id>.board-<n>.json`; the newest has the plain name.
+fn keep_parked_board(folders: &Folders, id: &str) -> Result<Change, Failure> {
+    let newest = folders.parked(&format!("{id}.board"));
+    let change = Change::default();
+    if !newest.exists() {
+        return Ok(change);
+    }
+    let earlier = fs::read_to_string(&newest).map_err(|e| Failure::new(5, format!("cannot read {}: {e}", newest.display())))?;
+    let free = (1..).map(|n: u32| folders.parked(&format!("{id}.board-{n}"))).find(|path| !path.exists());
+    Ok(free.into_iter().fold(change, |change, path| change.text(path, earlier.clone())))
 }
 
 /// Records where a requirement was merged, so `rollback` can undo it.

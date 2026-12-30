@@ -56,8 +56,13 @@ setl()  { "$HERE/lbo.sh" loop "$@"; }   # every change to the board or the ledge
 sum()   { cksum < "$BOARD"; }
 
 on_wait() {  # sleep until the usage window resets, then go on; another loop on this account may have woken first
-  local answer
-  answer=$(setl wake) || exit 1
+  local answer rc=0
+  answer=$(setl wake) || rc=$?
+  case $rc in
+    0) ;;
+    75) echo "loop: another lbo command is still writing the state; trying again"; return ;;
+    *) exit 1 ;;
+  esac
   case $answer in
     "wait "*) echo "loop: usage window used up, waiting ${answer#wait }s"; $SLEEP "${answer#wait }" ;;
     *) echo "loop: ${answer#run }" ;;

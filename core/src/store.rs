@@ -1,6 +1,7 @@
 //! The one way to change state files: under one lock, each file replaced whole, and several files together or not at
-//! all. A change of several files is written to a journal first; if the command is killed while it copies the files
-//! into place, the next command that takes the lock finishes the work.
+//! all. The new files are written next to the old ones first, so a full disk or a folder that refuses them changes
+//! nothing. A change of several files then gets a journal; if the command is killed while it moves the files into
+//! place, the next command that takes the lock finishes the work.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -16,8 +17,16 @@ use serde::Serialize;
 use crate::Failure;
 use crate::folders::Folders;
 use crate::model;
+use crate::process::is_gone;
 
-const PATIENCE: Duration = Duration::from_secs(60);
+/// The exit code when another command holds the lock: nothing is wrong, and loop.sh tries again.
+const BUSY: u8 = 75;
+
+/// How long to wait for the lock. Tests shorten it.
+pub fn patience() -> Duration {
+    let given = std::env::var("LBO_LOCK_WAIT_MS").ok().and_then(|wait| wait.parse().ok());
+    Duration::from_millis(given.unwrap_or(60_000))
+}
 
 /// Holds the lock while it lives, unless the lock belongs to the lbo command that called this one.
 pub struct Store {
@@ -67,7 +76,7 @@ impl Change {
 
 impl Store {
     pub fn open(folders: &Folders) -> Result<Store, Failure> {
-        Store::open_within(folders, PATIENCE)
+        Store::open_within(folders, patience())
     }
 
     pub fn open_within(folders: &Folders, patience: Duration) -> Result<Store, Failure> {
@@ -81,26 +90,44 @@ impl Store {
         Ok(store)
     }
 
+    /// Replaces the files of a change, all or none. After a failure every file is as it was, unless putting one back
+    /// failed too: then the journal stays, and the next command finishes the change.
     pub fn save(&self, change: Change) -> Result<(), Failure> {
+        let files = change.files;
+        let several = files.len() > 1;
         let mut writes = Writes::default();
-        if change.files.len() < 2 {
-            for (path, text) in &change.files {
-                writes.replace(path, text)?;
-            }
-            return Ok(());
+        let prepared = stage_all(&files).and_then(|()| if several { self.write_journal(&files, &mut writes) } else { Ok(()) });
+        if let Err(failure) = prepared {
+            discard(&files);
+            return Err(failure);
         }
-        // Every folder is there before the journal is, because finishing it skips a file whose folder is gone.
-        for folder in change.files.iter().filter_map(|(path, _)| path.parent()) {
-            fs::create_dir_all(folder).map_err(|e| cannot_write(folder, &e))?;
+        let mut replaced: Vec<(&PathBuf, Option<Vec<u8>>)> = Vec::new();
+        for (path, _) in &files {
+            let old = match contents(path).and_then(|old| writes.replace(path).map(|()| old)) {
+                Ok(old) => old,
+                Err(mut failure) => {
+                    discard(&files);
+                    if replaced.iter().rev().any(|(path, old)| put_back(path, old).is_err()) {
+                        failure.message.push_str(". The change is half made; the next lbo command that can write finishes it");
+                    } else if several {
+                        let _ = self.remove_journal();
+                    }
+                    return Err(failure);
+                }
+            };
+            replaced.push((path, old));
         }
-        let journal: BTreeMap<String, &String> =
-            change.files.iter().map(|(path, text)| (path.to_string_lossy().into_owned(), text)).collect();
-        let text = serde_json::to_string(&journal).map_err(|e| Failure::new(1, format!("cannot write the journal: {e}")))?;
-        writes.replace(&self.journal(), &text)?;
-        for (path, text) in &change.files {
-            writes.replace(path, text)?;
-        }
-        self.remove_journal()
+        if several { self.remove_journal() } else { Ok(()) }
+    }
+
+    fn write_journal(&self, files: &[(PathBuf, String)], writes: &mut Writes) -> Result<(), Failure> {
+        let entries: BTreeMap<String, &String> =
+            files.iter().map(|(path, text)| (path.to_string_lossy().into_owned(), text)).collect();
+        let text = serde_json::to_string(&entries).map_err(|e| Failure::new(1, format!("cannot write the journal: {e}")))?;
+        let journal = self.journal();
+        stage(&journal, text.as_bytes()).and_then(|()| writes.replace(&journal)).inspect_err(|_| {
+            let _ = fs::remove_file(temporary(&journal));
+        })
     }
 
     /// Copies the files of a change whose command was killed. Copying one again does no harm.
@@ -112,7 +139,8 @@ impl Store {
         let mut writes = Writes::default();
         // A project folder that was deleted since then has nothing left to finish.
         for (path, text) in files.iter().filter(|(path, _)| path.parent().is_some_and(Path::is_dir)) {
-            writes.replace(path, text)?;
+            stage(path, text.as_bytes())?;
+            writes.replace(path)?;
         }
         self.remove_journal()
     }
@@ -130,38 +158,75 @@ impl Store {
 /// Finishes the change of a killed command. lbo.sh calls it before it reads any state itself, or it would see half of
 /// that change.
 pub fn settle(home: &Path) -> Result<(), Failure> {
-    Store::open_home(home, PATIENCE).map(drop)
+    Store::open_home(home, patience()).map(drop)
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
-        if self.own_lock {
-            let _ = fs::remove_file(lock_path(&self.home));
+        let lock = lock_path(&self.home);
+        if self.own_lock && holder(&lock) == Some(std::process::id().to_string()) {
+            let _ = fs::remove_file(lock);
         }
     }
 }
 
-/// Replaces files one by one, and counts them for LBO_STOP_AFTER_WRITES.
+/// Where a file's new content waits. Under the lock there is one writer, so the name can be fixed: what a killed command
+/// leaves is used again by the next write.
+fn temporary(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Writes the new content next to the file, and makes its folder when that is missing.
+fn stage(path: &Path, text: &[u8]) -> Result<(), Failure> {
+    let write = || -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let mut file = File::create(temporary(path))?;
+        file.write_all(text)?;
+        file.sync_all()
+    };
+    write().map_err(|e| cannot_write(path, &e))
+}
+
+fn stage_all(files: &[(PathBuf, String)]) -> Result<(), Failure> {
+    files.iter().try_for_each(|(path, text)| stage(path, text.as_bytes()))
+}
+
+fn discard(files: &[(PathBuf, String)]) {
+    for (path, _) in files {
+        let _ = fs::remove_file(temporary(path)); // it may be in place already, or never written
+    }
+}
+
+/// What a file holds now; None when it does not exist.
+fn contents(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    match fs::read(path) {
+        Ok(old) => Ok(Some(old)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(cannot_write(path, &e)),
+    }
+}
+
+fn put_back(path: &Path, old: &Option<Vec<u8>>) -> Result<(), Failure> {
+    match old {
+        Some(old) => {
+            stage(path, old)?;
+            fs::rename(temporary(path), path).map_err(|e| cannot_write(path, &e))
+        }
+        None => fs::remove_file(path).map_err(|e| cannot_write(path, &e)),
+    }
+}
+
+/// Moves staged files into place one by one, and counts them for LBO_STOP_AFTER_WRITES.
 #[derive(Default)]
 struct Writes(u32);
 
 impl Writes {
-    /// Under the lock there is one writer, so the temporary name can be fixed: what a killed command leaves is used
-    /// again by the next write.
-    fn replace(&mut self, path: &Path, text: &str) -> Result<(), Failure> {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".tmp");
-        let temporary = PathBuf::from(name);
-        let write = || -> std::io::Result<()> {
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?;
-            }
-            let mut file = File::create(&temporary)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temporary, path)
-        };
-        write().map_err(|e| cannot_write(path, &e))?;
+    fn replace(&mut self, path: &Path) -> Result<(), Failure> {
+        fs::rename(temporary(path), path).map_err(|e| cannot_write(path, &e))?;
         self.0 += 1;
         // Tests stop a command between two files this way; like `kill -9`, it leaves the lock and the journal.
         if std::env::var("LBO_STOP_AFTER_WRITES").is_ok_and(|count| count == self.0.to_string()) {
@@ -203,7 +268,7 @@ pub fn take_lock(home: &Path, pid: u32, patience: Duration) -> Result<bool, Fail
         }
         if Instant::now() >= deadline {
             return Err(Failure::new(
-                1,
+                BUSY,
                 format!(
                     "another lbo command (pid {}) has been writing the state for over a minute; nothing was changed. Try again; if no lbo command is running, remove {}",
                     holder.as_deref().unwrap_or("unknown"),
@@ -237,15 +302,50 @@ fn clear_dead(home: &Path, lock: &Path) -> Result<(), Failure> {
 
 /// Whether no lbo command runs under this process id any more; the system may have given the number to another program.
 fn is_dead(pid: &str) -> bool {
-    let quiet = |command: &mut Command| command.stdin(Stdio::null()).stderr(Stdio::null()).output();
-    if pid.parse::<u32>().is_err() || quiet(Command::new("kill").args(["-0", pid])).is_ok_and(|a| !a.status.success()) {
+    if pid.parse::<u32>().is_err() || is_gone(pid) {
         return true;
     }
-    match quiet(Command::new("ps").args(["-o", "command=", "-p", pid])) {
+    match Command::new("ps").args(["-o", "command=", "-p", pid]).stdin(Stdio::null()).output() {
         Ok(answer) if answer.status.success() => {
             let command = String::from_utf8_lossy(&answer.stdout).into_owned();
             !command.trim().is_empty() && !command.contains("lbo")
         }
         _ => false, // cannot tell: leave it to the person
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_that_another_command_has_now_stays() {
+        let home = std::env::temp_dir().join(format!("lbo-core-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let store = Store::open_home(&home, Duration::ZERO).ok().unwrap();
+        fs::remove_file(lock_path(&home)).unwrap();
+        symlink("1", lock_path(&home)).unwrap();
+        drop(store);
+        assert_eq!(holder(&lock_path(&home)).as_deref(), Some("1"));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_failed_replacement_puts_back_the_files_before_it() {
+        let home = std::env::temp_dir().join(format!("lbo-core-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let [old, new, refused] = ["old", "new", "refused"].map(|name| home.join(name));
+        fs::create_dir_all(refused.join("a folder, which no file can replace")).unwrap();
+        fs::write(&old, "before").unwrap();
+        {
+            let store = Store { home: home.clone(), own_lock: false };
+            let change = [&old, &new, &refused].into_iter().fold(Change::default(), |c, path| c.text(path.clone(), "after".to_string()));
+            assert!(store.save(change).is_err());
+        }
+        let mut left: Vec<_> = fs::read_dir(&home).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["old", "refused"]);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "before");
+        fs::remove_dir_all(&home).unwrap();
     }
 }
