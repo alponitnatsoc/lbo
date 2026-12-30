@@ -3,7 +3,7 @@ name: lbo
 description: Run coding requirements as a context-efficient loop of fresh, quota-budgeted subagents with state kept outside the repo in ~/.agent-orchestrator. Turns a plain-language feature request into a confirmed requirement checked against the project's existing features, then builds it in small steps with switchable roles (analyst, worker, test validator, verifier, diagnostician, security, performance, docs, architect). Use to add a feature or requirement to a new or ongoing project, to work a backlog across one or more projects, or when the user says add, plan, next, resume, run, roles, status, report or setup for this workflow, on Claude Code or Codex. Not for single-file fixes or questions.
 license: PolyForm-Noncommercial-1.0.0
 metadata:
-  version: "0.7.1"
+  version: "0.7.2"
 ---
 
 # Loop-Budgeted Subagent Orchestration
@@ -42,11 +42,12 @@ Four rules carry the skill, and they hold on every path:
    `references/starting.md` says they pay for themselves.
 4. **Look code up, do not read it.** Code facts come from the local graph (`lbo.sh g`).
 
-`lbo.sh` means `scripts/lbo.sh` in this skill's directory; call it by absolute path. Requires
+`lbo.sh` means `scripts/lbo.sh` in this skill's directory; call it by absolute path, one plain
+command per call (no variables, loops or `;`, even quoted). Requires
 `git`, `jq`, and `graphify` (code-only: local, no model calls).
 
-This file is what every iteration needs. Each reference file belongs to one moment; read it
-when you reach that moment and not before:
+Each reference file belongs to one moment; print it
+then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
 
 | Read | When |
 |---|---|

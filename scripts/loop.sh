@@ -13,9 +13,9 @@
 # A session is stopped when it runs past config `iteration_timeout_min` (default 90)
 # or when `lbo.sh stale` reports a hung task; the next iteration recovers the task.
 #
-# Headless runs cannot answer permission prompts. For Claude Code, allow lbo.sh (every check runs through
-# `lbo.sh exec`) and the git commands Workers commit with in the settings first; the script checks for the
-# lbo.sh rule and says what to add.
+# Headless runs cannot answer permission prompts. For Claude Code, allow lbo.sh in the settings first (every
+# check runs through `lbo.sh exec`, every commit through `lbo.sh commit`); the script checks for the rules and
+# says what to add.
 set -u
 
 # Started through a link (a `lbo-loop` command on the PATH), find the real script; Homebrew sets LBO_SKILL_DIR
@@ -43,13 +43,17 @@ CODEX_FLAGS=${LBO_CODEX_FLAGS:---sandbox workspace-write}
 # connectors (mail, chat, docs), where text written by others could steer an agent. Code work needs none of them.
 CLAUDE_CLOSED=(--strict-mcp-config --disallowedTools WebSearch WebFetch)
 CODEX_CLOSED=(--web-search disabled)
+# Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
+# (Claude Code applies an Edit rule to its file tools and to the shell commands it recognises, links included.)
+SKILL_REAL=$(cd "$HERE/.." && pwd -P)
+[ "$SKILL_REAL" = "$(git rev-parse --show-toplevel 2>/dev/null)" ] || CLAUDE_CLOSED+=("Edit(/$SKILL_REAL/**)")
 SLEEP=${LBO_SLEEP_CMD:-sleep}
 TIMEOUT=${LBO_TIMEOUT_S:-$(( $(jq -r '.iteration_timeout_min // 90' "$CFG") * 60 ))}
 POLL=${LBO_POLL_S:-60}
 FRESH='{"window_start":null,"ledger_pct":0,"t3_calls":0,"resume_at":null}'
 
 getb()  { jq -r "$1" "$BOARD"; }
-setb()  { jq "$@" "$BOARD" > "$BOARD.tmp" && mv "$BOARD.tmp" "$BOARD"; }
+setb()  { jq "$@" "$BOARD" > "$BOARD.tmp.$$" && mv "$BOARD.tmp.$$" "$BOARD"; }
 sum()   { cksum < "$BOARD"; }
 afile() { echo "$LBO_HOME/accounts/$RUNTIME-$1.json"; }
 resume_of() { local v; v=$(jq -r '(.resume_at // 0) | floor' "$(afile "$1")" 2>/dev/null); echo "${v:-0}"; }
@@ -61,7 +65,7 @@ on_wait() {  # move to an account with an open window, or sleep until the earlie
   cur=$(getb '.loop.account // 0')
   if [ "$(resume_of "$cur")" -eq 0 ]; then   # the agent recorded no reset time: retry in 15 minutes
     f=$(afile "$cur"); [ -f "$f" ] || echo "$FRESH" > "$f"
-    jq --argjson t $((now + 900)) '.resume_at = $t' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    jq --argjson t $((now + 900)) '.resume_at = $t' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
   fi
   for ((i = 0; i < n; i++)); do
     r=$(resume_of "$i")
@@ -114,19 +118,30 @@ if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leave
   echo "loop: unattended; decisions go to the Decider and are logged in $S/decisions.jsonl; review with lbo.sh report"
 fi
 if [ "$RUNTIME" = claude ] && [ -z "${LBO_CMD:-}" ]; then
-  # A headless session cannot approve a command. Without a rule for lbo.sh (which also runs every check, through
-  # `lbo.sh exec`), each session stops at its first call. Stop here instead of spending sessions on that.
-  R=$(git rev-parse --show-toplevel 2>/dev/null || pwd); found=0
-  for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$R/.claude/settings.json" "$R/.claude/settings.local.json"; do
-    [ -f "$f" ] && jq -e '[(.permissions.allow // [])[] | select(test("lbo\\.sh"))] | length > 0' "$f" >/dev/null 2>&1 && found=1
+  # A headless session cannot approve a command, and rules match the path as typed. The orchestrator calls lbo.sh
+  # through the skill link, agents through the path their briefs name: without a rule for both, each session stops
+  # at its first call. Stop here instead of spending sessions on that.
+  R=$(git rev-parse --show-toplevel 2>/dev/null || pwd); C=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  allowed() {  # $1 = script path: is there a Bash rule that matches it?
+    local f p
+    for f in "$C/settings.json" "$R/.claude/settings.json" "$R/.claude/settings.local.json"; do
+      [ -f "$f" ] || continue
+      while IFS= read -r p; do
+        # shellcheck disable=SC2254  # a rule may hold wildcards
+        case $1 in $p) return 0 ;; esac
+      done < <(jq -r '(.permissions.allow // [])[] | if . == "Bash" then "*" else (capture("^Bash\\((?<p>.*)\\)$").p | sub("(:| )\\*$"; "")) end' "$f" 2>/dev/null)
+    done
+    return 1
+  }
+  missing=()
+  for p in "$HERE/lbo.sh" "$C/skills/lbo/scripts/lbo.sh"; do
+    [ -e "$p" ] && ! allowed "$p" && missing+=("$p")
   done
-  if [ "$found" -eq 0 ]; then
-    echo "loop: headless sessions cannot approve commands, and no permission rule allows lbo.sh. Add these to" >&2
-    echo "  permissions.allow in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (or the repo's .claude/settings.local.json), then run again:" >&2
-    echo "    \"Bash($HERE/lbo.sh:*)\"" >&2
-    [ "$(cd "$HERE" && pwd -P)" = "$HERE" ] || echo "    \"Bash($(cd "$HERE" && pwd -P)/lbo.sh:*)\"" >&2
-    echo "  plus the git commands Workers commit with (for example \"Bash(git add:*)\", \"Bash(git commit:*)\")." >&2
-    echo "  Every check runs through lbo.sh exec, so test commands need no rule of their own." >&2
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo "loop: headless sessions cannot approve commands, and permission rules must allow both paths of the lbo script." >&2
+    echo "  Add these to permissions.allow in $C/settings.json (or the repo's .claude/settings.local.json), then run again:" >&2
+    printf '    "Bash(%s:*)"\n' "${missing[@]}" >&2
+    echo "  Every check runs through lbo.sh exec and every commit through lbo.sh commit, so neither needs a rule of its own." >&2
     exit 2
   fi
 fi

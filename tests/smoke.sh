@@ -159,6 +159,17 @@ pass "start, finish, stale"
 "$L" diffcheck T1 >/dev/null || fail "diffcheck should pass"
 (cd "$W" && echo z >> shared.txt && git commit -qam outside)
 "$L" diffcheck T1 >/dev/null 2>&1 && fail "diffcheck should reject a file outside the write paths"
+(cd "$W" && git reset -q --hard HEAD~1); n0=$(git -C "$W" rev-list --count HEAD)
+tasks '.tasks[0].status = "READY"'; echo c >> "$W/src/a/f.txt"
+"$L" commit T1 msg >/dev/null 2>&1 && fail "commit should refuse a task that is not running"
+tasks '.tasks[0].status = "IN_PROGRESS"'; echo o >> "$W/shared.txt"; git -C "$W" add shared.txt; echo n > "$W/src/a/new file.txt"; echo b > "$W/build.out"
+out=$("$L" commit T1 "it's done"); echo "$out" | grep -q '^committed 2 files' && echo "$out" | grep -qx 'NOT COMMITTED, outside Allowed Write Paths: shared.txt' || fail "commit: $out"
+[ "$(git -C "$W" rev-list --count HEAD)" = $((n0 + 1)) ] && [ "$(git -C "$W" show --name-only --format=%s HEAD | sort | tr '\n' '|')" = "|it's done|src/a/f.txt|src/a/new file.txt|" ] || fail "commit should hold only the allowed files"
+"$L" commit T1 again >/dev/null 2>&1 && fail "commit should fail with nothing to commit"
+git -C "$W" rm -q --cached src/a/f.txt; rm "$W/src/a/f.txt"; "$L" commit T1 deleted | grep -q '^committed 1 files' || fail "commit should record a deletion"
+git -C "$W" checkout -q --detach; echo d > "$W/src/a/f.txt"
+"$L" commit T1 detached >/dev/null 2>&1 && fail "commit should refuse a worktree that is not on the task's branch"
+rm -f "$W/src/a/f.txt" "$W/build.out"; git -C "$W" checkout -q "lbo/$(jq -r .feature.id "$P/board.json")/T1"; git -C "$W" reset -q --hard
 pass "file-lock check"
 
 echo '{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1}},"context_window":{"used_percentage":8}}' \
@@ -203,6 +214,21 @@ jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 t0=$(date +%s)
 LBO_CMD=$T/hang LBO_SLEEP_CMD=true LBO_TIMEOUT_S=1 LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 2>&1 | grep -q 'stopping the session' || fail "loop should stop a hung session"
 [ $(( $(date +%s) - t0 )) -lt 15 ] || fail "loop did not stop the hung session in time"
+jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+"$L" ref closing | cmp -s - "$SKILL/references/closing.md" && "$L" ref draft | jq -e . >/dev/null || fail "ref should print a reference file and the draft format"
+"$L" ref ../SKILL >/dev/null 2>&1 && fail "ref should only print reference files"
+# Permission rules match the path as typed: the skill link and the script's own path both need one
+mkdir -p "$T/cc/skills" "$T/fake"; ln -sfn "$SKILL" "$T/cc/skills/lbo"
+printf '#!/bin/sh\necho session-ran "$@"\n' > "$T/fake/claude"; chmod +x "$T/fake/claude"
+perm() { jq -n '{permissions: {allow: $ARGS.positional}}' --args "$@" > "$T/cc/settings.json"
+  jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+  PATH="$T/fake:$PATH" CLAUDE_CONFIG_DIR="$T/cc" LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 2>&1 || true; }
+out=$(perm "Bash($SKILL/scripts/lbo.sh:*)")
+echo "$out" | grep -qF "\"Bash($T/cc/skills/lbo/scripts/lbo.sh:*)\"" || fail "loop should ask for a rule for the skill link's path"
+echo "$out" | grep -q session-ran && fail "loop should not start a session without both rules"
+perm "Bash($SKILL/scripts/lbo.sh:*)" "Bash($T/cc/skills/lbo/scripts/lbo.sh:*)" "Bash(git add:*)" | grep -q session-ran || fail "loop should start with both rules"
+perm "Bash(*/lbo.sh *)" | grep -q session-ran || fail "loop should accept a wildcard rule"
+perm "Bash" | grep -qF "Edit(/$(cd "$SKILL" && pwd -P)/**)" || fail "loop sessions should not be able to edit the skill"
 jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 pass "loop driver"
 
@@ -271,6 +297,19 @@ grep -q 'Commit to branch: lbo/f1/integration' "$("$L" brief S1)" || fail "seria
 (cd "$I" && printf 'assert a\nassert c\nassert d\n' > src/a/tests/t.txt && git commit -qam more)
 (cd "$I" && printf 'assert c\nassert d\nassert a\n' > src/a/tests/t.txt && git commit -qam moved)
 "$L" testdiff | grep -q '^none' || fail "testdiff should not list a line that only moved"
+cp "$P/board.json" "$T/board.keep"
+jq --arg b "$(git -C "$I" rev-parse HEAD)" '.feature.base = $b' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+(cd "$I" && printf 'assert d\nassert a\n' > src/a/tests/t.txt && git commit -qam drop-c)
+"$L" decide f1-testdiff "ok?" "b. PARK" "why" >/dev/null; "$L" testdiff all >/dev/null && fail "a PARK must not approve test lines"
+"$L" decide f1-testdiff "ok?" "a. APPROVE the lines" "why" >/dev/null
+"$L" testdiff all | grep -q '^none new' || fail "testdiff all should not ask again about approved lines"
+"$L" testdiff | grep -q '^none new' || fail "testdiff should not ask again about an approved commit"
+(cd "$I" && printf 'assert a\n' > src/a/tests/t.txt && git commit -qam drop-d)
+"$L" testdiff >/dev/null && fail "testdiff should list a line changed after the approval"
+o=$("$L" testdiff all) && fail "testdiff all should list a line changed after the approval"
+case $o in *"assert c"*) fail "testdiff all listed an approved line" ;; *"assert d"*) ;; *) fail "testdiff all missed a new line" ;; esac
+(cd "$I" && printf 'assert c\nassert d\nassert a\n' > src/a/tests/t.txt && git commit -qam restore)
+mv "$T/board.keep" "$P/board.json"; rm -f "$P/decisions.jsonl"
 jq '.nfr = [{"id":"N1","kind":"security","rule":"keep the guard"}]' "$P/map.json" > "$T/m" && mv "$T/m" "$P/map.json"
 tasks '.tasks += [{"id":"F4","title":"fix","role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":2,"fix":4}]'
 grep -q 'Rule N1 (security): keep the guard' "$("$L" brief F4)" || fail "a worker brief should carry the project rules"
@@ -343,6 +382,15 @@ git rev-parse -q --verify refs/tags/lbo/f1 >/dev/null || fail "land should tag a
 [ "$(jq -r '.items[] | select(.id == "f1") | .checkpoint.after' "$P/backlog.json")" = "$(git rev-parse HEAD)" ] || fail "land should record the checkpoint"
 jq '(.items[] | select(.id == "f1")).status = "DONE"' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
 landed=$(git rev-parse HEAD); echo dirty >> shared.txt
+"$L" try f1 | head -1 | grep -qx "$P/try" && [ "$(git -C "$P/try" rev-parse HEAD)" = "$landed" ] || fail "try should open the landed version, even with a dirty checkout"
+touch "$P/try/build.out"; "$L" try f1 --before >/dev/null
+[ "$(git -C "$P/try" rev-parse HEAD)" = "$(jq -r '.items[] | select(.id == "f1") | .checkpoint.before' "$P/backlog.json")" ] && [ -f "$P/try/build.out" ] || fail "try --before should switch versions and keep build output"
+"$L" try HEAD >/dev/null && "$L" try nosuch >/dev/null 2>&1 && fail "try should refuse an unknown version"
+[ "$(git rev-parse HEAD)" = "$landed" ] || fail "try should not move the checkout"
+"$L" try --done >/dev/null && [ ! -d "$P/try" ] || fail "try --done"
+git update-ref refs/remotes/origin/x "$landed"; git checkout -q shared.txt
+"$L" rollback f1 --reset 2>&1 | grep -q 'already pushed' || fail "rollback --reset should refuse a pushed requirement"
+git update-ref -d refs/remotes/origin/x; echo dirty >> shared.txt
 "$L" rollback f1 >/dev/null 2>&1 && fail "rollback should refuse a dirty checkout"
 git checkout -q shared.txt
 "$L" rollback f1 | grep -q '^rolled back f1' || fail "rollback"
@@ -385,6 +433,17 @@ sleep 1; (cd "$I3" && echo r >> src/a/f.txt && git commit -qam "R1 work")
 jq -e '.tasks[0].handoff.done[0] | test("R1 work")' "$P/board.json" >/dev/null || fail "recover should hand off the commits to verify"
 "$L" clean >/dev/null; git branch -q -D lbo/f3/integration; jq '.feature.id = "" | .tasks = []' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 pass "checkpoints, rollback, park, decisions, recover"
+
+# Commands at the same time: every one is recorded, and a lock left by a dead command does not stop the next.
+cp "$P/board.json" "$T/board.keep"
+for i in 1 2 3 4 5 6 7 8; do "$L" start "C$i" analyst >/dev/null 2>"$T/c$i" & done; wait
+[ "$(jq '.steps | length' "$P/board.json")" = 8 ] || fail "eight starts at once should all be on the board: $(cat "$T"/c?)"
+sleep 0 & dp=$!; wait "$dp"; ln -s "$dp" "$HOME/.agent-orchestrator/.lock"
+for i in 1 2 3 4 5 6 7 8; do "$L" finish "C$i" analyst DONE >/dev/null 2>"$T/c$i" & done; wait
+[ "$(jq '.steps | length' "$P/board.json")" = 0 ] || fail "eight finishes at once, after a dead command's lock: $(cat "$T"/c?)"
+[ ! -L "$HOME/.agent-orchestrator/.lock" ] && [ -z "$(find "$HOME/.agent-orchestrator" -name '*.tmp*')" ] || fail "the lock or a temp file was left behind"
+mv "$T/board.keep" "$P/board.json"
+pass "commands at the same time"
 
 "$L" clean >/dev/null
 [ -z "$(git status --porcelain)" ] || fail "target repo is not clean: $(git status --porcelain)"

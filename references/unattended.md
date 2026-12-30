@@ -29,7 +29,7 @@ decision, settle it in this order, and log every decision so the person can find
    park the requirement if it cannot go on without the answer, and continue with other work.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
-`R18-tests`, `R18-T2-retry`. `lbo.sh decisions` shows the person the questions waiting for them
+`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed test lines. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
 | Decision point | What the Decider may approve |
@@ -83,5 +83,7 @@ counts them.
 their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
 skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
 what was chosen, why, and where the detail is. The person answers a waiting question with
-`lbo.sh decide --by person <id> ...`; then set its parked item back to `PENDING`. `lbo.sh rollback <id>` undoes a landed requirement locally: it reverts its
-commits, or with `--reset` moves the branch back when nothing landed after it.
+`lbo.sh decide --by person <id> ...`; then set its parked item back to `PENDING`. `lbo.sh try <id>` opens the version that
+requirement left in a separate folder (`--before`: the one it started from), to test before
+undoing anything. `lbo.sh rollback <id>` undoes a landed requirement locally: it reverts its
+commits, or with `--reset` moves the branch back when nothing landed after it and it was not pushed.

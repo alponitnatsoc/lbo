@@ -111,7 +111,7 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 2141447452 -->
+<!-- docs-checked: 4280687766 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -288,7 +288,7 @@ scripts/lbo.sh setup --settings --bin
 ```
 
 `--bin` links the same `lbo` and `lbo-loop` commands into `~/.local/bin` (it tells you if that
-folder is not on your PATH). To pin a version, add `--branch v0.7.1` (or any tag) to the clone
+folder is not on your PATH). To pin a version, add `--branch v0.7.2` (or any tag) to the clone
 command. To update, `git pull` and run `lbo setup` again.
 
 `lbo` tells you, at most once a day and only in a terminal, when a newer release exists and the
@@ -441,14 +441,17 @@ The same commands work from a terminal inside the repo as `<skill dir>/scripts/l
 | `request`, `impact`, `accept` | Save a request; show what a change touches; put a confirmed draft into the backlog and map |
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
+| `ref <name>` | Print one of the skill's reference files, or the draft format (`ref draft`): agents read their instructions this way, so they need no access to the skill's folder |
 | `recover` | Put work whose session ended or went silent back on the board: `PAUSED` with its commits to verify, or `READY`; runs at every start-up (`--check` only reports) |
 | `start`, `finish`, `stale` | Mark a task or role step running; record its outcome (refuses `DONE` while its check still runs); list running work with no activity |
 | `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now |
+| `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git` |
 | `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files; list changed lines in existing tests; write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`; remove its worktrees |
 | `decide`, `decisions` | Log a decision (the orchestrator's, or your answer); show the decision log, questions waiting for you first |
-| `rollback`, `park` | Undo a landed requirement locally (revert, or `--reset` when nothing came after); set the active requirement aside for you in an unattended run |
+| `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
+| `rollback`, `park` | Undo a landed requirement locally (revert, or `--reset` when nothing came after and it was not pushed); set the active requirement aside for you in an unattended run |
 | `g`, `graph-int` | Read-only lookups in the local code graph; build the graph of the integration branch |
 | `usage`, `statusline` | Record or read the 5-hour usage; the Claude Code status line that records it |
 
@@ -477,9 +480,12 @@ and moves to the next account if you configured several. A session that hangs is
 its task shows no activity for `stale_minutes`, or when it passes `iteration_timeout_min`. A
 check that hangs inside it is stopped sooner by `exec` itself. The
 next session recovers the task. Headless sessions cannot answer permission prompts. For Claude
-Code, add a rule for `lbo.sh` and for the git commands Workers commit with to `permissions.allow`
-in your settings first. Every check runs through `lbo.sh exec`, so test commands need no rule of
-their own. `loop.sh` checks for the `lbo.sh` rule before starting and prints the exact lines to add.
+Code, add rules for `lbo.sh` to `permissions.allow` in your settings first. Rules match the path
+as typed, so `lbo.sh` needs two: one for the skill link (`~/.claude/skills/lbo/scripts/lbo.sh`)
+and one for where the skill is installed. Every check runs through `lbo.sh exec` and every commit
+through `lbo.sh commit`, so neither needs a rule of its own. `loop.sh` checks for both `lbo.sh`
+rules before starting and prints the exact lines to add. Claude Code loop sessions cannot edit
+the skill's own folder, even when your settings allow the directory it is in.
 
 On its own, `loop.sh` stops at the first decision that needs you (accepting a request, approving
 test changes, a product defect, a circuit breaker). **To leave it working through the whole
@@ -506,7 +512,8 @@ backlog**, add `--unattended`:
   changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
   is kept on its branch), and the run moves to the next one that does not depend on it.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
-  required) tagged `lbo/<id>`. `lbo.sh rollback <id>` undoes one locally.
+  required) tagged `lbo/<id>`. Test an older version with
+  `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
 - **Self-improvement:** requests that agents saved along the way are drafted and decided like
   yours. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
   with the incident and its measured cost; the skill is never changed without you.
@@ -555,17 +562,18 @@ It needs a project map with objectives, and `land` set to `squash` or `ff` at th
 | Loop stopped with `HALT` | `lbo.sh status` shows the reason in the first line |
 | Leftover worktrees | `lbo.sh clean` (branches are kept) |
 | A test fails only sometimes | It is treated as a failure, not as flaky: the Diagnostician runs, and the fix is checked with the full command that failed, twice. Apart from that, checks run once; a requirement may ask for two runs of the full suite, and then it happens once, at `VERIFY` |
-| `loop.sh` stops at once: "no permission rule allows lbo.sh" | Add the lines it prints to `permissions.allow` in `~/.claude/settings.json`, plus `Bash(git add:*)` and `Bash(git commit:*)`, and run it again |
+| `loop.sh` stops at once: "permission rules must allow both paths of the lbo script" | Add the lines it prints to `permissions.allow` in `~/.claude/settings.json` and run it again |
 | A requirement is `PARKED` after an unattended run | `lbo.sh report` gives the reason; its work is on `lbo/<id>/integration` and its board in `parked/<id>.board.json`. Decide, then set the item back to `PENDING` and run `next <id>` |
-| A landed requirement turns out wrong | `lbo.sh rollback <id>` reverts it locally (`--reset` when nothing landed after it). It becomes `ROLLED_BACK` and does not start again by itself |
+| A landed requirement turns out wrong | `lbo.sh try <id> --before` opens the version without it, to confirm. `lbo.sh rollback <id>` reverts it locally (`--reset` when nothing landed after it and it was not pushed). It becomes `ROLLED_BACK` and does not start again by itself |
 | A finished agent still shows as running, or wakes up again | The orchestrator stops each agent once its result is recorded, agents never reply with a command still running (`BACKGROUND: none`), and a resumed agent whose task is no longer `IN_PROGRESS` stops without changes. `finish` refuses `DONE` while that task's check still runs |
-| An agent wants to change or remove an existing test line | `lbo.sh testdiff` lists it and the skill asks you first; adding tests needs no approval |
+| An agent wants to change or remove an existing test line | `lbo.sh testdiff` lists it and the skill asks you first, once: lines you approved are not listed again unless they change later. Adding tests needs no approval |
 | Not sure which closing step is next | `lbo.sh gate` |
 | `not inside a git repository` | Run from the repository itself, not a parent folder; the message names the one it found |
 | A task shows `IN_PROGRESS` but nothing is happening | `lbo status` marks it `ORPHAN` when the session that started it has ended. `lbo recover` puts it back (`PAUSED` with its commits to verify when it left work, so nothing is redone); the orchestrator also runs it at every start-up. For a live but silent agent, `lbo.sh stale` confirms it: stop that agent, then `resume`. If it says `CHECKING` or `SLOW`, a check is running: leave it, `lbo.sh watch` shows its progress |
 | A check ends with exit 124 (`TIMEOUT`) | `exec` stopped it after `check_quiet_min` with no output or past its time limit. It is treated as a failure and diagnosed, not re-run |
 | Long test runs | `lbo.sh watch` shows each run against its usual time. Workers run a new test alone and the task's check once; the whole suite runs at `VERIFY`. Tests over 60 s are listed by the Test Validator |
 | `start` refuses a task | It is already running, waits on another task, or shares files with a running one. Check `lbo.sh status` before dispatching again |
+| `another lbo command ... has been writing the state for over a minute` | Commands that change the state take turns. Nothing was changed: try again. If no `lbo` command is running, remove the lock file the message names |
 | `report` shows no quota, or the gate seems blind | No automatic reading on your plan: `lbo.sh usage <pct>` with the figure from `/usage` |
 | The skill does not appear in Codex | Type `$`, not `/`; open a new session after `lbo.sh setup`; start Codex inside the repository |
 | Codex cannot write the state | Start it with `codex --add-dir ~/.agent-orchestrator`, or add that folder as a writable root |

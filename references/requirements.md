@@ -51,7 +51,7 @@ changed as a side effect.
    in `lbo.sh status`), use that id and its file as they are.
 2. `lbo.sh brief <id> analyst`, `lbo.sh start <id> analyst`, and dispatch the Analyst (then
    `lbo.sh finish <id> analyst <status>` when it replies). It writes `drafts/<id>.json` (format in
-   `templates/draft.json`) and `reqs/<id>.md`, and replies with a short summary.
+   `lbo.sh ref draft`) and `reqs/<id>.md`, and replies with a short summary.
 3. Show the person, in plain language and in their language, read from the draft JSON:
    - what will be built (`plain`) and how they will be able to tell it works (`accept`);
    - what was assumed (`assumptions`);

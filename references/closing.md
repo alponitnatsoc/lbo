@@ -132,7 +132,9 @@ dispatch, `lbo.sh finish <fix-id> architect DONE`). The review goes to
 Adding tests is normal work. Removing or changing a line of a test that already existed is a
 decision for the person, whoever made it and for whatever reason. After each task
 `lbo.sh testdiff` lists such lines, and `lbo.sh testdiff all` before `LAND` covers the whole
-requirement. A line moved inside the same file is not listed. Lines called for by an approved
+requirement. Record the answer as decision `<feature>-testdiff`, beginning `APPROVE` when it is a
+yes: `testdiff` then lists only lines changed after it. Evidence for a Decider: the file
+`lbo.sh diff` writes. A line moved inside the same file is not listed. Lines called for by an approved
 Test Validator proposal or by the requirement text are already approved. Show the rest to the
 person, each with the Worker's stated reason, and continue only on a yes; on a no, the task
 goes back with the instruction to restore them.
@@ -150,7 +152,8 @@ goes back with the instruction to restore them.
 ## Docs (step DOCS)
 
 Needs doc paths: `"docs": ["CHANGELOG.md", "docs/**"]` at the top of `backlog.json`. One Docs
-task in the `_int` worktree with those as `writes`. With no doc paths, have it write
+task in the `_int` worktree with those as `writes`; like a Worker, it commits with
+`lbo.sh commit <task> "<message>"`. With no doc paths, have it write
 `findings/notes-<feature>.md` in the state directory instead and tell the user where it is.
 
 ## Work left out

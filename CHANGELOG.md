@@ -2,6 +2,47 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.2] - 2026-12-30
+
+Found on a real run: the first unattended run stopped after three sessions that did nothing. The
+settings allowed `lbo.sh` by the clone's path, but the sessions called it through the
+`~/.claude/skills/lbo` link, and permission rules match the path as typed. With that allowed, the
+next sessions could not read the skill's reference files, because the user's settings block reads
+outside the working directories: the run went on without its unattended and closing rules. For the
+same reason Workers could not commit: under that setting Claude Code asks a person before `git`
+runs after a `cd`, and nobody is there to answer.
+
+### Added
+
+- `lbo.sh ref <name>` prints a reference file, or the draft format. Agents read their instructions
+  through it, so the skill's folder needs no permission of its own.
+- `lbo.sh commit <task> "<message>"`: Workers and the Docs Writer commit through it instead of
+  `git`. It commits only files inside the task's Allowed Write Paths, on the task's branch, and only
+  while the task is running. The `git add` and `git commit` permission rules are no longer needed.
+- `lbo.sh try <id|commit> [--before]` opens an older version in its own folder, to test it before a
+  rollback without touching the checkout. Asked for by the owner, ahead of pushing automatically.
+- Claude Code loop sessions cannot edit the skill's folder. A clone inside an allowed directory was
+  open to edits by an unattended session.
+
+### Fixed
+
+- `loop.sh` accepted any rule that mentioned `lbo.sh`. It now needs a rule matching each path the
+  sessions use, the skill link and the install path, and prints the ones that are missing before
+  any session starts.
+- `rollback --reset` refuses a requirement that was already pushed; the default revert still works.
+- `testdiff` forgot approvals: on Luma's R19 two sessions in a row sent the same 27 lines to the
+  Decider, and landing would have asked again. Lines covered by decision `<feature>-testdiff` are no
+  longer listed; lines changed after it are.
+- The decision log saved a heading of the Decider's file as the reason. It now saves the first
+  line of the reason itself.
+- `SKILL.md` and every brief say to run one plain command per call. The R19 sessions lost several
+  calls each to variables, loops and joined commands, which are refused when nobody can approve them.
+  A `;` inside quoted text after `cd ... &&` is refused too: request R21 lost its detail that way.
+- Commands running at the same time could empty `board.json` or lose each other's changes: all of them
+  wrote through one temp file name and nothing took turns. Reproduced: eight `lbo.sh start` at once
+  emptied the board in 14 of 15 rounds. Commands that change the state now wait for each other, a lock
+  left by a dead command is taken over, and each process has its own temp file.
+
 ## [0.7.1] - 2026-12-30
 
 ### Changed
@@ -540,5 +581,6 @@ First public version.
 - Not yet run end to end against live Claude Code or Codex sessions.
 - Headless Codex runs may be blocked by the sandbox keeping `.git` read-only.
 
+[0.7.2]: https://github.com/alponitnatsoc/lbo/releases/tag/v0.7.2
 [0.7.1]: https://github.com/alponitnatsoc/lbo/releases/tag/v0.7.1
 [0.7.0]: https://github.com/alponitnatsoc/lbo/releases/tag/v0.7.0
