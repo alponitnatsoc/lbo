@@ -44,6 +44,10 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         }
     }
     let item = choose(&backlog, wanted)?.clone();
+    if args.option("check").is_some() {
+        let _ = writeln!(out, "{}", item.id); // lbo.sh does git work for this item before it is started
+        return Ok(());
+    }
     let Some(base) = git(&folders.root, &["rev-parse", "HEAD"]) else {
         return refuse("the repository has no commit yet; make one first, e.g. git commit --allow-empty -m init");
     };

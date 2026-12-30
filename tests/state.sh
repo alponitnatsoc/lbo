@@ -392,6 +392,51 @@ t_rollback_conflict() {   # refused, and the checkout is as before
   two_tasks; ok land ff; was=$(refs); mkdir -p "$T/hooks"; printf '#!/bin/sh\nexit 1\n' > "$T/hooks/prepare-commit-msg"; chmod +x "$T/hooks/prepare-commit-msg"
   git config core.hooksPath "$T/hooks"; no "could not commit" rollback R01; same "$was" "$(refs)" "after a commit that failed"
 }
+parked() {   # R01 is parked with T1 merged and T2 not, and starts again. $1 = file changed on main meanwhile, if any
+  fresh; mkdir tests; echo 1 > tests/main_test.py; git add tests; git commit -qm tests; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"
+  "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; put "$S/wt/T1" src/a.x a t1; git -C "$S/wt/_int" merge -q --no-ff -m m1 lbo/R01/T1; "$L" wt T2 > /dev/null; put "$S/wt/T2" src/b.x b t2
+  T2=$(git rev-parse lbo/R01/T2); ok park wait; [ -z "${1:-}" ] || put . "$1" main "main moved"; ok backlog requeue R01
+}
+kept() { checks=$((checks + 1)); [ -n "$(git for-each-ref --contains "$1" refs/heads)" ] || fail "commit $2 is on no branch"; }
+t_requeue_moved() {
+  local how
+  for how in ff squash; do
+    parked tests/main_test.py; ok next R01; says "continues on lbo/R01/integration"; says "lbo-old/R01/1/T2"; says "parked/R01.board.json"; gone_from "$S/wt/_next"
+    ok wt _int; holds "$S/wt/_int/src/a.x"; same main "$(cat "$S/wt/_int/tests/main_test.py")" "main's change in _int"
+    ok testdiff all; ok diff; same "src/a.x" "$(sed -n 's|^+++ b/||p' "$S/findings/R01.diff")" "the files in the diff"
+    if [ $how = ff ]; then ok land ff; else ok land squash "R01 done"; fi
+    kept "$T2" T2; holds src/a.x; ok rollback R01; gone_from src/a.x; same main "$(cat tests/main_test.py)" "main's change after the rollback ($how)"
+  done
+}
+t_requeue_unmoved() {
+  parked; ok next R01; says "with its earlier work"; ok wt T1; same "$(git rev-parse lbo/R01/integration)" "$(git rev-parse lbo/R01/T1)" "where the new T1 starts"
+  ok wt T2; gone_from "$S/wt/T2/src/b.x"; ok land ff; kept "$T2" T2; holds src/a.x
+  parked; git branch -D lbo/R01/integration > /dev/null 2>&1; ok next R01; says "starts from the checked-out branch"; kept "$T2" T2; ok wt _int; gone_from "$S/wt/_int/src/a.x"
+}
+t_requeue_conflict() {
+  parked src/a.x; local was; was=$(git rev-parse lbo/R01/integration); ok next R01; says "starts again"; says src/a.x; same "$was" "$(git rev-parse lbo-old/R01/1/integration)" "the old work"
+  kept "$T2" T2; same 1 "$(git worktree list | wc -l | tr -d ' ')" "worktrees"; is "$S/board.json" '.feature.id == "R01"'; ok wt _int; same main "$(cat "$S/wt/_int/src/a.x")" "where the new work starts"
+  put "$S/wt/_int" src/a.x again again; ok park twice; put . src/a.x more "main moved again"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/integration"; same "$was" "$(git rev-parse lbo-old/R01/1/integration)" "the first old work"
+}
+t_requeue_stopped() {   # stopped after the git work and before the state is saved
+  local real=$LBO_CORE f
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
+  for f in tests/main_test.py src/a.x; do
+    parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
+    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; ok land ff
+  done
+}
+t_requeue_git_fails() {   # git refuses halfway: `next` fails, nothing is lost, and it works once the cause is gone
+  local was
+  parked tests/main_test.py; git worktree add -q "$T/repo/../left" lbo/R01/T2; was=$(refs); no "lbo/R01/T2 is checked out in" next R01; same "$was" "$(refs)" "with a leftover worktree"; git worktree remove --force "$T/left"; ok next R01; kept "$T2" T2
+  parked src/a.x; git branch lbo-old; was=$(refs); no "could not rename" next R01; same "$was" "$(refs)" "after a rename that failed"; git branch -D lbo-old > /dev/null; ok next R01; kept "$T2" T2
+  parked; git branch lbo-old; no "could not rename" next R01; kept "$T2" T2; git rev-parse -q --verify lbo/R01/T2 > /dev/null || fail "T2 lost its branch"; git branch -D lbo-old > /dev/null; ok next R01; says "lbo-old/R01/1/T2"
+  parked tests/main_test.py; : > .git/refs/heads/lbo/R01/integration.lock; no "could not move" next R01; gone_from "$S/wt/_next"; rm .git/refs/heads/lbo/R01/integration.lock; ok next R01; kept "$T2" T2
+  parked tests/main_test.py; : > .git/refs/heads/lbo/R01/T1.lock; no "could not delete" next R01; rm .git/refs/heads/lbo/R01/T1.lock; ok next R01; kept "$T2" T2
+  parked tests/main_test.py; mkdir -p "$S/wt/_next"; echo x > "$S/wt/_next/x"; ok next R01; gone_from "$S/wt/_next"
+  parked tests/main_test.py; was=$(refs); checks=$((checks + 1)); if GIT_COMMITTER_NAME='' GIT_COMMITTER_EMAIL='' "$L" next R01 > "$T/out" 2>&1; then fail "a merge without a committer should fail"; fi; says "could not bring"; same "$was" "$(refs)" "after a merge that failed"; ok next R01
+}
 
 ran=0
 for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do

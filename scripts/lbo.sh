@@ -356,6 +356,51 @@ desc_of() {
     docs)      echo "Loop-budgeted-orchestration Docs Writer. Updates user-facing notes and the changelog for one finished requirement. Use only when the orchestrator dispatches it with a brief path." ;;
   esac
 }
+resume() {   # $1 = requirement that `next` is about to start: bring work from before it was parked up to date, or set it aside under lbo-old/
+  local id=$1 int=lbo/$1/integration w=$s/wt/_next n=1 refs head tip used left br
+  refs=$(git -C "$r" for-each-ref --format='%(refname)' "refs/heads/lbo/$id/") || die "git could not list the branches of $id"
+  [ -n "$refs" ] || return 0
+  # Git would rename a branch under a leftover worktree, and work done there would then not reach the integration branch.
+  used=$(git -C "$r" worktree list --porcelain) || die "git could not list the worktrees"
+  used=$(printf '%s\n' "$used" | awk -v b="branch refs/heads/lbo/$id/" '/^worktree /{ p = substr($0, 10) } index($0, b) == 1 && !n++ { print substr($0, 19) " is checked out in " p }')
+  [ -z "$used" ] || die "$used; save what you need there and remove that worktree (lbo.sh clean removes lbo's own), then try again"
+  head=$(git -C "$r" rev-parse HEAD); tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int") || tip=""
+  while [ -n "$(git -C "$r" for-each-ref "refs/heads/lbo-old/$id/$n/")" ]; do n=$((n + 1)); done
+  if [ -z "$tip" ]; then echo "$id starts from the checked-out branch: its earlier integration branch is gone"
+  elif git -C "$r" merge-base --is-ancestor "$head" "$tip"; then echo "$id continues on $int, with its earlier work"
+  else
+    # HEAD is the first parent, as if this requirement had started from it. The branch moves only when the merge is complete.
+    git -C "$r" worktree remove --force "$w" 2>/dev/null || rm -rf "$w"
+    git -C "$r" -c core.hooksPath=/dev/null worktree add -q -f --detach "$w" "$head" || die "git could not make a worktree for $id; nothing was changed"
+    left=""; br=""
+    if git -C "$w" -c core.hooksPath=/dev/null -c rerere.enabled=false merge -q --no-ff -m "$id: continue on $(git -C "$r" rev-parse --short "$head")" "$tip" >/dev/null 2>&1; then
+      br=$(git -C "$w" rev-parse HEAD)
+    else left=$(git -C "$w" diff --name-only --diff-filter=U | tr '\n' ' '); fi
+    git -C "$r" worktree remove --force "$w" || rm -rf "$w"
+    if [ -n "$br" ]; then
+      git -C "$r" branch -f "$int" "$br" >/dev/null || die "git could not move $int; nothing was changed"
+      echo "$id continues on $int, brought up to date with the checked-out branch"
+    else
+      [ -n "$left" ] || die "git could not bring $int up to date (see: git merge $int); nothing was changed"
+      git -C "$r" branch -m "$int" "lbo-old/$id/$n/integration" || die "git could not rename $int to lbo-old/$id/$n/integration; nothing was changed"
+      echo "$id starts again: its earlier work conflicts with the checked-out branch in $left"
+      echo "  kept: lbo-old/$id/$n/integration"
+    fi
+  fi
+  while IFS= read -r br; do   # task branches: what is merged goes, the rest is kept where neither `wt` nor `land` touches it
+    br=${br#refs/heads/}; [ "$br" != "$int" ] || continue
+    if git -C "$r" merge-base --is-ancestor "refs/heads/$br" "${tip:-$head}"; then
+      git -C "$r" branch -q -D "$br" || die "git could not delete $br, which is merged; try again"
+    else
+      left=lbo-old/$id/$n/${br#"lbo/$id/"}
+      git -C "$r" branch -m "$br" "$left" || die "git could not rename $br to $left; try again"
+      echo "  not merged before, kept: $left"
+    fi
+  done <<EOT
+$refs
+EOT
+  [ ! -f "$s/parked/$id.board.json" ] || echo "  its earlier tasks: $s/parked/$id.board.json"
+}
 in_paths() {   # $1 file, $2 patterns, one per line: does the file match one of them?
   local pat
   while IFS= read -r pat; do
@@ -524,7 +569,7 @@ LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/downl
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in ""|help|-h|--help|status|doctor|dash|report|projects|decisions|setup) update_note ;; esac
 case $cmd in
-  land|park|rollback) lock ;;
+  land|park|rollback|next) lock ;;
   gate) [ $# -eq 0 ] || lock ;;
   recover) [ "${1:-}" = --check ] || lock ;;
 esac
@@ -937,7 +982,11 @@ EOF
     # Record the outcome of a task or role step when its agent replies (or when the agent is found to be gone).
     s=$(state); r=$(root); need_core; core finish --tiers "$(tiers)" -- "$@"
     ;;
-  handoff|feature|close|backlog|next)
+  next)
+    # Check, then git, then the state: when this is stopped in between, the item is still PENDING and `next` can be repeated.
+    s=$(state); r=$(root); id=$(core next --check yes -- "$@"); resume "$id"; core next -- "$id"
+    ;;
+  handoff|feature|close|backlog)
     # State changes with no other work: what each one checks and writes is in core/src (work, requirement, intake).
     s=$(state); r=$(root); core "$cmd" -- "$@"
     ;;
