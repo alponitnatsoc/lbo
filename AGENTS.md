@@ -10,8 +10,9 @@ layout. Publishing a version: [`docs/releasing.md`](docs/releasing.md).
 - **One yes to commit a piece of work covers its pull request and merge.** Open the pull request, wait for the four `CI` jobs, and
   merge it when all are green and nothing conflicts. Never merge past a red or missing check. Work the owner has not approved
   for commit is not merged.
-- **Ask the owner first** before tagging, changing the Homebrew tap or adding a Rust package. An approval covers that one step,
-  not the next.
+- **One yes to release a version covers all of it,** tag and Homebrew included: `packaging/release.sh <version>`. Merge freely, but
+  release only when the owner says so.
+- **Ask the owner first** before adding a Rust package, changing the format of saved state, or deleting what cannot be recovered.
 - **Work in a separate worktree and branch.** The main clone may be the owner's live installation, where an unfinished change
   affects real runs.
 - **Never use the real state folder.** Test with a temporary one, as `tests/smoke.sh` does: `export LBO_HOME=$(mktemp -d)`. Even

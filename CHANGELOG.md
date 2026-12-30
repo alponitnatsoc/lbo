@@ -10,6 +10,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   lines, and prints one of them. Found on real sessions: agents that changed lbo filled 40 to 74% of their context by
   reading `lbo.sh`, the tests and the references whole. The code graph could not help, because it does not see the
   commands of `lbo.sh`. `AGENTS.md` now says to use it.
+- `packaging/release.sh <version>` publishes a version in one command, from the checks to Homebrew. It stops at the first
+  failure and can be run again. Before, a release was five manual steps with an approval for each.
 
 ### Changed
 

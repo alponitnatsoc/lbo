@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh packaging/build-core.sh packaging/release-files.sh packaging/homebrew/bump.sh .githooks/pre-push
+      - run: shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push
 
   core:
     name: Rust program
@@ -66,4 +66,4 @@ jobs:
           v=$(grep -m1 'version:' SKILL.md | tr -dc '0-9.')
           tap=$(curl -fsSL https://raw.githubusercontent.com/alponitnatsoc/homebrew-tap/main/Formula/lbo.rb | sed -n 's|.*/refs/tags/v\([0-9.]*\)\.tar\.gz.*|\1|p')
           if [ "$tap" = "$v" ]; then echo "Homebrew tap serves $v"
-          else echo "::warning::The Homebrew tap serves ${tap:-nothing}, this version is $v. After tagging: packaging/homebrew/bump.sh $v <tap clone>, then a pull request in the tap (docs/releasing.md)."; fi
+          else echo "::warning::The Homebrew tap serves ${tap:-nothing}, this version is $v. To publish it, on a Mac: packaging/release.sh $v"; fi
