@@ -74,6 +74,7 @@ to record the review.
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts, with stub commands on a throwaway home directory and repo, and of the documentation; also run by CI |
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |
+| [`tools/code.sh`](tools/code.sh) | For work on lbo: lists the parts of a file and prints one, so nobody reads a long file whole |
 | [`docs/`](docs/) | The guides for a person |
 | [`AGENTS.md`](AGENTS.md) | Rules for an agent that changes lbo itself (`CLAUDE.md` only points to it) |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed in each version |

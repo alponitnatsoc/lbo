@@ -4,6 +4,13 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+
+- `tools/code.sh`, for work on lbo itself: it lists the commands, functions, types or headings of a file with their
+  lines, and prints one of them. Found on real sessions: agents that changed lbo filled 40 to 74% of their context by
+  reading `lbo.sh`, the tests and the references whole. The code graph could not help, because it does not see the
+  commands of `lbo.sh`. `AGENTS.md` now says to use it.
+
 ### Changed
 
 - The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it

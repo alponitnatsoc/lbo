@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck -S warning scripts/*.sh tests/smoke.sh tests/core.sh packaging/build-core.sh packaging/release-files.sh packaging/homebrew/bump.sh .githooks/pre-push
+      - run: shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh packaging/build-core.sh packaging/release-files.sh packaging/homebrew/bump.sh .githooks/pre-push
 
   core:
     name: Rust program
