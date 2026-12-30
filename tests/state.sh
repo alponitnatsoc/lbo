@@ -418,6 +418,17 @@ t_requeue_conflict() {
   kept "$T2" T2; same 1 "$(git worktree list | wc -l | tr -d ' ')" "worktrees"; is "$S/board.json" '.feature.id == "R01"'; ok wt _int; same main "$(cat "$S/wt/_int/src/a.x")" "where the new work starts"
   put "$S/wt/_int" src/a.x again again; ok park twice; put . src/a.x more "main moved again"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/integration"; same "$was" "$(git rev-parse lbo-old/R01/1/integration)" "the first old work"
 }
+t_requeue_parked_edits() {   # what `park` saved from a task's worktree outlives the restart and the landing
+  parked "" ; ok next R01; ok wt T1; echo edited >> "$S/wt/T1/src/a.x"; ok park again; local wip; wip=$(git rev-parse lbo/R01/T1)
+  put . m.x main "main moved"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/T1"
+  ok wt _int; put "$S/wt/_int" src/c.x c more; ok land ff; kept "$wip" "saved by park"; same "a edited" "$(git show lbo-old/R01/2/T1:src/a.x | tr '\n' ' ' | xargs)" "the saved edit"
+}
+t_owner_language() {   # `ps` prints dates in the language of the shell; a live session must not look ended from another one
+  working; LC_ALL=en_NZ.UTF-8 LBO_OWNER_PID=$$ ok start T1; LC_ALL=C ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  local old; old=$(LC_ALL=en_NZ.UTF-8 ps -o lstart= -p $$ | xargs); edit board.json ".tasks[0].owner = \"$$|$old\""   # written by 0.8.1
+  LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+}
 t_requeue_stopped() {   # stopped after the git work and before the state is saved
   local real=$LBO_CORE f
   # shellcheck disable=SC2016

@@ -216,13 +216,14 @@ hook_install() {   # graphify's post-commit hook refreshes the graph on every co
   echo "graphify-out/graph.json merge=graphify" >> "$(git -C "$r" rev-parse --path-format=absolute --git-common-dir)/info/attributes"
 }
 # ---- who owns running work: the Claude Code or Codex session that started it --------------------
+started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | xargs; }   # start time of a process, the same text in every language setting
 owner_proc() {   # "pid|start time" of the claude or codex process this command runs under; empty when there is none
   local p c
-  if [ -n "${LBO_OWNER_PID:-}" ]; then echo "$LBO_OWNER_PID|$(ps -o lstart= -p "$LBO_OWNER_PID" 2>/dev/null | xargs)"; return; fi
+  if [ -n "${LBO_OWNER_PID:-}" ]; then echo "$LBO_OWNER_PID|$(started "$LBO_OWNER_PID")"; return; fi
   p=$PPID
   while [ "${p:-0}" -gt 1 ]; do
     c=$(ps -o comm= -p "$p" 2>/dev/null) || return 0
-    case ${c##*/} in claude|codex) echo "$p|$(ps -o lstart= -p "$p" | xargs)"; return ;; esac
+    case ${c##*/} in claude|codex) echo "$p|$(started "$p")"; return ;; esac
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
   done
 }
@@ -236,8 +237,10 @@ owner_gone() {   # $1 "pid|start": true only when that session has certainly end
   local was now
   [ -n "$1" ] && [ "$1" != null ] || return 1
   if gone "${1%%|*}"; then return 0; fi
-  was=${1#*|}; now=$(ps -o lstart= -p "${1%%|*}" 2>/dev/null | xargs) || now=""   # a ps that fails proves nothing
-  [ -n "$was" ] && [ -n "$now" ] && [ "$now" != "$was" ]
+  was=${1#*|}; now=$(started "${1%%|*}") || now=""   # a ps that fails proves nothing
+  [ -n "$was" ] && [ -n "$now" ] && [ "$now" != "$was" ] || return 1
+  now=$(ps -o lstart= -p "${1%%|*}" 2>/dev/null | xargs) || now=""   # up to 0.8.1 it was saved in the language of the shell
+  [ "$now" != "$was" ]
 }
 GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
 
@@ -1268,7 +1271,7 @@ EOT
         VERIFY) echo "  do: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>"
                 echo "      a failing check: Diagnostician first, then a fix task (\"fix\": n) whose check is the command that failed (references/closing.md)" ;;
         REVIEW) echo "  do, one step per reviewer ($(echo $rev)): lbo.sh diff; lbo.sh brief $fid <reviewer>; lbo.sh start $fid <reviewer>; dispatch; lbo.sh finish $fid <reviewer> <status>"
-                echo "      conformance is the Architect's review (references/team.md); accepted findings become fix tasks" ;;
+                echo "      conformance is the Architect's review (references/team.md); accepted findings become tasks, not fix rounds" ;;
         DOCS)   echo "  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)" ;;
         LAND)   echo "  do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
                 echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\"" ;;
