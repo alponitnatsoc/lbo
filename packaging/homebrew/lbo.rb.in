@@ -12,8 +12,7 @@ class Lbo < Formula
   depends_on "uv" # `lbo setup` installs graphify (a Python tool) with it
 
   def install
-    system "cargo", "build", "--release", "--locked", "--manifest-path", "core/Cargo.toml"
-    (libexec/"bin").install "core/target/release/lbo-core"
+    system "cargo", "install", *std_cargo_args(root: libexec, path: "core")
     rm_r "core/target"
     libexec.install Dir["*"]
     # opt_libexec stays the same across upgrades, so skill links, agent files and permission rules keep working
