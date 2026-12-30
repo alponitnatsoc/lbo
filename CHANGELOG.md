@@ -2,6 +2,13 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-30
+
+### Changed
+
+- The copyright notice in [LICENSE](LICENSE) names the author, Andres Ramirez, instead of the GitHub
+  account. The license terms are the same.
+
 ## [0.7.0] - 2026-12-30
 
 ### Changed
@@ -533,4 +540,5 @@ First public version.
 - Not yet run end to end against live Claude Code or Codex sessions.
 - Headless Codex runs may be blocked by the sandbox keeping `.git` read-only.
 
+[0.7.1]: https://github.com/alponitnatsoc/lbo/releases/tag/v0.7.1
 [0.7.0]: https://github.com/alponitnatsoc/lbo/releases/tag/v0.7.0

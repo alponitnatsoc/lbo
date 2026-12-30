@@ -288,7 +288,7 @@ scripts/lbo.sh setup --settings --bin
 ```
 
 `--bin` links the same `lbo` and `lbo-loop` commands into `~/.local/bin` (it tells you if that
-folder is not on your PATH). To pin a version, add `--branch v0.7.0` (or any tag) to the clone
+folder is not on your PATH). To pin a version, add `--branch v0.7.1` (or any tag) to the clone
 command. To update, `git pull` and run `lbo setup` again.
 
 `lbo` tells you, at most once a day and only in a terminal, when a newer release exists and the
