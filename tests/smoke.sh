@@ -4,6 +4,9 @@
 #   tests/smoke.sh
 set -eu
 export LC_ALL=C
+# In a git hook, git may name the real repository in GIT_DIR and similar variables; the throwaway repos must not use it.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
 # What the README describes: commands, roles, closing steps, reference files, and every rule an agent follows
 # (SKILL.md and references/ without the version line, the role contracts, the brief text, the script header,

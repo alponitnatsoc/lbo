@@ -8,6 +8,9 @@
 # Compared: standard output, exit code, and which logs/*.run records are left. Error text is not compared.
 set -eu
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null
+# In a git hook, git may name the real repository in GIT_DIR and similar variables; the throwaway repos must not use it.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd -P); L=$SKILL/scripts/lbo.sh; REC=$SKILL/tests/core
 mode=${1:-}; core=${LBO_CORE:-$SKILL/core/target/release/lbo-core}
 case $mode in --shell|--record) core="" ;; "") [ -x "$core" ] || { echo "build it first: cargo build --release --locked --manifest-path core/Cargo.toml" >&2; exit 1; } ;; *) echo "usage: tests/core.sh [--shell|--record]" >&2; exit 2 ;; esac
