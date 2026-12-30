@@ -235,12 +235,14 @@ flowchart LR
 | [`references/unattended.md`](references/unattended.md) | Read only in unattended runs: the Decider, hard limits, parking, checkpoints, waiting requests, skill proposals |
 | [`scripts/lbo.sh`](scripts/lbo.sh) | Helper: setup and readiness (`setup`, `check`, `doctor`, `init`), worktrees and briefs, task and step state (`start`, `finish`, `stale`), running checks (`exec`, `watch`), closing order (`gate`), file-lock and test-change checks (`diffcheck`, `testdiff`), intake and map (`impact`, `accept`, `map-seed`, `map-set`, `coverage`, `roles`), landing, checkpoints and parking (`land`, `rollback`, `park`), graph lookups, usage readings |
 | [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, rotates accounts, stops hung sessions; `--unattended` lets the Decider answer for you |
+| [`core/`](core/) | The Rust version of `status`, `report` and `stale`; `lbo.sh` calls it when it is built |
 | [`templates/config.json`](templates/config.json) | Global config: plan size, account pools, model names, caps |
 | [`templates/board.json`](templates/board.json) | Per-project task board: loop status, active tasks, calibration, telemetry |
 | [`templates/draft.json`](templates/draft.json) | Format of the requirement draft the Analyst writes for `add` |
 | [`assets/logo.svg`](assets/logo.svg) | The project logo |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts on a throwaway home directory and repo; also run by CI |
+| [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed in each version |
 | [`LICENSE`](LICENSE), [`COMMERCIAL.md`](COMMERCIAL.md) | PolyForm Noncommercial 1.0.0; how to get a commercial license |
 
@@ -288,8 +290,13 @@ scripts/lbo.sh setup --settings --bin
 ```
 
 `--bin` links the same `lbo` and `lbo-loop` commands into `~/.local/bin` (it tells you if that
-folder is not on your PATH). To pin a version, add `--branch v0.7.2` (or any tag) to the clone
+folder is not on your PATH). To pin a version, add `--branch v0.8.0` (or any tag) to the clone
 command. To update, `git pull` and run `lbo setup` again.
+
+`status`, `report` and `stale` also exist as a faster Rust program. Homebrew builds it for you. In a
+clone it is optional: with Rust 1.101 or later, run
+`cargo build --release --locked --manifest-path core/Cargo.toml`, and again after each update.
+Without a current build, lbo uses the shell version. `lbo doctor` says which one runs.
 
 `lbo` tells you, at most once a day and only in a terminal, when a newer release exists and the
 command that updates your install (`LBO_NO_UPDATE_CHECK=1` turns that off).
@@ -305,6 +312,7 @@ for `<skill dir>/scripts/loop.sh`.
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
 | `jq` | All state is JSON edited by scripts | `jq --version` |
 | `graphify` | Local code graph, so agents look code up instead of reading files | `graphify --help` |
+| Rust 1.101+ (optional) | Only to build the Rust program, which Homebrew does by itself | `cargo --version` |
 | Claude Code and/or Codex | The runtimes | `claude --version`, `codex --version` |
 
 graphify is used **in code-only mode**. The skill only ever runs `graphify update`, graphify's git
@@ -596,7 +604,10 @@ Issues and pull requests are welcome. By opening a pull request you agree that y
 may be distributed under this project's license and under the commercial licenses its author
 grants. Before opening a pull request:
 
-- Run `tests/smoke.sh`; it needs only `git` and `jq`, and takes a few seconds.
+- Run `tests/smoke.sh`; it needs only `git` and `jq`, and takes about a minute.
+- After a change to `status`, `report` or `stale`, change the Rust and the shell version together, build,
+  and run `tests/core.sh` and `tests/core.sh --shell`. Rust changes must pass `cargo clippy` with
+  warnings as errors, and a new package needs the author's approval first.
 - Keep `SKILL.md` at 300 lines and 2,600 words or fewer (the smoke test checks both). It is
   loaded on every invocation, so it holds only what every iteration needs. Put anything tied to
   one moment (starting a requirement, closing it, intake) in that moment's file under
@@ -610,7 +621,8 @@ grants. Before opening a pull request:
   ShellCheck (when installed) and `tests/smoke.sh` before every push.
 - CI (`.github/workflows/ci.yml`) runs on every push, tag and pull request: the smoke test on
   Linux and macOS (GNU and BSD tools, bash 5 and 3.2; macOS reports but does not block, since
-  GitHub's macOS runners are sometimes unavailable), ShellCheck at warning level, and a release
+  GitHub's macOS runners are sometimes unavailable), the Rust build with `clippy` and
+  `tests/core.sh`, ShellCheck at warning level, and a release
   check that the version in `SKILL.md`, the CHANGELOG entry, the README pin and the tag agree.
   It warns when the Homebrew tap still serves an older version.
 - On macOS, install coreutils (`brew install coreutils`): the smoke test then also checks the

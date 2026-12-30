@@ -7,10 +7,14 @@ class Lbo < Formula
   sha256 "@SHA256@"
   license "PolyForm-Noncommercial-1.0.0"
 
+  depends_on "rust" => :build # builds the Rust part of lbo; not needed to run it
   depends_on "jq"
   depends_on "uv" # `lbo setup` installs graphify (a Python tool) with it
 
   def install
+    system "cargo", "build", "--release", "--locked", "--manifest-path", "core/Cargo.toml"
+    (libexec/"bin").install "core/target/release/lbo-core"
+    rm_r "core/target"
     libexec.install Dir["*"]
     # opt_libexec stays the same across upgrades, so skill links, agent files and permission rules keep working
     (bin/"lbo").write_env_script libexec/"scripts/lbo.sh", LBO_SKILL_DIR: opt_libexec
@@ -26,5 +30,8 @@ class Lbo < Formula
 
   test do
     assert_match "Get started", shell_output("#{bin}/lbo help")
+    assert_path_exists libexec/"bin/lbo-core"
+    system "git", "init", "-q"
+    assert_match "loop: RUN", shell_output("#{bin}/lbo status")
   end
 end

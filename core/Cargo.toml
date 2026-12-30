@@ -1,6 +1,6 @@
 [package]
 name = "lbo-core"
-version = "0.0.0" # the pilot is not released; lbo's version is in SKILL.md
+version = "0.0.0" # never published; lbo's version is in SKILL.md
 edition = "2024"
 rust-version = "1.101"
 license-file = "../LICENSE"

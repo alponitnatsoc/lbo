@@ -2,6 +2,30 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-30
+
+First part of lbo in Rust. The compiler stops many typical mistakes on every change, whoever makes
+it. No command, option or file format changed.
+
+### Changed
+
+- `status`, `report` and `stale` run as a Rust program (`core/`) when it is there, and otherwise as the
+  shell version. Homebrew builds it, which needs Rust while installing but not afterwards. In a clone it is
+  optional: `cargo build --release --locked --manifest-path core/Cargo.toml`. A build older than
+  its source is not used. `doctor` says which version runs.
+- With a damaged or empty `board.json`, the Rust version names the file and exits 5. The shell version's
+  `stale` says "ok: nothing stale", and its `status` prints nothing for an empty file.
+
+### Added
+
+- `tests/core.sh` compares both versions with recorded output on sample projects. CI runs it on Linux
+  and macOS, with `clippy`.
+
+### Fixed
+
+- The smoke test changed the real repository when the pre-push hook ran it from a linked worktree:
+  git names that repository to its hooks, and the test's own git commands followed it.
+
 ## [0.7.2] - 2026-12-30
 
 Found on a real run: the first unattended run stopped after three sessions that did nothing. The

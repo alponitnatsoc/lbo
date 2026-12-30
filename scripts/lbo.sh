@@ -66,9 +66,14 @@ self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l 
 SKILL_DIR=${LBO_SKILL_DIR:-$(cd "$(dirname "$self")/.." && pwd)}
 SKILL=lbo
 CFG=$LBO_HOME/config.json
-# The Rust version of status, report and stale, when it has been built; without it the shell version below runs.
+# The Rust version of status, report and stale: Homebrew puts it in bin/, a clone builds it in core/target. Without
+# it, or when a clone's source is newer than its build, the shell version below runs.
 # LBO_CORE names another build, or is empty to use the shell version.
-CORE=${LBO_CORE-$SKILL_DIR/core/target/release/lbo-core}
+CORE=${LBO_CORE-$SKILL_DIR/bin/lbo-core}
+if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
+  CORE=$SKILL_DIR/core/target/release/lbo-core
+  for f in "$SKILL_DIR"/core/src/*.rs "$SKILL_DIR/core/Cargo.lock"; do [ ! "$f" -nt "$CORE" ] || { CORE=""; break; }; done
+fi
 ROLES="architect worker verifier merger analyst validator diagnostician security performance docs decider"
 
 die() { echo "lbo: $*" >&2; exit 1; }
@@ -565,6 +570,7 @@ EOF
     echo "state: $s"
     echo "project: $kind ($tracked tracked files)   head-commit: $head   uncommitted: $dirty"
     echo "graph: $graph   graphify-hook: $hook"
+    echo "status, report, stale: $(if [ -x "$CORE" ]; then echo "Rust program ($CORE)"; else echo "shell version (Rust program not built, or older than its source)"; fi)"
     echo "feature: $(jq -r '"\(.feature.id | if . == "" then "none" else . end) loop=\(.loop.status) gate=\(.feature.gate)"' "$s/board.json")"
     [ -n "$warn" ] && echo "warnings:$warn"
     [ -n "$fix" ] && printf 'to fix:%s\n' "$fix"
