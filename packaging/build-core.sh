@@ -3,7 +3,7 @@
 #   packaging/build-core.sh <out folder> [target ...]     default: every target this system can build
 # Writes lbo-core-<version>-<target>.tar.gz (the program and the license notices) and a .sha256 beside each.
 # .github/workflows/release.yml runs it for a tag; packaging/release-files.sh tests and uploads the files.
-# When GitHub has no Mac, build the macOS files on one: docs/releasing.md.
+# The macOS files are always built on a Mac, not by GitHub: docs/releasing.md.
 set -eu
 export LC_ALL=C COPYFILE_DISABLE=1
 out=${1:?usage: build-core.sh <out folder> [target ...]}; shift

@@ -9,9 +9,11 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it
   works, troubleshooting, releasing), `CONTRIBUTING.md`, and `AGENTS.md` for agents that change lbo itself. The smoke test
   checks each guide, and now every link between them.
-- macOS tests run in their own workflow, `CI macOS`, so a missing GitHub Mac no longer turns `CI` red. Passing them, there or on
-  a Mac, is now a release step. The pre-push hook also runs `clippy` and `tests/core.sh` when a push changes the
-  Rust program or the scripts, and does nothing when a push only deletes branches.
+- The required macOS check is now the local one: the pre-push hook on a Mac, which also runs `clippy` and `tests/core.sh`
+  when a push changes the Rust program or the scripts. On GitHub, `CI macOS` runs only after a merge and nothing waits
+  for it, because GitHub often had no Mac free and the run ended red without starting. The macOS files of a release are
+  built on a Mac.
+- `main` takes changes only through a pull request with green Linux checks.
 
 ### Fixed
 

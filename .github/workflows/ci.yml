@@ -1,5 +1,6 @@
 name: CI
-# Linux only, so a red run is always a real failure. ci-macos.yml runs the same tests on a Mac; keep the two in step.
+# Linux only, so a red run is always a real failure. ci-macos.yml runs the same tests on a Mac
+# after a merge; keep the two in step. The branch rules of main require these four jobs by name.
 on:
   push:
     branches: [main]
