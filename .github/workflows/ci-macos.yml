@@ -1,0 +1,42 @@
+name: CI macOS
+# The tests of ci.yml on a Mac: BSD tools and bash 3.2. On its own because GitHub sometimes has no Mac free and the run
+# then ends red without starting, which must not turn CI red. A release needs these to pass, here or on a Mac:
+# docs/releasing.md.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    name: Smoke test
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the docs check lists files changed since the last docs review
+      - name: Scripts, documentation and diagrams
+        run: tests/smoke.sh
+
+  core:
+    name: Rust program
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy
+      - run: cargo build --release --locked --manifest-path core/Cargo.toml
+      - run: cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings
+      - name: The shell version still gives the recorded output
+        run: tests/core.sh --shell
+      - name: The Rust program gives the same output
+        run: tests/core.sh
+      - name: Smoke test with the Rust program
+        run: tests/smoke.sh
