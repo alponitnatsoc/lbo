@@ -66,4 +66,4 @@ jobs:
           v=$(grep -m1 'version:' SKILL.md | tr -dc '0-9.')
           tap=$(curl -fsSL https://raw.githubusercontent.com/alponitnatsoc/homebrew-tap/main/Formula/lbo.rb | sed -n 's|.*/refs/tags/v\([0-9.]*\)\.tar\.gz.*|\1|p')
           if [ "$tap" = "$v" ]; then echo "Homebrew tap serves $v"
-          else echo "::warning::The Homebrew tap serves ${tap:-nothing}, this version is $v. After tagging: packaging/homebrew/bump.sh $v <tap clone>, then push the tap."; fi
+          else echo "::warning::The Homebrew tap serves ${tap:-nothing}, this version is $v. After tagging: packaging/homebrew/bump.sh $v <tap clone>, then a pull request in the tap (docs/releasing.md)."; fi
