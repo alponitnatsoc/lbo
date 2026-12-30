@@ -43,6 +43,9 @@ CODEX_FLAGS=${LBO_CODEX_FLAGS:---sandbox workspace-write}
 # connectors (mail, chat, docs), where text written by others could steer an agent. Code work needs none of them.
 CLAUDE_CLOSED=(--strict-mcp-config --disallowedTools WebSearch WebFetch)
 CODEX_CLOSED=(--web-search disabled)
+# Codex's sandbox keeps .git read-only, so a session could make no worktree and no commit. --add-dir adds to the
+# writable folders of the person's own config; setting writable_roots would replace them.
+GIT_DIR_SHARED=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
 # Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
 # (Claude Code applies an Edit rule to its file tools and to the shell commands it recognises, links included.)
 SKILL_REAL=$(cd "$HERE/.." && pwd -P)
@@ -73,7 +76,7 @@ run_once() (   # subshell, so exec replaces it and not the loop
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
   case $RUNTIME in
     claude) exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
-    codex) exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
+    codex) exec codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
   esac
 )
 

@@ -462,6 +462,20 @@ t_loop_script() {   # the real loop.sh, with a stand-in for the session
   checks=$((checks + 1)); LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
   same decide "$(cat "$T/ran" 2>/dev/null)" "autonomy in the session that loop.sh starts after DONE"
 }
+t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without it no session can commit
+  fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"\n"%s" loop done finished\n' "$T" "$L" > "$T/bin/codex"; chmod +x "$T/bin/codex"
+  local git; git=$(git rev-parse --path-format=absolute --git-common-dir)
+  git worktree add -q "$T/linked" -b linked
+  for d in . "$T/linked"; do
+    rm -f "$T/args"; ok loop run again; checks=$((checks + 1))
+    (cd "$d" && PATH=$T/bin:$PATH LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" codex 1) > "$T/out" 2>&1 || true
+    grep -A1 -x -e --add-dir "$T/args" 2>/dev/null | grep -qxF "$git" || fail "codex started in $d may not write $git"
+    grep -A1 -x -e --add-dir "$T/args" 2>/dev/null | grep -qxF "$LBO_HOME" || fail "codex started in $d may not write the state"
+  done
+  git worktree remove --force "$T/linked"
+}
 
 ran=0
 for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do
