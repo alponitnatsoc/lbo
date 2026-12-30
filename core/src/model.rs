@@ -26,7 +26,6 @@ pub struct Loop {
     pub status: Value,
     pub mode: Value,
     pub runtime: Value,
-    pub account: Value,
     pub note: Value,
 }
 

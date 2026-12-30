@@ -1,5 +1,5 @@
 {
-  "loop": {"status": "RUN", "mode": "interactive", "runtime": "claude", "account": 0, "note": ""},
+  "loop": {"status": "RUN", "mode": "interactive", "runtime": "claude", "note": ""},
   "feature": {"id": "", "goal": "", "base": "", "path": "serial", "writes": [], "checks": [],
               "baseline_fail": [], "land": "manual", "gate": "OPEN"},
   "tasks": [],

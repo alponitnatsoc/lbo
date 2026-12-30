@@ -2,7 +2,7 @@
 # Headless loop driver for lbo (loop-budgeted orchestration).
 # Run from inside the target repo. Each iteration is a new process that reads
 # the board in ~/.agent-orchestrator, does one iteration, and exits. This
-# script waits for usage windows to reset and rotates across account profiles.
+# script waits for usage windows to reset.
 #
 #   loop.sh [claude|codex] [max_iterations] [--unattended]
 #
@@ -55,46 +55,27 @@ FRESH='{"window_start":null,"ledger_pct":0,"t3_calls":0,"resume_at":null}'
 getb()  { jq -r "$1" "$BOARD"; }
 setb()  { jq "$@" "$BOARD" > "$BOARD.tmp.$$" && mv "$BOARD.tmp.$$" "$BOARD"; }
 sum()   { cksum < "$BOARD"; }
-afile() { echo "$LBO_HOME/accounts/$RUNTIME-$1.json"; }
-resume_of() { local v; v=$(jq -r '(.resume_at // 0) | floor' "$(afile "$1")" 2>/dev/null); echo "${v:-0}"; }
+LEDGER=$LBO_HOME/accounts/$RUNTIME-0.json
 
-on_wait() {  # move to an account with an open window, or sleep until the earliest reset
-  local now n cur i r best=0 f wait
-  now=$(date +%s)
-  n=$(jq "[.runtimes.$RUNTIME.accounts[]?] | length" "$CFG"); [ "$n" -lt 1 ] && n=1
-  cur=$(getb '.loop.account // 0')
-  if [ "$(resume_of "$cur")" -eq 0 ]; then   # the agent recorded no reset time: retry in 15 minutes
-    f=$(afile "$cur"); [ -f "$f" ] || echo "$FRESH" > "$f"
-    jq --argjson t $((now + 900)) '.resume_at = $t' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+on_wait() {  # sleep until the usage window resets, then go on
+  local now at wait
+  now=$(date +%s); at=$(jq -r '(.resume_at // 0) | floor' "$LEDGER" 2>/dev/null); at=${at:-0}
+  if [ "$at" -eq 0 ]; then   # the agent recorded no reset time: retry in 15 minutes
+    at=$((now + 900)); [ -f "$LEDGER" ] || echo "$FRESH" > "$LEDGER"
+    jq --argjson t "$at" '.resume_at = $t' "$LEDGER" > "$LEDGER.tmp.$$" && mv "$LEDGER.tmp.$$" "$LEDGER"
   fi
-  for ((i = 0; i < n; i++)); do
-    r=$(resume_of "$i")
-    if [ "$r" -le "$now" ]; then
-      [ "$r" -gt 0 ] && echo "$FRESH" > "$(afile "$i")"   # its window has reset
-      setb --argjson i "$i" '.loop.account = $i | .loop.status = "RUN"'
-      echo "loop: using $RUNTIME account $i"; return
-    fi
-    if [ "$best" -eq 0 ] || [ "$r" -lt "$best" ]; then best=$r; fi
-  done
-  wait=$((best - now + 60)); [ "$wait" -gt 18300 ] && wait=18300
-  echo "loop: all accounts exhausted, waiting ${wait}s"; $SLEEP "$wait"
+  if [ "$at" -le "$now" ]; then
+    echo "$FRESH" > "$LEDGER"; setb '.loop.status = "RUN"'
+    echo "loop: the $RUNTIME usage window has reset"; return
+  fi
+  wait=$((at - now + 60)); [ "$wait" -gt 18300 ] && wait=18300
+  echo "loop: usage window used up, waiting ${wait}s"; $SLEEP "$wait"
 }
 
-run_once() (   # subshell, so account environment does not leak between iterations
-  a=$(jq -c ".runtimes.$RUNTIME.accounts[$(getb '.loop.account // 0')] // {}" "$CFG")
-  dir=$(jq -r '.dir // empty' <<<"$a"); envf=$(jq -r '.env_file // empty' <<<"$a")
-  budget=$(jq -r '.max_budget_usd // empty' <<<"$a")
-  # shellcheck source=/dev/null  # an account's env file, named in config.json
-  [ -n "$envf" ] && { set -a; . "$envf"; set +a; }
-  if [ "$RUNTIME" = claude ]; then
-    [ -n "$dir" ] && export CLAUDE_CONFIG_DIR="$dir"
-    [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
-    exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ${budget:+--max-budget-usd "$budget"}
-  else
-    [ -n "$dir" ] && export CODEX_HOME="$dir"
-    [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
-    exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT"
-  fi
+run_once() (   # subshell, so exec replaces it and not the loop
+  [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
+  if [ "$RUNTIME" = claude ]; then exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}"
+  else exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT"; fi
 )
 
 watch() {  # $1 = session pid: stop it past the time limit, or when its task shows no activity
@@ -110,6 +91,9 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
   done
 }
 
+if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt 0 ] 2>/dev/null; then   # removed in 0.8.1
+  echo "loop: 'accounts' in $CFG is no longer used; this run uses the login and environment it was started with" >&2
+fi
 if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leaves a checkpoint, and the goals are written down
   case $(jq -r '.land // "manual"' "$S/backlog.json" 2>/dev/null) in ff|squash) ;; *)
     echo "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set \"land\" at the top of $S/backlog.json" >&2; exit 2 ;; esac

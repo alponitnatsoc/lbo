@@ -3,7 +3,7 @@ name: lbo
 description: Run coding requirements as a context-efficient loop of fresh, quota-budgeted subagents with state kept outside the repo in ~/.agent-orchestrator. Turns a plain-language feature request into a confirmed requirement checked against the project's existing features, then builds it in small steps with switchable roles (analyst, worker, test validator, verifier, diagnostician, security, performance, docs, architect). Use to add a feature or requirement to a new or ongoing project, to work a backlog across one or more projects, or when the user says add, plan, next, resume, run, roles, status, report or setup for this workflow, on Claude Code or Codex. Not for single-file fixes or questions.
 license: PolyForm-Noncommercial-1.0.0
 metadata:
-  version: "0.8.0"
+  version: "0.8.1"
 ---
 
 # Loop-Budgeted Subagent Orchestration
@@ -75,9 +75,9 @@ then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
 
 ```
 ~/.agent-orchestrator/
-  config.json                 plans, account pools, model names, caps, turn limits (global)
-  accounts/<runtime>-<n>.json quota ledger per account: window_start, ledger_pct, t3_calls, resume_at
-  accounts/<runtime>-<n>.reading.json   last measured usage and context: used_pct, ctx_pct, at
+  config.json                 plan sizes, model names, caps, turn limits (global)
+  accounts/<runtime>-0.json   quota ledger per runtime: window_start, ledger_pct, t3_calls, resume_at
+  accounts/<runtime>-0.reading.json   last measured usage and context: used_pct, ctx_pct, at
   projects/<repo>-<hash>/
     board.json    loop status, the active feature and its unfinished tasks, calibration, telemetry
     backlog.json  requirements not started yet, and the result of each finished one
@@ -165,7 +165,7 @@ headroom = 100 − used_pct − reserve_pct
 
 Dispatch only what fits in the headroom. A task over `task_cap_pct` is split, not dispatched.
 The reserve (10) covers handoffs and closing, so a window never ends mid-task. Read `used_pct`
-from the first available of: `accounts/<runtime>-<n>.reading.json` with a `used_pct` under 10
+from the first available of: `accounts/<runtime>-0.reading.json` with a `used_pct` under 10
 minutes old (Codex: run `lbo.sh usage codex` first, it reads the session log; Claude Code: the
 status line writes it on Pro and Max plans only); a figure the user gives from `/usage` or
 `/status`, saved with `lbo.sh usage <pct>`; the ledger (`ledger_pct`
@@ -221,7 +221,7 @@ Reply "next", "auto" (run until the feature closes or the window boundary), or "
 
 **Headless mode (`mode=auto`).** Do exactly one iteration, write the board, and exit with no
 questions. The user runs `scripts/loop.sh claude` or `scripts/loop.sh codex` from inside the
-repo: one fresh session per iteration, waiting for window resets and rotating pool accounts.
+repo: one fresh session per iteration, waiting for window resets.
 It stops a session that trips the Stale breaker or runs past `iteration_timeout_min` (90).
 With `--unattended` it sets `loop.autonomy` to `decide`: whatever this file says to ask the user,
 or to `HALT` on, goes through `references/unattended.md` instead: you decide, the Decider does,

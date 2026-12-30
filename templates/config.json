@@ -1,7 +1,7 @@
 {
   "runtimes": {
-    "claude": {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2, "accounts": []},
-    "codex":  {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2, "accounts": []}
+    "claude": {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2},
+    "codex":  {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2}
   },
   "reserve_pct": 10,
   "task_cap_pct": 15,

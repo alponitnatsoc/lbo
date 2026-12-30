@@ -1,4 +1,4 @@
-loop: RUN mode=auto runtime=claude account=0  a note
+loop: RUN mode=auto runtime=claude  a note
 feature: R02 gate=OPEN
   T1  READY  est 4%  one
 exit 0

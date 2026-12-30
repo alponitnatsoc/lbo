@@ -1,0 +1,54 @@
+name: Release
+# Builds the ready-made files of the Rust program. For a tag they are added to its GitHub release, each system on
+# its own, so a missing Mac does not hold back Linux (packaging/build-core.sh says how to add the macOS files by hand).
+# For a pull request that touches the program or the packaging they are only built and tested.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['core/**', 'packaging/**', 'scripts/**', 'tests/core.sh', '.github/workflows/release.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    name: Create the release
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "lbo ${GITHUB_REF_NAME#v}" \
+              --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md)."
+
+  build:
+    name: Ready-made files (${{ matrix.os }})
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]   # a Mac builds both the ARM and the Intel file
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: packaging/build-core.sh dist
+      - name: The packaged program gives the recorded output
+        run: |
+          case $(uname -sm) in "Darwin arm64") t=aarch64-apple-darwin ;; "Darwin x86_64") t=x86_64-apple-darwin ;; *) t=$(uname -m)-unknown-linux-musl ;; esac
+          mkdir "$RUNNER_TEMP/core"; tar -xzf dist/lbo-core-*-"$t".tar.gz -C "$RUNNER_TEMP/core"
+          LBO_CORE=$RUNNER_TEMP/core/lbo-core tests/core.sh
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber

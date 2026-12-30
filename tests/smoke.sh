@@ -26,6 +26,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 unset LBO_HOME CLAUDE_CONFIG_DIR CODEX_HOME
+export LBO_NO_CORE=1   # setup must not build or download the Rust program into the folder under test
 mkdir -p "$HOME/.claude" "$HOME/.codex"
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1" >&2; exit 1; }
@@ -92,6 +93,26 @@ grep -q '^model: opus$' "$HOME/.claude/agents/lbo-architect.md" || fail "archite
 grep -q '^maxTurns: 60$' "$HOME/.claude/agents/lbo-worker.md" || fail "worker turn cap from config"
 grep -q '^model_reasoning_effort = "low"$' "$HOME/.codex/agents/lbo-verifier.toml" || fail "verifier effort"
 pass "setup and check"
+
+# A clone gets its Rust program from setup: built when cargo works, else the release's file if its checksum matches.
+mkdir -p "$T/clone/core/src" "$T/cargo" "$T/none"; cp -R "$SKILL/SKILL.md" "$SKILL/scripts" "$SKILL/templates" "$SKILL/references" "$T/clone/"; cp "$SKILL/core/Cargo.lock" "$T/clone/core/"
+CL=$T/clone/scripts/lbo.sh; rel=$T/rel/v$v; mkdir -p "$rel" "$T/pack/licenses"; printf '#!/bin/sh\necho ready-made\n' > "$T/pack/lbo-core"; chmod +x "$T/pack/lbo-core"
+printf '#!/bin/sh\nexit 1\n' > "$T/cargo/cargo"; chmod +x "$T/cargo/cargo"
+for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  tar -C "$T/pack" -czf "$rel/lbo-core-$v-$t.tar.gz" lbo-core licenses; echo "0000  x" > "$rel/lbo-core-$v-$t.tar.gz.sha256"
+done
+csetup() { (unset LBO_NO_CORE LBO_CORE; PATH="$T/cargo:$PATH" LBO_RELEASES="file://$1" "$CL" setup); }
+csetup "$T/none" 2>/dev/null | grep -q 'could not download' || fail "setup should go on when there is no ready-made file"
+csetup "$T/rel" | grep -q 'does not match its checksum' && [ ! -e "$T/clone/core/download" ] || fail "setup should refuse a file with a wrong checksum"
+for f in "$rel"/*.tar.gz; do { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256"; done
+csetup "$T/rel" | grep -q "downloaded the Rust program for v$v" && [ "$("$T/clone/core/download/$v/lbo-core")" = ready-made ] || fail "setup should install the ready-made file"
+csetup "$T/none" | grep -q 'could not download' && fail "setup should keep an installed program"
+printf '#!/bin/sh\nd=$(dirname "$6")/target/release; mkdir -p "$d"; echo built > "$d/lbo-core"; chmod +x "$d/lbo-core"\n' > "$T/cargo/cargo"
+rm -r "$T/clone/core/download"; csetup "$T/none" | grep -q "building the Rust program" && [ -x "$T/clone/core/target/release/lbo-core" ] || fail "setup should build with cargo when it is there"
+sleep 1; touch "$T/clone/core/Cargo.lock"; csetup "$T/none" | grep -q "building the Rust program" || fail "setup should build again when the source is newer"
+csetup "$T/none" | grep -q "building the Rust program" && fail "setup should not build again without a change"
+"$L" setup >/dev/null   # the links and agents of the folder under test
+pass "the Rust program in a clone"
 
 mkdir -p "$T/my repo/src/a" && cd "$T/my repo" && git init -q -b main
 echo x > src/a/f.txt; echo y > shared.txt; git add . && GIT_COMMITTER_DATE=2020-01-01T00:00:00 git commit -qm init
@@ -214,6 +235,21 @@ chmod +x "$T/done"; jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T
 LBO_CMD=$T/done LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null || fail "loop should finish on DONE"
 printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$T/hang"; chmod +x "$T/hang"
 jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+# WAIT: sleep until the recorded reset, and go on once it has passed. The stub sleep plays the time passing.
+A=$HOME/.agent-orchestrator/accounts/claude-0.json; cp "$A" "$T/a.keep" 2>/dev/null || true
+printf '#!/usr/bin/env bash\necho "$1" >> "%s"\njq ".resume_at = 1" "%s" > "%s" && mv "%s" "%s"\n' "$T/slept" "$A" "$T/a" "$T/a" "$A" > "$T/nap"; chmod +x "$T/nap"
+for at in $(( $(date +%s) + 600 )) null; do
+  rm -f "$T/slept"; jq -n --argjson t "$at" '{window_start: 1, ledger_pct: 90, t3_calls: 2, resume_at: $t}' > "$A"
+  jq '.loop.status = "WAIT"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+  out=$(LBO_CMD=$T/done LBO_SLEEP_CMD=$T/nap "$SKILL/scripts/loop.sh" claude 3) || fail "loop should go on after the reset: $out"
+  echo "$out" | grep -q 'the claude usage window has reset' && [ "$(jq -c '[.ledger_pct, .resume_at]' "$A")" = '[0,null]' ] || fail "a passed reset should start a new window: $out"
+  s=$(cat "$T/slept"); if [ "$at" = null ]; then [ "$s" = 960 ]; else [ "$s" -ge 655 ] && [ "$s" -le 660 ]; fi || fail "loop slept ${s}s for a reset at $at"
+done
+rm -f "$A"; [ ! -f "$T/a.keep" ] || mv "$T/a.keep" "$A"
+jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+C=$HOME/.agent-orchestrator/config.json; cp "$C" "$T/c.keep"; jq '.runtimes.claude.accounts = [{"name":"a"}]' "$T/c.keep" > "$C"
+LBO_CMD=$T/done LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 2>&1 | grep -q "no longer used" || fail "loop should say that accounts are no longer used"
+cp "$T/c.keep" "$C"; jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 t0=$(date +%s)
 LBO_CMD=$T/hang LBO_SLEEP_CMD=true LBO_TIMEOUT_S=1 LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 2>&1 | grep -q 'stopping the session' || fail "loop should stop a hung session"
 [ $(( $(date +%s) - t0 )) -lt 15 ] || fail "loop did not stop the hung session in time"

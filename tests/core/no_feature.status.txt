@@ -1,4 +1,4 @@
-loop: HALT mode=auto runtime=codex account=1  
+loop: HALT mode=auto runtime=codex  
 feature: null gate=null
   T1  DONE  est null%  null
 backlog: 0 pending, 0 done
