@@ -66,6 +66,9 @@ self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l 
 SKILL_DIR=${LBO_SKILL_DIR:-$(cd "$(dirname "$self")/.." && pwd)}
 SKILL=lbo
 CFG=$LBO_HOME/config.json
+# The Rust version of status, report and stale, when it has been built; without it the shell version below runs.
+# LBO_CORE names another build, or is empty to use the shell version.
+CORE=${LBO_CORE-$SKILL_DIR/core/target/release/lbo-core}
 ROLES="architect worker verifier merger analyst validator diagnostician security performance docs decider"
 
 die() { echo "lbo: $*" >&2; exit 1; }
@@ -663,6 +666,7 @@ EOF
   path) state ;;
   status)
     s=$(state)
+    if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; } | "$CORE" status "$s"; exit; fi
     jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime) account=\(.loop.account)  \(.loop.note)",
            "feature: \(.feature.id) gate=\(.feature.gate)",
            (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \(($now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),

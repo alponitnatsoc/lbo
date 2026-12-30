@@ -106,7 +106,7 @@ c_bad_backlog() { echo '{"items":[{"id":"R01",]}' > "$S/backlog.json"; echo a > 
 c_bad_decisions() { backlog <<<'{"items":[{"id":"R01","status":"DONE"}]}'; echo '{"id":"a",' > "$S/decisions.jsonl"; }
 
 CASES="empty no_backlog no_feature running stale steps checks orphan finished nothing_finished bad_board empty_board bad_backlog bad_decisions"
-bad=0; n=0; [ "$mode" != --record ] || mkdir -p "$REC"
+bad=0; n=0; meant=0; [ "$mode" != --record ] || mkdir -p "$REC"
 for c in $CASES; do
   for cmd in status report stale "stale 5" "stale x"; do
     case $cmd in ${ONLY:-}*) ;; *) continue ;; esac
@@ -116,9 +116,12 @@ for c in $CASES; do
     LBO_NOW=$NOW LBO_CORE=$core "$L" $cmd > "$out" 2>"$T/err" || rc=$?
     { echo "exit $rc"; for r in "$S"/logs/*.run; do [ ! -e "$r" ] || echo "left $(basename "$r")"; done; } >> "$out"
     sed -e "s|$S|STATE|g" -e "s|$LBO_HOME|HOME|g" -e "s|-- -$live|-- -GROUP|g" -e 's/^exit 2$/exit 5/' "$out" > "$out.txt"; n=$((n + 1))
+    # On purpose, the Rust program reports an unreadable board as an error where the shell version says all is well.
+    if [ -z "$mode" ]; then case "$c $cmd" in "empty_board status"|"empty_board stale"|"empty_board stale 5"|"bad_board stale"|"bad_board stale 5")
+      if [ "$(cat "$out.txt")" = "exit 5" ] && grep -q 'board.json is damaged' "$T/err"; then meant=$((meant + 1)); continue; fi ;; esac; fi
     if [ "$mode" = --record ]; then cp "$out.txt" "$f"
     elif ! diff "$f" "$out.txt" > "$T/diff"; then bad=$((bad + 1)); echo "DIFFERENT: $c, lbo.sh $cmd (< recorded, > now)"; sed 's/^/  /' "$T/diff" "$T/err"; fi
   done
 done
 if [ "$mode" = --record ]; then echo "recorded $n"; exit 0; fi
-echo "$((n - bad)) of $n the same as the recordings"; [ "$bad" -eq 0 ]
+echo "$((n - bad - meant)) of $n the same as the recordings, $meant different on purpose (unreadable board), $bad wrong"; [ "$bad" -eq 0 ]
