@@ -17,6 +17,7 @@ SKILL=$(cd "$(dirname "$0")/.." && pwd -P); REC=$SKILL/tests/writers; L=$SKILL/s
 case ${1:-} in --record) record=1; L=${2:?usage: tests/writers.sh --record <lbo.sh of 0.8.1>}; mkdir -p "$REC" ;; "") ;; *) echo "usage: tests/writers.sh [--record <lbo.sh>]" >&2; exit 2 ;; esac
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 export HOME=$T/user; mkdir -p "$HOME"; NOW=$(date +%s)
+export LBO_OWNER_PID=$$   # the recordings have an owner; without this there is one only inside a Claude Code or Codex session
 
 plain() { sed -e "s|$S|STATE|g" -e "s|$LBO_HOME|HOME|g" -e "s|$T|TMP|g" -e 's/([0-9]*m)/(TIME)/'; }
 NORMAL='def tidy: walk(if type == "number" then (. + 0 | if . > 1500000000 then "TIME" else . end)

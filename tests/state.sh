@@ -124,6 +124,20 @@ t_dead_lock() {   # what a killed command, also one of 0.8.1, leaves does not st
   ln -s "$gone" "$LBO_HOME/.lock"; echo 1 > "$LBO_HOME/.lock.takeover"; ok loop note three; clean_up_left "a takeover file"
   is "$S/board.json" '.loop.note == "three"'
 }
+# Runs until the file $T/hold is gone, which also happens when this script ends. Its relative name keeps "lbo" out of its command.
+HOLD='while [ -e hold ]; do sleep 0.1; done'
+t_lock_holder() {   # a lock of the calling lbo command stays; one whose process id another program has now does not count
+  working; ln -s "$$" "$LBO_HOME/.lock"; export LBO_LOCK=$$; ok loop note shared; unset LBO_LOCK
+  same "$$" "$(readlink "$LBO_HOME/.lock")" "the lock of the caller"; rm -f "$LBO_HOME/.lock"
+  : > "$T/hold"; (cd "$T" && exec sh -c "$HOLD") & local other=$!
+  ln -s "$other" "$LBO_HOME/.lock"; ok loop note reused; kill -0 "$other" || fail "the other program should still run"
+  rm -f "$T/hold"; wait "$other" || true; clean_up_left "a reused process id"; is "$S/board.json" '.loop.note == "reused"'
+}
+t_deleted_project() {   # an interrupted change of a project folder that was deleted since: its other files are finished, the folder stays away
+  working; local gone=$S rc=0; LBO_STOP_AFTER_WRITES=1 "$L" start T1 > "$T/out" 2>&1 || rc=$?; same 137 "$rc" "start stopped after its journal"
+  is "$LBO_HOME/.unfinished.json" 'keys | length == 2'; rm -rf "$gone"; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base
+  ok loop note x; same no "$([ -e "$gone" ] && echo yes || echo no)" "the deleted project folder is back"; is "$LEDGER" '.ledger_pct == 4'; clean_up_left "a deleted project"
+}
 
 # ---- what is in the files ------------------------------------------------------------------------
 t_unknown_fields() {   # fields lbo does not know, at every level, survive every command that writes the file
@@ -165,10 +179,17 @@ t_two_loops() {   # two projects wait on one account: the first to wake resets t
   ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; ok start T1; is "$LEDGER" '.ledger_pct == 4'
   cd two; ok loop wake; says "already reset"; is "$LEDGER" '.ledger_pct == 4'; is "$b/board.json" '.loop.status == "RUN" and .loop.wait_until == null'
 }
+t_windows() {   # a reset that has passed starts a new window once; what was recorded after it stays
+  working; local now; now=$(date +%s)
+  echo "{\"window_start\":$((now - 10)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 24 and .resume_at == null'
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok loop wait; is "$S/board.json" ".loop.wait_until == $((now + 17000))"   # not the reset that has passed
+}
 t_runtimes() {   # a runtime is a name in config.json, with its own ledger
   working; no "unknown runtime 'made-up'" loop runtime made-up
   jq '.runtimes["made-up"] = {plan_scale: 2}' "$LBO_HOME/config.json" > "$T/edit"; cp "$T/edit" "$LBO_HOME/config.json"
-  ok loop runtime made-up; ok start T1; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 4'; ok finish T1 DONE 5; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 5'
+  ok loop runtime made-up; ok tasks '{"id":"T3","title":"c","role":"worker","writes":["x"]}'; is "$S/board.json" '.tasks[2].est_pct == 2'   # twice the plan, half the share
+  ok start T1; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 4'; ok finish T1 DONE 5; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 5'
   same no "$([ -e "$LEDGER" ] && echo yes || echo no)" "a ledger for claude"
   echo '{"at":1900000000,"source":"x"}' > "$LBO_HOME/accounts/made-up-0.reading.json"; ok start T2; ok loop wait; is "$S/board.json" '.loop.status == "WAIT" and .loop.wait_until > 1500000000'   # no reset time in the reading: the ledger's window
   echo '{"context_window":{"used_percentage":22}}' > "$T/in"; ok statusline < "$T/in"; says "5h unknown"
@@ -179,6 +200,8 @@ t_calibration() {   # finish records estimate and actual, and moves the factor o
   ok start T2; ok finish T2 READY; is "$S/board.json" '(.telemetry | length) == 1'; ok start T2; ok finish T2 DONE
   is "$S/board.json" '(.telemetry | length) == 2 and .telemetry[-1].actual == null and .calib.t2 == 1.3'
   ok tasks '{"id":"T3","title":"c","role":"worker","writes":["x","y"]}'; is "$S/board.json" '.tasks[2].est_pct == 7.8'   # 4 x 1.5 files x 1.3
+  local i; for i in $(seq 1 12); do ok tasks "{\"id\":\"N$i\",\"title\":\"n\",\"role\":\"worker\",\"writes\":[\"n/$i\"]}"; ok start "N$i"; ok finish "N$i" DONE; done
+  is "$S/board.json" '[.telemetry[].task] == ["N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12"]'   # the last ten
 }
 
 # ---- shared files --------------------------------------------------------------------------------
@@ -216,9 +239,23 @@ t_tasks() {
   no "nothing was saved" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"T9","title":"y"}]'; no "it is there twice" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"T8","title":"x","writes":["x"]}]'
   no "names a branch" tasks '{"id":"../x","title":"x","writes":["x"]}'; no "cannot wait on T77" tasks '{"id":"T8","title":"x","writes":["x"],"deps":["T77"]}'
   no "a new row is READY" tasks '{"id":"T8","title":"x","writes":["x"],"status":"DONE"}'; no "waits on T1" tasks drop T1; ok tasks drop T2; is "$S/board.json" '[.tasks[].id] == ["T1"]'
-  ok start T1; no "already on the board" tasks '{"id":"T1","title":"x","writes":["x"]}'; no "stays on the board" tasks drop T1; ok finish T1 FAILED
-  ok tasks '{"id":"T1","title":"again","writes":["x"],"role":"worker"}'; is "$S/board.json" '.tasks[0] | .title == "again" and .attempts == 1 and .status == "READY"'
+  ok start T1; no "already on the board" tasks '{"id":"T1","title":"x","writes":["x"]}'; no "stays on the board" tasks drop T1; ok finish T1 FAILED; ok handoff T1 '{"next":"go on"}'
+  ok tasks '{"id":"T1","title":"again","writes":["x"],"role":"worker"}'; is "$S/board.json" '.tasks[0] | .title == "again" and .attempts == 1 and .status == "READY" and .handoff.next == "go on"'
   echo '{"id":"T5","title":"file","writes":["f"],"role":"worker"}' > "$T/in"; ok tasks "$T/in"; sed 's/T5/T6/' "$T/in" > "$T/in2"; ok tasks - < "$T/in2"; is "$S/board.json" '[.tasks[].id] == ["T1", "T5", "T6"]'
+}
+t_start_finish() {
+  working; ok start T1; ok finish T1 FAILED; no "T2 waits on unfinished tasks: T1" start T2   # FAILED is not DONE
+  working; edit board.json '.tasks[0].fix = 4'; no "fix round 4" start T1; ok start T1 architect; ok finish T1 architect FAILED   # only a DONE review counts
+  is "$S/board.json" '.steps == [] and .tasks[0].arch_review != true'; no "fix round 4" start T1
+  ok start T1 architect; ok finish T1 architect DONE; is "$S/board.json" '.tasks[0].arch_review == true'; ok start T1
+}
+t_running_check() {   # a task is not DONE while its check runs; another outcome only warns
+  working; ok start T1; git worktree add -q -b t1 "$S/wt/T1"; : > "$T/hold"; local i run=$S/logs/R01-slow.log.run check
+  (cd "$S/wt/T1" && exec "$L" exec slow "cd '$T' && $HOLD") > "$T/check" 2>&1 & check=$!
+  for i in $(seq 1 300); do ! jq -e .pid "$run" > /dev/null 2>&1 || break; sleep 0.1; done; is "$run" '.pid > 0'
+  no "check R01-slow is still running in T1" finish T1 DONE; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  ok finish T1 PAUSED; says "warning: check R01-slow is still running in T1"
+  rm -f "$T/hold"; wait "$check" || true; same 1 "$(grep -cx PASS "$T/check")" "the check that ended"; ok start T1; ok finish T1 DONE
 }
 t_feature_handoff() {
   fresh; no "no active" feature path parallel; working; ok feature path parallel; ok feature baseline "a test" b; ok feature baseline b c; is "$S/board.json" '.feature.path == "parallel" and .feature.baseline_fail == ["a test", "b", "c"]'
@@ -228,13 +265,17 @@ t_loop() {
   working; ok loop halt "why"; is "$S/board.json" '.loop.status == "HALT" and .loop.note == "why"'; ok loop run; is "$S/board.json" '.loop.status == "RUN" and .loop.note == "why"'; ok loop "done" ""; is "$S/board.json" '.loop.status == "DONE"'
   ok loop mode auto; is "$S/board.json" '.loop.mode == "auto"'; no usage loop mode fast; no usage loop; no usage loop wait soon
   local now; now=$(date +%s); ok start T1; ok loop wait; is "$S/board.json" ".loop.status == \"WAIT\" and .loop.wait_until > $((now + 17000)) and .loop.wait_until < $((now + 18100))"   # its own window
-  ok loop wait $((now + 60)) --rate-limit; is "$S/board.json" ".loop.wait_until == $((now + 60)) and .calib.t2 == 4"   # 4% used at the limit: raised, at most to 4
+  is "$S/board.json" '[.calib[]? | select(. != 1)] == []'   # no real limit was hit, so the estimates stay
+  ok loop wait $((now + 60)) --rate-limit; is "$S/board.json" ".loop.wait_until == $((now + 60)) and .calib == {t1: 4, t2: 4, t3: 4}"   # 4% used at the limit: raised, at most to 4
+  ok loop halt "the owner said so"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "HALT" and .loop.note == "the owner said so"'   # loop.sh clears only its own halt
+  ok loop halt "wrapper halt: x"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "RUN"'
 }
 t_close() {
   working; no "is at WORK" close; closing; ok close '{"quota_pct":12,"tasks":99}'
   is "$S/backlog.json" '.items[0] | .status == "DONE" and .result.quota_pct == 12 and .result.tasks == 99 and .result.retries == 0'; is "$S/board.json" '.tasks == [] and .loop.status == "DONE"'
   same "T1 T2" "$(jq -r 'select(.feature == "R01" and .closed_at > 1500000000) | .id' "$S/archive.jsonl" | tr '\n' ' ' | sed 's/ $//')" "archived tasks"
   ok close; says "already closed"; same 2 "$(grep -c . "$S/archive.jsonl")" "archived tasks after closing again"; ok next; is "$S/board.json" '.feature.id == "R02"'
+  closing; edit board.json '.tasks[0].attempts = 1 | .tasks[1].attempts = 2 | .tasks[0].fix = 1 | .tasks[1].fix = 2'; ok close; is "$S/backlog.json" '.items[0].result | .retries == 3 and .fix_rounds == 2'
   closing; edit board.json '.tasks[1].status = "PAUSED"'; no "unfinished tasks" close
   closing; edit board.json '.loop.autonomy = "decide"'; ok close; is "$S/board.json" '.loop.status == "RUN"'   # unattended, and more can start
 }
@@ -242,9 +283,10 @@ t_backlog() {
   fresh; no "needs a title" backlog import '[{"id":"R01"}]'; no "in the backlog already" backlog import '[{"id":"R01","title":"x"},{"id":"R01","title":"x"}]'; no "PENDING or DONE" backlog import '[{"id":"R01","title":"x","status":"ACTIVE"}]'
   no "land is" backlog import '{"land":"push","items":[]}'; ok backlog import "$ITEMS"; ok backlog import '[{"id":"R04","title":"four","status":"DONE"}]'; is "$S/backlog.json" '(.items | length) == 4 and .land == "ff" and .items[3].status == "DONE"'
   ok backlog set R03 '{"size":"L","checks":["a"]}'; ok backlog set R03 '{"size":null}'; is "$S/backlog.json" '.items[2] | .checks == ["a"] and (has("size") | not)'
-  no "'status' is recorded" backlog set R03 '{"status":"DONE"}'; no "deps" backlog set R03 '{"deps":3}'; no "not in the backlog" backlog set R99 '{"size":"L"}'
+  no "'status' is recorded" backlog set R03 '{"status":"DONE"}'; no "'by' is recorded" backlog set R03 '{"by":"R01"}'; no "'before' is recorded" backlog set R03 '{"before":"R01"}'; no "deps" backlog set R03 '{"deps":3}'; no "not in the backlog" backlog set R99 '{"size":"L"}'
   ok backlog project '{"land":"squash"}'; is "$S/backlog.json" '.land == "squash" and .mine == "kept" and (.items | length) == 4'; no "land is" backlog project '{"land":"x"}'; no "items are added" backlog project '{"items":[]}'
   no "only a PARKED" backlog requeue R03; ok next R03; ok park "wait"; is "$S/backlog.json" '.items[2].status == "PARKED"'; no "requeue R03" next R03; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and (has("parked") | not)'; ok next R03
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2] += {status: "ROLLED_BACK", rolled_back_at: 1700000000, checkpoint: {before: "x"}}'; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and .checkpoint == null and .rolled_back_at == null'
 }
 t_park() {   # also before the requirement has a worktree, where park stopped without a word up to 0.8.1
   working; [ ! -d "$S/wt/_int" ] || fail "this needs a requirement without a worktree"; ok park why; says "parked R01: why"; is "$S/board.json" '.feature.id == "" and .tasks == []'
