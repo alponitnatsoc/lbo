@@ -1,4 +1,4 @@
-# Onboarding a project, importing a backlog, plans and pools
+# Onboarding a project, importing a backlog, plans
 
 Read this on first use of a project, when `lbo.sh doctor` says `ready: no`, or for `plan`.
 
@@ -69,7 +69,7 @@ A project with several requirements keeps one item per requirement in `backlog.j
 `next` activates the first `PENDING` item whose `deps` are `DONE`, or the one the user names:
 continue with `references/starting.md`.
 
-## Plans and account pools
+## Plans
 
 Usage readings differ by runtime and plan: Codex records measured usage in its session log
 (`lbo.sh usage codex`); Claude Code's status line (`lbo.sh statusline`, installed by
@@ -86,11 +86,5 @@ the plan gives; calibration corrects it.
 |---|---|---|---|---|
 | One $20 plan | 1 | 2 | 2 | 15 |
 | One $100 plan | 5 | 4 | 6 | 10 |
-| Pool of $20 plans | 1 per account | 2 | 2 per account | 15 |
 
-A pool is a list under `runtimes.<runtime>.accounts` of `{"name", "dir", "plan_scale"}`, where
-`dir` is that login's `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. An API-key account adds `"env_file"`
-(a file exporting the key; never put keys in `config.json`) and `"max_budget_usd"` (per-run cap,
-Claude Code only). It has no 5-hour window, so the gate checks only the dollar cap. Run
-`lbo.sh setup` after editing accounts or model names, and check the provider's terms before
-pooling subscriptions.
+Run `lbo.sh setup` after editing model names or roles.

@@ -30,11 +30,10 @@ fn show_board(board: &Board, now: Seconds, out: &mut String) {
     let field = |value: Option<&serde_json::Value>| value.map_or("null".to_string(), text);
     let _ = writeln!(
         out,
-        "loop: {} mode={} runtime={} account={}  {}",
+        "loop: {} mode={} runtime={}  {}",
         field(run.map(|r| &r.status)),
         field(run.map(|r| &r.mode)),
         field(run.map(|r| &r.runtime)),
-        field(run.map(|r| &r.account)),
         field(run.map(|r| &r.note)),
     );
     let feature = board.feature.as_ref();

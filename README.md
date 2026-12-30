@@ -31,7 +31,7 @@ It exists to fix a specific set of problems with long agent sessions on subscrip
 | A test run hangs or crawls and the session waits an hour on it | Every check has a kill switch: stopped after 5 minutes with no output or past twice its usual time. A running check is never mistaken for a stuck agent, and `lbo.sh watch` shows its progress without reading logs |
 | Tasks die mid-way when the window runs out | Every task is estimated first and does not start unless it fits the remaining window |
 | Parallel agents edit the same files | Each task has Allowed Write Paths, its own git worktree, and a scripted check that rejects out-of-bounds changes |
-| Work stalls at the window reset | A loop script waits for the reset and can rotate across several accounts |
+| Work stalls at the window reset | A loop script waits for the reset and goes on |
 | Status files clutter the repo and the context | All state lives in `~/.agent-orchestrator/`, and only unfinished tasks are ever loaded |
 
 This file is the guide for a person. [`SKILL.md`](SKILL.md) is the instruction set the agent follows.
@@ -91,7 +91,7 @@ flowchart TD
     B["Backlog: next"] --> S["Orchestrator<br/>recover orphaned work,<br/>slice into tasks, quota gate"]
     B -.->|large item or open goal| AP["Architect preparation<br/>one bounded call"]
     AP -.-> S
-    S -->|does not fit the window| P["Pause cleanly<br/>resume after the reset<br/>or on another account"]
+    S -->|does not fit the window| P["Pause cleanly<br/>resume after the reset"]
     P --> S
     S -->|"fits: start"| W["Worker, fresh context<br/>one task, its new test alone, then one check<br/>with its real exit code, stopped if it hangs,<br/>one commit"]
     W -->|"reply, nothing left running:<br/>file-lock check, test-change check,<br/>finish, agent closed"| S
@@ -111,7 +111,7 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 4280687766 -->
+<!-- docs-checked: 2287938366 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -226,7 +226,7 @@ flowchart LR
 | Path | What it is |
 |---|---|
 | [`SKILL.md`](SKILL.md) | What the agent loads on every invocation: start-up, state rules, the loop iteration, quota gate, circuit breakers, handoff |
-| [`references/onboarding.md`](references/onboarding.md) | Read on first use of a project or for `plan`: new and existing projects, backlog import, plans and pools |
+| [`references/onboarding.md`](references/onboarding.md) | Read on first use of a project or for `plan`: new and existing projects, backlog import, plans |
 | [`references/requirements.md`](references/requirements.md) | Read for `add` and `map`: intake, the project map, conflicts, effects on other requirements, placing an item |
 | [`references/starting.md`](references/starting.md) | Read once per requirement, at `next`: size, path, slicing, task rows |
 | [`references/closing.md`](references/closing.md) | Read when the tasks are done or a check fails: closing steps, diagnosis, fix tasks and escalation, test changes, work left out |
@@ -234,12 +234,14 @@ flowchart LR
 | [`references/team.md`](references/team.md) | Read only for the team path: Architect calls, parallel file locks, Merger, conformance review |
 | [`references/unattended.md`](references/unattended.md) | Read only in unattended runs: the Decider, hard limits, parking, checkpoints, waiting requests, skill proposals |
 | [`scripts/lbo.sh`](scripts/lbo.sh) | Helper: setup and readiness (`setup`, `check`, `doctor`, `init`), worktrees and briefs, task and step state (`start`, `finish`, `stale`), running checks (`exec`, `watch`), closing order (`gate`), file-lock and test-change checks (`diffcheck`, `testdiff`), intake and map (`impact`, `accept`, `map-seed`, `map-set`, `coverage`, `roles`), landing, checkpoints and parking (`land`, `rollback`, `park`), graph lookups, usage readings |
-| [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, rotates accounts, stops hung sessions; `--unattended` lets the Decider answer for you |
-| [`core/`](core/) | The Rust version of `status`, `report` and `stale`; `lbo.sh` calls it when it is built |
-| [`templates/config.json`](templates/config.json) | Global config: plan size, account pools, model names, caps |
+| [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, stops hung sessions; `--unattended` lets the Decider answer for you |
+| [`core/`](core/) | The Rust version of `status`, `report` and `stale`; `lbo.sh` calls it when it is installed |
+| [`templates/config.json`](templates/config.json) | Global config: plan size, model names, caps |
 | [`templates/board.json`](templates/board.json) | Per-project task board: loop status, active tasks, calibration, telemetry |
 | [`templates/draft.json`](templates/draft.json) | Format of the requirement draft the Analyst writes for `add` |
 | [`assets/logo.svg`](assets/logo.svg) | The project logo |
+| [`packaging/build-core.sh`](packaging/build-core.sh) | Builds the ready-made files of the Rust program, with license notices and checksums |
+| [`packaging/release-files.sh`](packaging/release-files.sh) | Tests those files, adds them to a release without replacing any, and checks a release is complete |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts on a throwaway home directory and repo; also run by CI |
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |
@@ -265,8 +267,6 @@ flowchart LR
   skill falls back to a running ledger of estimates.
 - Codex's `workspace-write` sandbox may keep `.git` read-only, which would block worktree commits
   in headless Codex runs. Set `LBO_CODEX_FLAGS` if you hit this.
-- Rotating across several subscription accounts may not be allowed by a provider's terms. Check
-  before using a pool.
 
 ## Install
 
@@ -290,13 +290,14 @@ scripts/lbo.sh setup --settings --bin
 ```
 
 `--bin` links the same `lbo` and `lbo-loop` commands into `~/.local/bin` (it tells you if that
-folder is not on your PATH). To pin a version, add `--branch v0.8.0` (or any tag) to the clone
+folder is not on your PATH). To pin a version, add `--branch v0.8.1` (or any tag) to the clone
 command. To update, `git pull` and run `lbo setup` again.
 
-`status`, `report` and `stale` also exist as a faster Rust program. Homebrew builds it for you. In a
-clone it is optional: with Rust 1.101 or later, run
-`cargo build --release --locked --manifest-path core/Cargo.toml`, and again after each update.
-Without a current build, lbo uses the shell version. `lbo doctor` says which one runs.
+`status`, `report` and `stale` also exist as a faster Rust program. Homebrew installs it ready-made.
+In a clone, `lbo setup` builds it from the clone's source when Rust 1.101 or later is installed, and
+otherwise downloads the release's file and checks its checksum (`LBO_NO_CORE=1` turns both off). Run
+`lbo setup` again after a change to `core/`: until then lbo uses the shell version. `lbo doctor` says
+which one runs.
 
 `lbo` tells you, at most once a day and only in a terminal, when a newer release exists and the
 command that updates your install (`LBO_NO_UPDATE_CHECK=1` turns that off).
@@ -312,7 +313,7 @@ for `<skill dir>/scripts/loop.sh`.
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
 | `jq` | All state is JSON edited by scripts | `jq --version` |
 | `graphify` | Local code graph, so agents look code up instead of reading files | `graphify --help` |
-| Rust 1.101+ (optional) | Only to build the Rust program, which Homebrew does by itself | `cargo --version` |
+| Rust 1.101+ (optional) | Only to build the Rust program from a clone; ready-made files need no Rust | `cargo --version` |
 | Claude Code and/or Codex | The runtimes | `claude --version`, `codex --version` |
 
 graphify is used **in code-only mode**. The skill only ever runs `graphify update`, graphify's git
@@ -344,11 +345,10 @@ the git repository, not in a parent folder.
 
 Then open `~/.agent-orchestrator/config.json` and set your plan per runtime:
 
-| You have | `plan_scale` | `max_parallel` | `accounts` |
-|---|---|---|---|
-| One $20 plan | 1 | 2 | `[]` |
-| One $100 plan | 5 | 4 | `[]` |
-| Several $20 plans | 1 | 2 | one `{"name", "dir"}` entry per login directory |
+| You have | `plan_scale` | `max_parallel` |
+|---|---|---|
+| One $20 plan | 1 | 2 |
+| One $100 plan | 5 | 4 |
 
 Other keys in the same file:
 
@@ -365,7 +365,7 @@ Other keys in the same file:
 | `iteration_timeout_min` | 90 | `loop.sh` stops a headless session that runs longer than this |
 | `models`, `turns`, `roles` | see the template | Model per tier, turn limits, and when each optional role runs |
 
-Run `scripts/lbo.sh setup` again after changing accounts, model names or roles.
+Run `scripts/lbo.sh setup` again after changing model names or roles.
 
 ## 2. Project setup (once per repo)
 
@@ -483,8 +483,8 @@ waits for `next`, `auto`, or `stop`.
 <skill dir>/scripts/loop.sh claude     # or: codex
 ```
 
-It runs one fresh session per step, stops before the usage window runs out, waits for the reset,
-and moves to the next account if you configured several. A session that hangs is stopped: when
+It runs one fresh session per step, stops before the usage window runs out, waits for the reset
+and goes on. A session that hangs is stopped: when
 its task shows no activity for `stale_minutes`, or when it passes `iteration_timeout_min`. A
 check that hangs inside it is stopped sooner by `exec` itself. The
 next session recovers the task. Headless sessions cannot answer permission prompts. For Claude
@@ -549,7 +549,7 @@ It needs a project map with objectives, and `land` set to `squash` or `ff` at th
   | `wt/` | Git worktrees where agents make changes |
   | `spec.md`, `archive.jsonl` | Locked decisions when an Architect was used; finished tasks |
 
-- `~/.agent-orchestrator/accounts/`: the quota ledger and last usage reading per account.
+- `~/.agent-orchestrator/accounts/`: the quota ledger and last usage reading per runtime.
 - In your repo: the branch `lbo/<requirement>/integration` (plus `lbo/<requirement>/<task>`
   on the parallel path) and `graphify-out/` (locally ignored). Nothing else. If you ever find
   orchestrator state, a wrapper script or an ignore rule inside the repo, an agent worked around
@@ -593,10 +593,26 @@ Releases are tagged `vMAJOR.MINOR.PATCH` and listed in [`CHANGELOG.md`](CHANGELO
 version is in the `metadata.version` field of `SKILL.md`. Before 1.0, a minor version may change
 the board or config format; the changelog says so when it does.
 
-After pushing a tag, publish it to Homebrew: `packaging/homebrew/bump.sh <version> <tap clone>`
-writes `Formula/lbo.rb` with the release's checksum into a clone of
-[`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap); commit and push the tap, and
-`brew upgrade lbo` picks it up.
+### Releasing
+
+GitHub often has no Mac for the macOS files, so they can also come from a Mac. A file that is on a
+release is never replaced: whoever uploads second keeps the first pair of archive and checksum.
+
+1. **Before the tag,** on a Mac: `packaging/build-core.sh dist` builds both macOS files and
+   `packaging/release-files.sh test dist` runs them. The Intel file needs Rosetta there; without it
+   the command says `NOT RUN`.
+2. **Push the tag.** The Release workflow creates the GitHub release and adds the files. Wait for Linux.
+3. **If the Mac job has not started,** cancel the run (`gh run cancel <id>`), then build from the exact tag:
+
+   ```bash
+   git fetch origin tag v<version> && git worktree add --detach ../lbo-tag v<version>
+   cd ../lbo-tag && packaging/build-core.sh dist && packaging/release-files.sh test dist
+   packaging/release-files.sh upload <version> dist
+   ```
+4. **Check:** `packaging/release-files.sh check <version>` wants exactly 4 archives and 4 checksums, all matching.
+5. **Only then Homebrew:** `packaging/homebrew/bump.sh <version> <tap clone>` writes `Formula/lbo.rb`
+   into a clone of [`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap). Install and test that
+   formula on a Mac, then commit and push the tap. Until then `brew` keeps serving the previous version.
 
 ## Contributing
 

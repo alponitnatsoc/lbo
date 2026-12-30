@@ -1,4 +1,4 @@
-loop: RUN mode=interactive runtime=claude account=0  
+loop: RUN mode=interactive runtime=claude  
 feature:  gate=OPEN
 backlog: 1 pending, 0 done
   R01  PENDING  one

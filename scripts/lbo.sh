@@ -66,13 +66,17 @@ self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l 
 SKILL_DIR=${LBO_SKILL_DIR:-$(cd "$(dirname "$self")/.." && pwd)}
 SKILL=lbo
 CFG=$LBO_HOME/config.json
-# The Rust version of status, report and stale: Homebrew puts it in bin/, a clone builds it in core/target. Without
-# it, or when a clone's source is newer than its build, the shell version below runs.
+version() { sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL_DIR/SKILL.md"; }
+# The Rust version of status, report and stale: Homebrew puts it in bin/; in a clone `lbo setup` builds it in
+# core/target or, without Rust, downloads it to core/download/<version>. When there is none, or a clone's source is
+# newer than its build, the shell version below runs.
 # LBO_CORE names another build, or is empty to use the shell version.
 CORE=${LBO_CORE-$SKILL_DIR/bin/lbo-core}
 if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
   CORE=$SKILL_DIR/core/target/release/lbo-core
-  for f in "$SKILL_DIR"/core/src/*.rs "$SKILL_DIR/core/Cargo.lock"; do [ ! "$f" -nt "$CORE" ] || { CORE=""; break; }; done
+  if [ -x "$CORE" ]; then
+    for f in "$SKILL_DIR"/core/src/*.rs "$SKILL_DIR/core/Cargo.lock"; do [ ! "$f" -nt "$CORE" ] || { CORE=""; break; }; done
+  else CORE=$SKILL_DIR/core/download/$(version 2>/dev/null || true)/lbo-core; fi
 fi
 ROLES="architect worker verifier merger analyst validator diagnostician security performance docs decider"
 
@@ -121,7 +125,6 @@ banner() {
 EOF
   printf '%s%slbo%s · loop-budgeted orchestration %sv%s%s\n' "$Z" "$B" "$Z" "$D" "$(version)" "$Z"
 }
-version() { sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL_DIR/SKILL.md"; }
 newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
   for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'; }
 update_note() {   # at most once a day, and only on a terminal (never for an agent): say when a newer release exists
@@ -273,8 +276,8 @@ state() {  # repo root -> isolated state dir
   echo "$s"
 }
 
-afile() {  # $1 state dir -> the active account's ledger file
-  echo "$LBO_HOME/accounts/$(jq -r '"\(.loop.runtime // "claude")-\(.loop.account // 0)"' "$1/board.json").json"
+afile() {  # $1 state dir -> the ledger file of the runtime in use
+  echo "$LBO_HOME/accounts/$(jq -r '.loop.runtime // "claude"' "$1/board.json")-0.json"
 }
 ledger() {  # $1 state dir, $2 signed quota points to add to the ledger, $3 = 1 to count a top-tier call
   local f; f=$(afile "$1")
@@ -318,7 +321,7 @@ EOF
 step_est() {  # $1 state dir, $2 role: a role step counts as one task of its tier touching one file
   jq -n --arg t "$(role_field "$2" tier)" --slurpfile b "$1/board.json" --slurpfile c "$CFG" '$b[0] as $b | $c[0] as $c
     | ({t1: 1, t2: 4, t3: 5}[$t] // 4) * ($b.calib[$t] // 1)
-      / ($c.runtimes[$b.loop.runtime // "claude"] | (.accounts[$b.loop.account // 0].plan_scale // .plan_scale // 1))
+      / ($c.runtimes[$b.loop.runtime // "claude"].plan_scale // 1)
     | . * 10 | round / 10'
 }
 tools_of() {
@@ -464,11 +467,8 @@ write_agents() {  # $1 = claude config dir or "", $2 = codex home or ""
   done
 }
 
-homes() {  # $1 = claude|codex : default home plus every pool account dir, one per line
-  local def
-  case $1 in claude) def=$HOME/.claude ;; codex) def=$HOME/.codex ;; esac
-  [ -d "$def" ] && echo "$def"
-  jq -r ".runtimes.$1.accounts[]?.dir // empty" "$CFG"
+homes() {  # $1 = claude|codex : its home folder, when it exists
+  [ ! -d "$HOME/.$1" ] || echo "$HOME/.$1"
 }
 
 link_skill() {  # $1 = skills dir
@@ -478,6 +478,39 @@ link_skill() {  # $1 = skills dir
   [ -e "$1/$SKILL" ] && { echo "  kept existing $1/$SKILL"; return 0; }
   mkdir -p "$1" && ln -s "$SKILL_DIR" "$1/$SKILL" && echo "  linked skill into $1"
 }
+
+core_install() {   # a clone's Rust program: built from its source when Rust is here, otherwise the release's ready-made file
+  local built=$SKILL_DIR/core/target/release/lbo-core cargo v t d f sum
+  [ -z "${LBO_CORE+set}" ] && [ -z "${LBO_NO_CORE:-}" ] && [ ! -x "$CORE" ] || return 0
+  cargo=$(command -v cargo || true); [ -n "$cargo" ] || cargo=$HOME/.cargo/bin/cargo
+  if [ -x "$cargo" ]; then
+    echo "  building the Rust program from this clone's source"
+    if "$cargo" build -q --release --locked --manifest-path "$SKILL_DIR/core/Cargo.toml"; then
+      touch "$built"; CORE=$built; return   # cargo leaves an unchanged program's date alone, and it would count as old
+    fi
+    echo "  the build failed; trying the ready-made file"
+  fi
+  case $(uname -s)-$(uname -m) in
+    Darwin-arm64) t=aarch64-apple-darwin ;; Darwin-x86_64) t=x86_64-apple-darwin ;;
+    Linux-aarch64|Linux-arm64) t=aarch64-unknown-linux-musl ;; Linux-x86_64) t=x86_64-unknown-linux-musl ;;
+    *) echo "  no ready-made Rust program for $(uname -sm); lbo uses its shell version"; return 0 ;;
+  esac
+  v=$(version); f=lbo-core-$v-$t.tar.gz; d=$(mktemp -d)
+  if ! curl -fsSL -o "$d/$f" "$LBO_RELEASES/v$v/$f" || ! curl -fsSL -o "$d/sum" "$LBO_RELEASES/v$v/$f.sha256"; then
+    echo "  could not download $f; lbo uses its shell version"
+  else
+    if command -v sha256sum >/dev/null; then sum=$(sha256sum "$d/$f"); else sum=$(shasum -a 256 "$d/$f"); fi
+    if [ "${sum%% *}" != "$(cut -d' ' -f1 "$d/sum")" ]; then echo "  $f does not match its checksum and was not installed; lbo uses its shell version"
+    else
+      mkdir "$d/new" "$SKILL_DIR/core/download" 2>/dev/null || true
+      tar -xzf "$d/$f" -C "$d/new" && rm -rf "$SKILL_DIR/core/download/$v" && mv "$d/new" "$SKILL_DIR/core/download/$v"
+      rm -f "$built"; CORE=$SKILL_DIR/core/download/$v/lbo-core   # an older build would be used first
+      echo "  downloaded the Rust program for v$v"
+    fi
+  fi
+  rm -rf "$d"
+}
+LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/download}
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in ""|help|-h|--help|status|doctor|dash|report|projects|decisions|setup) update_note ;; esac
@@ -495,6 +528,7 @@ case $cmd in
       elif command -v pipx >/dev/null; then echo "  installing graphify: pipx install graphifyy"; pipx install graphifyy >/dev/null || echo "  could not install graphify; try: pip install graphifyy"
       else echo "  MISSING dependency: graphify   ($GRAPHIFY_FIX)"; fi
     fi
+    core_install
     command -v claude >/dev/null || command -v codex >/dev/null || echo "  MISSING: neither claude nor codex is on PATH"
     while IFS= read -r h; do
       [ -n "$h" ] || continue
@@ -570,7 +604,7 @@ EOF
     echo "state: $s"
     echo "project: $kind ($tracked tracked files)   head-commit: $head   uncommitted: $dirty"
     echo "graph: $graph   graphify-hook: $hook"
-    echo "status, report, stale: $(if [ -x "$CORE" ]; then echo "Rust program ($CORE)"; else echo "shell version (Rust program not built, or older than its source)"; fi)"
+    echo "status, report, stale: $(if [ -x "$CORE" ]; then echo "Rust program ($CORE)"; else echo "shell version (no Rust program, or older than its source; lbo setup installs it)"; fi)"
     echo "feature: $(jq -r '"\(.feature.id | if . == "" then "none" else . end) loop=\(.loop.status) gate=\(.feature.gate)"' "$s/board.json")"
     [ -n "$warn" ] && echo "warnings:$warn"
     [ -n "$fix" ] && printf 'to fix:%s\n' "$fix"
@@ -673,7 +707,7 @@ EOF
   status)
     s=$(state)
     if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; } | "$CORE" status "$s"; exit; fi
-    jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime) account=\(.loop.account)  \(.loop.note)",
+    jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime)  \(.loop.note)",
            "feature: \(.feature.id) gate=\(.feature.gate)",
            (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \(($now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),
            ((.steps // [])[] | "  \(.id)/\(.role)  IN_PROGRESS \(($now - .started_at) / 60 | floor)m  est \(.est_pct)%  (role step)")' "$s/board.json"
@@ -1500,11 +1534,10 @@ EOT
     git -C "$r" worktree prune
     ;;
   statusline)
-    in=$(cat); idx=0
+    in=$(cat)
     if [ -d "$LBO_HOME/accounts" ]; then
-      [ -n "${CLAUDE_CONFIG_DIR:-}" ] && idx=$(jq --arg d "$CLAUDE_CONFIG_DIR" '[.runtimes.claude.accounts[]?.dir] | index($d) // 0' "$CFG" 2>/dev/null || echo 0)
       # rate_limits is absent on some plans (Team, API key) and before the first reply: keep the last real reading then
-      f=$LBO_HOME/accounts/claude-$idx.reading.json; old=$(jq -c . "$f" 2>/dev/null || echo '{}')
+      f=$LBO_HOME/accounts/claude-0.reading.json; old=$(jq -c . "$f" 2>/dev/null || echo '{}')
       rd=$(echo "$in" | jq -c --argjson old "$old" 'if .rate_limits.five_hour.used_percentage != null
         then {used_pct: .rate_limits.five_hour.used_percentage, resets_at: .rate_limits.five_hour.resets_at,
               ctx_pct: .context_window.used_percentage, at: (now | floor)}
@@ -1515,7 +1548,7 @@ EOT
     ;;
   usage)
     u="usage: lbo.sh usage codex  |  lbo.sh usage <percent> [claude|codex]"
-    s=$(state); r=$(root); acct=$(jq -r '.loop.account // 0' "$s/board.json")
+    s=$(state); r=$(root)
     if [ "${1:-}" = codex ]; then
       # Codex writes its measured rate limits and token counts to each session log. Usage is account-wide, so the
       # newest log gives it; context comes from the newest session started in this repo (the orchestrator's own).
@@ -1532,12 +1565,12 @@ EOT
 $(ls -t "$d"/*/*/*/rollout-*.jsonl 2>/dev/null | head -40)
 EOF
       [ -n "$used" ] || die "no Codex usage in a session log from the last 10 minutes under $d; give the figure from /status: lbo.sh usage <percent> codex"
-      jq -c --argjson c "${ctx:-null}" '. + {ctx_pct: $c, at: (now | floor), source: "codex-session"}' <<<"$used" > "$LBO_HOME/accounts/codex-$acct.reading.json"
-      jq -r '"5h \(.used_pct)%  ctx \(.ctx_pct // "?")%"' "$LBO_HOME/accounts/codex-$acct.reading.json"
+      jq -c --argjson c "${ctx:-null}" '. + {ctx_pct: $c, at: (now | floor), source: "codex-session"}' <<<"$used" > "$LBO_HOME/accounts/codex-0.reading.json"
+      jq -r '"5h \(.used_pct)%  ctx \(.ctx_pct // "?")%"' "$LBO_HOME/accounts/codex-0.reading.json"
     else
       p=${1:?$u}; rt=${2:-$(jq -r '.loop.runtime // "claude"' "$s/board.json")}
       case $p in *[!0-9.]*) die "$u" ;; esac; case $rt in claude|codex) ;; *) die "$u" ;; esac
-      jq -n --argjson p "$p" '{used_pct: $p, resets_at: null, ctx_pct: null, at: (now | floor), source: "user"}' > "$LBO_HOME/accounts/$rt-$acct.reading.json"
+      jq -n --argjson p "$p" '{used_pct: $p, resets_at: null, ctx_pct: null, at: (now | floor), source: "user"}' > "$LBO_HOME/accounts/$rt-0.reading.json"
       echo "recorded for $rt: $p% used"
     fi
     ;;

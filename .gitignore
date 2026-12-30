@@ -2,3 +2,5 @@
 *.tmp
 *.lbo-bak
 core/target/
+core/download/
+dist/

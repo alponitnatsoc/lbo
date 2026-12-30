@@ -2,6 +2,28 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.1] - 2026-12-30
+
+Prepares the move of every command that writes state to Rust.
+
+### Changed
+
+- Homebrew installs a ready-made Rust program instead of building it, so it no longer downloads Rust.
+  A new Release workflow builds the files for macOS and Linux, ARM and Intel, each with a checksum and
+  the license notices of what it contains. A file on a release is never replaced, so the checksums in
+  the formula stay right; the release steps are in the README.
+- In a clone, `lbo setup` installs the Rust program: built from source when Rust is there, otherwise
+  the release's file, used only when its checksum matches. `LBO_NO_CORE=1` turns this off.
+- `status` no longer shows an account number.
+
+### Removed
+
+- Account rotation: `runtimes.<runtime>.accounts` in `config.json` is no longer used, API-key entries
+  with `env_file` or `max_budget_usd` included. `lbo-loop` says so when the list is not empty, and uses
+  the login and environment it was started with. For another login, set `CLAUDE_CONFIG_DIR` or
+  `CODEX_HOME` before starting it; for a spending cap, add `--max-budget-usd` to `LBO_CLAUDE_FLAGS`.
+  It still waits for the usage window to reset. The first account's quota ledger is kept.
+
 ## [0.8.0] - 2026-12-30
 
 First part of lbo in Rust. The compiler stops many typical mistakes on every change, whoever makes
