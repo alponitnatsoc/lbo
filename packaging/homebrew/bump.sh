@@ -2,8 +2,8 @@
 # Write the Homebrew formula for a released version into a clone of the tap repository.
 #   packaging/homebrew/bump.sh <version> <tap clone>     e.g. bump.sh 0.6.3 ~/repos/homebrew-tap
 # The tag v<version> must already be pushed and its release must pass
-# `packaging/release-files.sh check <version>`. Then commit and
-# push the tap: users get it with `brew upgrade lbo`.
+# `packaging/release-files.sh check <version>`. Then open
+# a pull request in the tap (its main refuses direct pushes): once merged, users get it with `brew upgrade lbo`.
 set -eu
 v=${1:?usage: bump.sh <version> <tap clone>}; tap=${2:?usage: bump.sh <version> <tap clone>}
 here=$(cd "$(dirname "$0")" && pwd); repo=https://github.com/alponitnatsoc/lbo
@@ -20,4 +20,4 @@ for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86
 done
 mkdir -p "$tap/Formula"
 sed "${edits[@]}" "$here/lbo.rb.in" > "$tap/Formula/lbo.rb"
-echo "wrote $tap/Formula/lbo.rb for v$v; commit and push the tap"
+echo "wrote $tap/Formula/lbo.rb for v$v; now test it and open a pull request in the tap (docs/releasing.md)"

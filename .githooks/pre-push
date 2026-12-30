@@ -18,7 +18,7 @@ else
 fi
 [ "$push" = 1 ] || exit 0
 if command -v shellcheck >/dev/null; then
-  (cd "$top" && shellcheck -S warning scripts/*.sh tests/smoke.sh tests/core.sh packaging/build-core.sh packaging/release-files.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
+  (cd "$top" && shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
 fi
 if [ "$core" = 1 ]; then
   PATH=$PATH:$HOME/.cargo/bin

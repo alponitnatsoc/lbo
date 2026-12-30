@@ -538,4 +538,14 @@ if command -v graphify >/dev/null; then
 else
   echo "skip graphify onboarding (graphify not installed)"
 fi
+# The index for people and agents who change lbo: its parts cover the whole file, and one command can be printed alone.
+for f in scripts/lbo.sh tests/smoke.sh SKILL.md core/src/model.rs; do
+  [ "$("$SKILL/tools/code.sh" list "$SKILL/$f" | awk 'NR > 1 { sub("b", "", $2); t += $2 } END { print t }')" -eq "$(wc -c < "$SKILL/$f")" ] \
+    || fail "tools/code.sh list does not cover all of $f"
+done
+out=$("$SKILL/tools/code.sh" show "$SKILL/scripts/lbo.sh" clean)
+case $out in *"rm -rf \"\$s/graph-int\""*) ;; *) fail "tools/code.sh show should print the clean command" ;; esac
+case $out in *"statusline)"*) fail "tools/code.sh show printed more than the clean command" ;; esac
+pass "code index"
+"$SKILL/tests/release.sh" || fail "tests/release.sh"
 echo "all smoke tests passed"

@@ -4,6 +4,15 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+
+- `tools/code.sh`, for work on lbo itself: it lists the commands, functions, types or headings of a file with their
+  lines, and prints one of them. Found on real sessions: agents that changed lbo filled 40 to 74% of their context by
+  reading `lbo.sh`, the tests and the references whole. The code graph could not help, because it does not see the
+  commands of `lbo.sh`. `AGENTS.md` now says to use it.
+- `packaging/release.sh <version>` publishes a version in one command, from the checks to Homebrew. It stops at the first
+  failure and can be run again. Before, a release was five manual steps with an approval for each.
+
 ### Changed
 
 - The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it
@@ -13,7 +22,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   when a push changes the Rust program or the scripts. On GitHub, `CI macOS` runs only after a merge and nothing waits
   for it, because GitHub often had no Mac free and the run ended red without starting. The macOS files of a release are
   built on a Mac.
-- `main` takes changes only through a pull request with green Linux checks.
+- `main` takes changes only through a pull request with green Linux checks, here and in the Homebrew tap. A new
+  formula version is now a pull request too.
 
 ### Fixed
 
