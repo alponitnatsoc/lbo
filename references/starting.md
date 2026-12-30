@@ -1,0 +1,85 @@
+# Starting a requirement: size, path, slicing, task rows
+
+Read this once per requirement, when `next` (or step 4 of the loop) activates a backlog item.
+It ends with the tasks written on the board; after that you only need `SKILL.md`.
+
+## Activate the item
+
+Take the first `PENDING` backlog item whose `deps` are all `DONE`, or the one the user named
+with `next <id>`. `PARKED` and `ROLLED_BACK` items wait for the person. A named item whose `deps` are not `DONE` is not started: say which are
+missing. An item marked `NEEDS_UPDATE` is not started either; tell the user and offer `add` to
+revise it (`references/requirements.md`).
+
+Set on the board: `feature.id`, `goal`, `base` (the current `HEAD` commit), `gate` `WORK`,
+`skipped` `[]`, and `land` from the top of `backlog.json`. Copy the item's `writes` and `checks`
+into the feature, plus the `checks` of every item in its `reverify` list. Mark the backlog item
+`ACTIVE`.
+
+## Size sets the effort
+
+Every backlog item has a `size` (none means `M`), and `lbo.sh roles <id>` prints which optional
+roles run for it and on which tier. Do not decide that yourself.
+
+| Size | Typical work | What runs |
+|---|---|---|
+| `S` | Day-to-day change: 3 files or fewer, clear outcome | One Worker task, Verifier. No optional roles unless switched on for the item |
+| `M` | A normal requirement | Serial tasks, Test Validator, Verifier, reviewers the item is tagged for |
+| `L` | Cross-cutting or risky; needs preparation | One bounded Architect preparation call first, higher Worker effort, Test Validator, tagged reviewers, conformance review |
+
+A person can override any of it per project or per item (`references/roles.md`).
+
+**Architect preparation, `L` items only, before the first task.** One bounded call
+(`references/team.md`): given the requirement text and a graph repo map, it returns the order
+of work, the interfaces that must not change, and the risks, in 60 lines or fewer, written to
+`spec.md`. Workers get that section in their briefs. It does not redesign a requirement that
+already states its scope.
+
+Then decide two things and record them in `feature.path`.
+
+## Is a spec already given?
+
+If the requirement states its scope, the files it may change, and how to validate it, that text
+is the spec. Do not call the Architect. Only when the goal is open ("build X") is one bounded
+Architect call justified: see `references/team.md`.
+
+## Serial or parallel?
+
+Slice the feature into tasks of about 5 written files or fewer, each with one targeted check.
+A task that adds or changes a test has that test as its check, so no test is committed without
+having run. Use `lbo.sh g importers <file>` to see coupling.
+
+- **`serial` (the default).** Tasks share files, or there are 3 or fewer of them. They run one
+  after another, each by a fresh Worker, all in the single `_int` worktree on the integration
+  branch (`"wt": "_int"` in the task row). No per-task branches, no Merger.
+- **`parallel`.** Two or more tasks have fully disjoint `writes` and the runtime's
+  `max_parallel` is above 1. Follow `references/team.md` for worktrees, locks, and the Merger.
+
+Shared build resources (one simulator, one database, a slow full build) are a reason to stay
+serial even when the files are disjoint.
+
+## Task rows
+
+`deps` and `writes` are the dependency and file-lock matrix:
+
+```json
+{"id": "T2", "title": "", "role": "worker", "status": "READY", "deps": ["T1"], "wt": "_int",
+ "writes": ["App/Storage.swift", "Tests/**"], "test": "bash Tests/run.sh", "done_when": "",
+ "est_pct": 6, "attempts": 0, "err_sig": null, "handoff": null}
+```
+
+- `est_pct` comes from the formula in section 4 of `SKILL.md`. A task over `task_cap_pct` is
+  split now, not at dispatch.
+- `test` is one command. Agents run it through `lbo.sh exec`, which records the real exit code.
+  Run once: never put `-n 2` or "run it twice" in a task's `test` or `done_when` (only a fix
+  task for an intermittent failure repeats). Make it the narrowest command that proves the
+  task (the test target or the tests it touches, e.g. `-only-testing:`), not the whole suite,
+  which `VERIFY` runs. It must print a line per test, so the `exec` watchdog sees it moving.
+  Reuse one build folder per worktree, never a new `$(mktemp -d)` per run, which makes every
+  run a full build.
+- `done_when` says what finished means and names any file the Worker must read (a conventions
+  file, a finding). It is not a place for your own design.
+- A task created later from a failing check also carries `"fix": <round>`
+  (`references/closing.md`).
+
+You write these rows once, here. From then on their status changes only through
+`lbo.sh start` and `lbo.sh finish`.

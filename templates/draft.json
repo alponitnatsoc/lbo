@@ -1,0 +1,17 @@
+{
+  "item": {
+    "id": "R17", "title": "short technical title", "type": "functional",
+    "plain": "what the person asked for, in their words, in one or two sentences",
+    "size": "M", "tags": [], "feature": "F-R17", "deps": [], "before": null,
+    "writes": ["path/one", "path/two"], "checks": ["command that validates it"],
+    "accept": ["a check a non-technical person can do to see it works"], "effort": "medium"
+  },
+  "map": {
+    "features": [{"id": "F-R17", "name": "", "status": "planned", "modules": [], "objectives": ["O3"]}],
+    "nfr": [],
+    "links": [{"from": "R17", "to": "R03", "type": "depends | extends | conflicts | replaces"}]
+  },
+  "effects": [{"id": "R06", "action": "none | update | reverify | replace | remove", "why": "one line"}],
+  "assumptions": ["anything decided without being told"],
+  "questions": ["at most 3, plain language, only where the answer changes the requirement"]
+}

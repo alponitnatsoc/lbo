@@ -1,0 +1,164 @@
+# Closing a requirement: the steps, failing checks, fix tasks, test changes
+
+Read this when all tasks are `DONE`, when a check fails, or when a Worker replies
+`INTERMITTENT`. In an unattended run every yes asked of the user here comes from the Decider,
+and a `HALT` becomes a park (`references/unattended.md`). `lbo.sh gate` tells you which step you are on and prints its commands; this
+file is the detail behind them.
+
+## The closing steps
+
+Verification runs once per requirement on the integration branch, not after each task. The
+steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
+
+- `lbo.sh gate` prints the current step, the commands for it, which steps are on for this item
+  (from `lbo.sh roles`), and what comes next.
+- `lbo.sh gate next` moves `feature.gate` to the next step that is on. It refuses while a task
+  is unfinished or a step is running. A fresh session resumes from the gate.
+- You never set the gate by hand and never leave a step out yourself. Only when the user says
+  "skip": `lbo.sh gate skip <TESTS|REVIEW|DOCS>`. `VERIFY` and `LAND` cannot be skipped.
+- In interactive mode stop after each step and report.
+
+1. **TESTS** (Test Validator, if on). See "Test Validator" below.
+2. **VERIFY.** `lbo.sh brief gate verifier`, `lbo.sh start gate verifier`, dispatch. The
+   Verifier runs `feature.checks` (or, if none were given, the project's full test, build and
+   lint commands) in the `_int` worktree. Failures not listed in `feature.baseline_fail` go to
+   "A failing check" below. After a fix, re-run only the checks that failed or whose inputs the
+   fix changed, not everything.
+3. **REVIEW** (each reviewer that is on, one step each). See "Security and Performance" below.
+   The Architect's conformance review runs for `L` items or `"review": true`
+   (`references/team.md`).
+4. **DOCS** (if on). See "Docs" below.
+5. **LAND.** First `lbo.sh testdiff all` (see "Changes to existing tests"). `feature.land` is
+   `manual` (default: report the integration branch and let the user merge), `ff`, or `squash`.
+   For the last two, run `lbo.sh land ff` or `lbo.sh land squash "<id>: <title>"`. It merges
+   locally into the user's checked-out branch, refuses if that checkout is dirty or has moved,
+   removes the feature's worktrees and branches, and never pushes.
+6. **CLOSED.** Append the tasks to `archive.jsonl`, empty `tasks`, update `calib`, and write the
+   backlog item's `result`: `{"quota_pct", "tasks", "retries", "blocked", "fix_rounds",
+   "human_stops", "sessions"}`. `human_stops` counts each time the user had to step in beyond
+   `next`. Set the item `DONE` and `loop.status` to `DONE` (unattended: `RUN` while more can start). With `manual` landing, run
+   `lbo.sh clean` only after the user confirms the merge. Then show `lbo.sh status`: it lists
+   the requests still waiting for `add`.
+
+Every role dispatch here is wrapped like a task: `lbo.sh start <id> <role>` after the brief,
+`lbo.sh finish <id> <role> <status> [actual_pct]` when it replies. Its real output goes to a
+file under `findings/`; the reply is 10 lines or fewer.
+
+## Running checks
+
+Every check, by any role, runs through `lbo.sh exec <log-name> '<command>'` from inside the
+worktree. It saves the log as `logs/<requirement>-<log-name>.log` and returns the command's own
+exit code, so a pipe or an echo after the command cannot report a failure as a pass. The result
+you record is its `EXIT` line. One run is the rule. `-n 2` (two passes in a row) is only for a
+command that failed intermittently: in the fix task made from that failure, and at `VERIFY` for
+that command. `exec` refuses `-n` in a task that is not a fix task. A requirement text that asks
+for two runs of the whole suite is met once, at `VERIFY`, not in every task.
+
+**Every check has a kill switch.** `exec` stops the command's whole process group, with exit
+124 and `TIMEOUT` at the end of the log, when it prints nothing for `check_quiet_min` (5) or runs
+past twice its last passing time (`check_max_min`, 30, before there is a history). `--quiet` and
+`--max` override both for one run. A `TIMEOUT` is a failure that goes to the Diagnostician, not a
+reason to run it again. While it runs, `lbo.sh watch` prints one line per check: elapsed against
+the usual time, seconds since the last output, and tests passed and failed so far.
+
+**Checks are cheap or they are rare.** Waiting costs no tokens; reading logs and repeating runs
+do. A Worker shows a new test failing and then passing with that test alone, runs its task's
+`test` once at the end, and has at most `check_runs_max` (6) runs per task: `exec` refuses more
+and the Worker hands off. The whole suite belongs to `VERIFY`. Nobody reads a log while its check runs, and no agent
+replies while a command it started is still running: its reply ends with `BACKGROUND: none`.
+
+## Test Validator (step TESTS)
+
+Purpose: tests match what the product is required to do. New behaviour is tested, old flows that
+could break are guarded, and tests of replaced or removed behaviour do not pile up.
+
+1. `lbo.sh brief <feature-id> validator`, start, dispatch. It writes `findings/tests-<id>.json`:
+   entries of `{"test", "file", "action": "keep | add | rewrite | remove", "reason", "req"}`.
+2. Show the user only the `add`, `rewrite` and `remove` entries, grouped, one line each, with
+   the requirement each one protects. Ask which to apply. List entries whose reason begins
+   `SLOW` too, and offer to save them as one request (`lbo.sh request`) to speed them up. A removal is never applied without a
+   yes for that entry or for the whole list.
+3. Approved entries become one Worker task whose `writes` are the test files involved and whose
+   `done_when` points at the proposal file. Rejected entries are dropped. This task is not a
+   fix task and does not count as a fix round.
+
+## A failing check: Diagnostician, then a fix task
+
+This covers a failing `VERIFY` check, a `TIMEOUT` (exit 124), and a Worker's `INTERMITTENT` reply (a check that failed
+and then passed with no change, which is a failure, not a pass).
+
+1. `lbo.sh brief <fix-task-id> diagnostician`, with the failing test names and log path in the
+   prompt. It writes `findings/diag-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
+   `Defect in: product | test | both`, and `Confirm with: <command>`. Skip the Diagnostician
+   only when the first error line already names the cause (a compile error, a missing file).
+2. Create the fix task with `"fix": <round>` (1 for the first fix task of the requirement, then
+   2, 3, 4), and with the finding's path and the failing command in `done_when`. Write nothing
+   else about how to fix it: the approach comes from the finding, never from you. A hypothesis
+   of yours or of the person goes to the Diagnostician as a question, not to a Worker as an
+   instruction. Read only the three header lines:
+   - `test`: the task's `writes` are the test files only, and the Worker must not relax the
+     assertion's meaning.
+   - `product` or `both`: the fix changes the product. A test change alone (a wait, a retry, a
+     narrower assertion) is not a fix for it.
+   - `HYPOTHESIS`: the fix task's first step is the `Confirm with` command. If that does not
+     confirm the cause, the Worker stops and reports instead of fixing something else.
+3. The fix task's `test` is the command that failed, in the configuration that failed (the
+   whole suite when the test only fails there), with `lbo.sh exec -n 2` when the failure was
+   intermittent. A test that passes alone proves nothing about a failure seen in the suite.
+4. The fix task then runs through steps 5 to 7 of the loop like any other task.
+
+**What counts as a fix round.** Only a task made from a failing check. The Test Validator's
+task, a Docs task, and a task made from an approved review finding do not count.
+
+**Escalation.** The brief of a round-3 fix task says to dispatch it at high effort. Round 4 is
+the last: `lbo.sh start` refuses it until one bounded Architect step has reviewed the finding
+and the fix plan (`lbo.sh brief <fix-id> architect`, `lbo.sh start <fix-id> architect`,
+dispatch, `lbo.sh finish <fix-id> architect DONE`). The review goes to
+`findings/fixreview-<id>.md` and is named in the Worker's brief. A fifth is a `HALT`.
+
+**Fix it here, or as a new requirement?** Decide from the finding, and tell the user which:
+
+- The defect was caused by this requirement's changes, or it blocks one of its checks: fix it
+  here, inside `feature.writes`.
+- The defect was already there and this requirement only exposed it, and its checks can pass
+  without it: it is a new requirement. Save it with `lbo.sh request "<what happens, in plain
+  words, and where the finding is>"` and tell the user its id. Do not grow this requirement.
+- The fix falls outside `feature.writes`, or changes behaviour the requirement did not ask for:
+  put it to the user (auto mode: save it with `lbo.sh request`, note it in `loop.note`, `HALT`;
+  unattended: the Decider).
+
+## Changes to existing tests
+
+Adding tests is normal work. Removing or changing a line of a test that already existed is a
+decision for the person, whoever made it and for whatever reason. After each task
+`lbo.sh testdiff` lists such lines, and `lbo.sh testdiff all` before `LAND` covers the whole
+requirement. A line moved inside the same file is not listed. Lines called for by an approved
+Test Validator proposal or by the requirement text are already approved. Show the rest to the
+person, each with the Worker's stated reason, and continue only on a yes; on a no, the task
+goes back with the instruction to restore them.
+
+## Security and Performance reviewers (step REVIEW)
+
+1. `lbo.sh diff` writes the feature's diff to `findings/<feature>.diff` and prints its size.
+   Over about 1,500 lines, split the review by directory, one dispatch each.
+2. `lbo.sh brief <feature-id> security` (or `performance`), start, dispatch. The brief already
+   lists the rules from the map. Findings go to `findings/<role>-<feature>.md`; the reply is
+   `CLEAR` or a count.
+3. Show the findings to the user in interactive mode. Each accepted finding becomes a task.
+   Re-review only if a fix touched more than the finding named. Two rounds at most.
+
+## Docs (step DOCS)
+
+Needs doc paths: `"docs": ["CHANGELOG.md", "docs/**"]` at the top of `backlog.json`. One Docs
+task in the `_int` worktree with those as `writes`. With no doc paths, have it write
+`findings/notes-<feature>.md` in the state directory instead and tell the user where it is.
+
+## Work left out
+
+Anything you, a Worker, a reviewer or the Validator decides not to do inside this requirement
+(a risk that stays open, a path nobody checked, a defect that was already there, a follow-up)
+is saved before the requirement closes: `lbo.sh request "<what, in plain words, why it was left
+out, and the finding or file to look at>"`. It prints an id; `add <id>` later turns it into a
+requirement with the usual check against the map. `lbo.sh status` lists every request that is
+still waiting. "Noted as debt" in a reply or in `loop.note` is not a record: the note is
+overwritten at the next step.

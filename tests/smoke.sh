@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# Smoke test: runs the helper scripts against a throwaway home directory and repo.
+# Needs git and jq. graphify steps run only when graphify is installed.
+#   tests/smoke.sh
+set -eu
+export LC_ALL=C
+SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
+# What the README describes: commands, roles, closing steps, reference files, and every rule an agent follows
+# (SKILL.md and references/ without the version line, the role contracts, the brief text, the script header,
+# the config keys). Any change to these fails the smoke test, and so every push, until the README is reviewed.
+DOCS_SRC="SKILL.md references templates/config.json scripts/lbo.sh"
+fingerprint() {
+  { grep -o '^  [a-z][a-z-]*)' "$L"; grep '^ROLES=' "$L"; grep -o 'TESTS VERIFY REVIEW DOCS LAND CLOSED' "$L" | head -1
+    ls "$SKILL/references"; grep -hv '^  version:' "$SKILL/SKILL.md"; cat "$SKILL"/references/*.md
+    sed -n '/^contract() {/,/^}/p' "$L"; sed -n '/^  brief)/,/^    ;;/p' "$L"; sed -n '2,/^set -eu/p' "$L"
+    jq -r 'paths | join(".")' "$SKILL/templates/config.json"; } | cksum | cut -d' ' -f1
+}
+if [ "${1:-}" = --stamp ]; then   # run only after reviewing the README against the changes the failure listed
+  sed -i.bak -E "s/<!-- (diagrams|docs)-checked: [0-9]* -->/<!-- docs-checked: $(fingerprint) -->/" "$SKILL/README.md" && rm "$SKILL/README.md.bak"
+  echo "README marked as reviewed against the current rules, commands, roles, steps and config"; exit 0
+fi
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+unset LBO_HOME CLAUDE_CONFIG_DIR CODEX_HOME
+mkdir -p "$HOME/.claude" "$HOME/.codex"
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1" >&2; exit 1; }
+
+for f in "$SKILL"/scripts/*.sh; do bash -n "$f" || fail "syntax $f"; done
+jq -e . "$SKILL"/templates/*.json >/dev/null || fail "template json"
+head -1 "$SKILL/SKILL.md" | grep -q '^---$' && grep -q '^name: lbo$' "$SKILL/SKILL.md" || fail "SKILL.md frontmatter"
+[ "$(wc -l < "$SKILL/SKILL.md")" -le 300 ] || fail "SKILL.md is over its line budget"
+[ "$(wc -w < "$SKILL/SKILL.md")" -le 2600 ] || fail "SKILL.md is over its word budget (move detail to references/)"
+for ref in $(grep -o 'references/[a-z-]*\.md' "$SKILL/SKILL.md" | sort -u); do [ -f "$SKILL/$ref" ] || fail "missing $ref"; done
+pass "syntax, templates, frontmatter"
+
+# Documentation must match the scripts. Fix the docs (or the script) rather than relaxing a check.
+D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); readme=$(cat "$D/README.md")
+cmds=$(grep -o '^  [a-z][a-z-]*)' "$L" | tr -d ' )' | sort -u)
+for c in $(printf '%s\n%s\n' "$agent" "$readme" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
+  printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo.sh $c' is mentioned but is not a command"
+done
+for c in $cmds; do
+  sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
+  printf '%s\n' "$agent" | grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
+  printf '%s\n' "$readme" | grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" || fail "docs: README.md does not mention lbo.sh $c"
+done
+for f in "$D"/references/*.md; do
+  n=references/$(basename "$f")
+  grep -q "$n" "$D/SKILL.md" || fail "docs: $n is not in the reading table of SKILL.md"
+  grep -q "$n" "$D/README.md" || fail "docs: $n is not in the repository layout of README.md"
+done
+for k in $(jq -r 'keys[]' "$D/templates/config.json"); do grep -q "\`$k\`" "$D/README.md" || fail "docs: config key $k is not explained in README.md"; done
+for r in $(grep '^ROLES=' "$L" | cut -d'"' -f2); do
+  grep -qi "^| .*$r" "$D/README.md" && grep -qi "^| .*$r" "$D/references/roles.md" || fail "docs: role $r is missing from a roles table (README.md, references/roles.md)"
+done
+v=$(grep -m1 'version:' "$D/SKILL.md" | tr -dc '0-9.')
+grep -q "^## \[$v\]" "$D/CHANGELOG.md" || [ "$(grep -m2 -c '^## \[Unreleased\]' "$D/CHANGELOG.md")" = 1 ] || fail "docs: CHANGELOG.md has no entry for version $v"
+grep -q -- "--branch v$v" "$D/README.md" || grep -q '^## \[Unreleased\]' "$D/CHANGELOG.md" || fail "docs: the version pin example in README.md is not v$v"
+diagrams=$(awk '/^```mermaid/{m=1; next} /^```/{m=0} m' "$D/README.md")
+for w in TESTS VERIFY REVIEW DOCS LAND CLOSED Analyst Architect Worker Validator Verifier Diagnostician Backlog request; do
+  printf '%s\n' "$diagrams" | grep -qi "$w" || fail "docs: the README diagrams do not show $w"
+done
+if [ "$(grep -o 'docs-checked: [0-9]*' "$D/README.md" | tr -dc '0-9')" != "$(fingerprint)" ]; then
+  c=$(git -C "$D" log -1 --format=%h -E -G'(docs|diagrams)-checked' -- README.md 2>/dev/null || true)
+  [ -z "$c" ] || { echo "Changed since the README was last reviewed ($c):"; git -C "$D" diff --stat "$c" -- $DOCS_SRC 2>/dev/null | sed 's/^/  /'; }
+  fail "docs: agent rules, commands, roles, steps or config changed since the README was last reviewed. Update the README where it describes them (both diagrams, the roles and command tables, config keys, troubleshooting) and the CHANGELOG, then run: tests/smoke.sh --stamp"
+fi
+pass "documentation matches the scripts"
+
+mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
+"$T/bin/lbo" help | grep -q 'loop-budgeted orchestration v' || fail "lbo started through a link should find the skill"
+for c in $(grep -o '^  [a-z][a-z-]*)' "$L" | tr -d ' )'); do
+  "$L" help | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
+done
+"$L" help exec | grep -q '^lbo exec \[-n N\]' || fail "lbo help <command>"
+set +e; "$L" nope >/dev/null 2>&1; rc=$?; set -e; [ "$rc" = 2 ] || fail "an unknown command should exit 2"
+"$L" help | grep -q $'\033' && fail "help should not print colour codes when not on a terminal"
+"$L" check >/dev/null 2>&1 && fail "check should fail before setup"
+"$L" setup >/dev/null
+"$L" check | grep -qx ok || fail "check after setup"
+"$L" setup --bin >/dev/null && [ "$(readlink "$HOME/.local/bin/lbo")" = "$L" ] && [ -L "$HOME/.local/bin/lbo-loop" ] || fail "setup --bin should link the lbo and lbo-loop commands"
+"$L" setup --nope >/dev/null 2>&1 && fail "setup should refuse an unknown option"
+for r in architect worker verifier merger analyst validator diagnostician security performance docs decider; do
+  [ -f "$HOME/.claude/agents/lbo-$r.md" ] && [ -f "$HOME/.codex/agents/lbo-$r.toml" ] || fail "agent files for $r"
+done
+grep -q '^model: opus$' "$HOME/.claude/agents/lbo-architect.md" || fail "architect tier"
+grep -q '^maxTurns: 60$' "$HOME/.claude/agents/lbo-worker.md" || fail "worker turn cap from config"
+grep -q '^model_reasoning_effort = "low"$' "$HOME/.codex/agents/lbo-verifier.toml" || fail "verifier effort"
+pass "setup and check"
+
+mkdir -p "$T/my repo/src/a" && cd "$T/my repo" && git init -q -b main
+echo x > src/a/f.txt; echo y > shared.txt; git add . && GIT_COMMITTER_DATE=2020-01-01T00:00:00 git commit -qm init
+P=$("$L" path); [ -f "$P/board.json" ] || fail "state dir"
+jq '.feature.id = "f1" | .tasks = [{"id":"T1","title":"t","role":"worker","status":"READY","deps":[],
+    "writes":["src/a/**"],"test":"true","done_when":"","est_pct":4}]' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+W=$("$L" wt T1); "$L" wt _int >/dev/null
+[ "$(cd "$W" && "$L" path)" = "$P" ] || fail "path from inside a worktree"
+grep -q 'Allowed Write Paths: src/a/\*\*' "$("$L" brief T1)" || fail "brief"
+"$L" dash --once | grep -q '^now       f1' || fail "dash --once should show the active requirement"
+mkdir -p graphify-out && echo '{}' > graphify-out/graph.json
+jq -n --argjson m "$(( $(date +%s) + 60 ))" '{"src/a/f.txt": {mtime: $m}, "shared.txt": {mtime: $m}}' > graphify-out/manifest.json
+"$L" doctor 2>/dev/null | grep -q '^graph: fresh' || fail "a graph whose manifest covers every file should be fresh"
+echo y2 > shared.txt; touch -t 203001010000 shared.txt
+"$L" doctor 2>/dev/null | grep -q '^graph: stale' || fail "a file changed since its extraction should make the graph stale"
+git checkout -q shared.txt; rm -rf graphify-out
+grep -q "Exec command .*$HOME/.local/bin/../../skill/scripts/lbo.sh\|Exec command .*$SKILL/scripts/lbo.sh" "$("$HOME/.local/bin/lbo" brief T1)" || fail "a brief made through the lbo link should name the real script"
+grep -q 'Exec command .*/opt/lbo/scripts/lbo.sh' "$(LBO_SKILL_DIR=/opt/lbo "$L" brief T1)" || fail "LBO_SKILL_DIR should set the paths briefs give (Homebrew's stable path)"
+pass "state dir, worktrees, brief"
+
+A=$HOME/.agent-orchestrator/accounts/claude-0.json
+tasks() { jq "$1" "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"; }
+tasks '.tasks += [{"id":"T2","title":"u","role":"worker","status":"READY","deps":["T1"],"writes":["lib/**"],"test":"true","done_when":"","est_pct":2},
+  {"id":"T3","title":"v","role":"worker","status":"READY","deps":[],"writes":["src/a/**"],"test":"true","done_when":"","est_pct":2}]'
+"$L" finish T1 DONE >/dev/null 2>&1 && fail "finish should refuse a task that was never started"
+"$L" start T2 >/dev/null 2>&1 && fail "start should refuse a task with unfinished deps"
+"$L" start T1 | grep -qx 'T1 IN_PROGRESS' || fail "start"
+"$L" status | grep -q 'T1  IN_PROGRESS 0m' || fail "status should show the running task"
+[ "$(jq .ledger_pct "$A")" = 4 ] || fail "start should add the estimate to the ledger"
+"$L" start T1 >/dev/null 2>&1 && fail "start should refuse a task that is already running"
+"$L" start T3 >/dev/null 2>&1 && fail "start should refuse a task that shares a write path with a running one"
+"$L" finish T1 READY >/dev/null; [ "$(jq '.tasks[0].attempts' "$P/board.json")" = 1 ] || fail "finish READY should count an attempt"
+"$L" start T1 >/dev/null; "$L" finish T1 DONE 6 | grep -qx 'T1 DONE' || fail "finish"
+[ "$(jq -c '.tasks[0] | [.status, .attempts, has("started_at")]' "$P/board.json")" = '["DONE",1,false]' ] || fail "finish state"
+[ "$(jq .ledger_pct "$A")" = 10 ] || fail "finish should replace the estimate with the actual"
+"$L" start T2 >/dev/null || fail "start after deps are done"
+"$L" finish T2 PAUSED >/dev/null; [ "$(jq '.tasks[1].attempts // 0' "$P/board.json")" = 0 ] || fail "PAUSED is not an attempt"
+"$L" start T2 >/dev/null; "$L" stale | grep -q '^ok' || fail "a task that just started is not stale"
+tasks '.tasks[1].started_at -= 3600'
+"$L" stale | grep -q '^STALE T2' || fail "stale should report a long-running task with no worktree"
+tasks '.tasks[0].status = "IN_PROGRESS" | .tasks[0].started_at = (now - 3600 | floor) | .tasks[1].status = "READY"'
+"$L" stale | grep -q '^ok' || fail "a long-running task with recent worktree activity is not stale"
+find "$W" -type f -exec touch -t 202001010000 {} +
+"$L" stale | grep -q '^STALE T1' || fail "stale should report a long-running task with no worktree activity"
+tasks '.tasks[0].status = "READY"'; before=$(jq .ledger_pct "$A")
+"$L" finish gate verifier DONE >/dev/null 2>&1 && fail "finish should refuse a role step that was never started"
+"$L" start gate verifier | grep -qx 'gate/verifier IN_PROGRESS' || fail "start of a role step"
+"$L" status | grep -q 'gate/verifier  IN_PROGRESS 0m' || fail "status should show the running role step"
+[ "$(jq --argjson b "$before" '.ledger_pct - $b' "$A")" = 1 ] || fail "a role step should add its tier estimate to the ledger"
+"$L" start gate verifier >/dev/null 2>&1 && fail "start should refuse a role step that is already running"
+tasks '.steps[0].started_at -= 3600'; touch "$P/logs/x.log"
+"$L" stale | grep -q '^ok' || fail "a role step that is writing logs is not stale"
+find "$P/logs" "$P/findings" "$P/drafts" "$P/reqs" "$P/wt" -type f -exec touch -t 202001010000 {} +
+"$L" stale | grep -q '^STALE gate/verifier' || fail "stale should report a role step with no activity"
+"$L" finish gate verifier DONE 2 | grep -qx 'gate/verifier DONE' || fail "finish of a role step"
+[ "$(jq '.steps | length' "$P/board.json")" = 0 ] || fail "a finished role step should leave the board"
+"$L" start plan architect >/dev/null && "$L" finish plan architect DONE >/dev/null && "$L" start c1 architect >/dev/null || fail "architect steps"
+"$L" start c2 architect >/dev/null 2>&1 && fail "start should refuse a top-tier call past the window limit"
+[ "$(jq .t3_calls "$A")" = 2 ] || fail "top-tier calls should be counted"
+"$L" finish c1 architect DONE >/dev/null
+jq '.window_start -= 20000 | .ledger_pct = 80' "$A" > "$T/a" && mv "$T/a" "$A"
+tasks '.tasks[0].status = "READY"'; "$L" start T1 >/dev/null
+[ "$(jq .ledger_pct "$A")" = 4 ] || fail "the ledger should start again after the 5-hour window"
+tasks '.tasks |= .[:1] | .tasks[0].status = "READY"'; rm -f "$A"
+pass "start, finish, stale"
+
+(cd "$W" && echo z >> src/a/f.txt && git commit -qam inside)
+"$L" diffcheck T1 >/dev/null || fail "diffcheck should pass"
+(cd "$W" && echo z >> shared.txt && git commit -qam outside)
+"$L" diffcheck T1 >/dev/null 2>&1 && fail "diffcheck should reject a file outside the write paths"
+pass "file-lock check"
+
+echo '{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1}},"context_window":{"used_percentage":8}}' \
+  | "$L" statusline | grep -q '5h 23.5%' || fail "statusline"
+[ "$(jq .used_pct "$HOME/.agent-orchestrator/accounts/claude-0.reading.json")" = 23.5 ] || fail "quota reading"
+echo '{"context_window":{"used_percentage":9}}' | "$L" statusline >/dev/null
+[ "$(jq -c '[.used_pct, .ctx_pct]' "$HOME/.agent-orchestrator/accounts/claude-0.reading.json")" = '[23.5,9]' ] || fail "an empty reading replaced a real one"
+"$L" usage codex >/dev/null 2>&1 && fail "usage codex should fail with no session log"
+mkdir -p "$HOME/.codex/sessions/2026/01/01"
+{ jq -nc --arg c "$(git rev-parse --show-toplevel)" '{type: "session_meta", payload: {cwd: $c}}'
+  echo '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12.0,"window_minutes":300,"resets_at":5}},"info":{"model_context_window":1000,"last_token_usage":{"input_tokens":250}}}}'
+} > "$HOME/.codex/sessions/2026/01/01/rollout-a.jsonl"
+"$L" usage codex | grep -q '5h 12.*ctx 25%' || fail "usage codex"
+[ "$(jq -c '[.used_pct == 12, .resets_at, .ctx_pct]' "$HOME/.agent-orchestrator/accounts/codex-0.reading.json")" = '[true,5,25]' ] || fail "codex reading"
+"$L" usage 41 >/dev/null; [ "$(jq -c '[.used_pct, .source]' "$HOME/.agent-orchestrator/accounts/claude-0.reading.json")" = '[41,"user"]' ] || fail "usage"
+pass "status line and usage"
+
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; chmod +x "$T/noop"
+cp "$P/board.json" "$T/board.keep"; [ -f "$P/backlog.json" ] && cp "$P/backlog.json" "$T/backlog.keep"
+echo '{"land":"manual","items":[]}' > "$P/backlog.json"
+LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended 2>&1 | grep -q 'needs ff or squash' || fail "--unattended should refuse manual landing"
+echo '{"land":"squash","items":[]}' > "$P/backlog.json"; [ -f "$P/map.json" ] && cp "$P/map.json" "$T/map.keep"; echo '{"objectives":[]}' > "$P/map.json"
+LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended 2>&1 | grep -q 'needs a project map with objectives' || fail "--unattended should need objectives"
+echo '{"objectives":[{"id":"O1","text":"o"}]}' > "$P/map.json"
+LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended >/dev/null 2>&1 || true
+[ "$(jq -r .loop.autonomy "$P/board.json")" = decide ] || fail "--unattended should set loop.autonomy to decide"
+cp "$T/board.keep" "$P/board.json"; rm -f "$P/backlog.json" "$P/map.json"
+[ -f "$T/backlog.keep" ] && cp "$T/backlog.keep" "$P/backlog.json"; [ -f "$T/map.keep" ] && cp "$T/map.keep" "$P/map.json"
+jq '.loop.status = "HALT" | .loop.note = "wrapper halt: 0 failed runs, 3 runs with no board change"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 2>/dev/null | grep -q "clearing the previous run's wrapper halt" || fail "a new run should clear the wrapper's own halt"
+cp "$T/board.keep" "$P/board.json"
+LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null 2>&1 && fail "loop should halt on no progress"
+[ "$(jq -r .loop.status "$P/board.json")" = HALT ] || fail "loop HALT status"
+cat > "$T/done" <<STUB
+#!/usr/bin/env bash
+jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+STUB
+chmod +x "$T/done"; jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+LBO_CMD=$T/done LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null || fail "loop should finish on DONE"
+printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$T/hang"; chmod +x "$T/hang"
+jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+t0=$(date +%s)
+LBO_CMD=$T/hang LBO_SLEEP_CMD=true LBO_TIMEOUT_S=1 LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 2>&1 | grep -q 'stopping the session' || fail "loop should stop a hung session"
+[ $(( $(date +%s) - t0 )) -lt 15 ] || fail "loop did not stop the hung session in time"
+jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+pass "loop driver"
+
+echo '{"items":[{"id":"R04","title":"a","status":"DONE","method":"manual","result":{"quota_pct":23,"human_stops":3}},
+  {"id":"R05","title":"b","status":"PENDING","deps":[],"result":null}]}' > "$P/backlog.json"
+"$L" status | grep -q 'backlog: 1 pending, 1 done' || fail "backlog in status"
+"$L" report | grep -q '^R04 *manual *23' || fail "report"
+pass "backlog and report"
+
+echo '{"roles":{"docs":"always"},"items":[
+  {"id":"R01","title":"Import","status":"DONE","deps":[],"writes":["src/a/f.txt"],"result":null},
+  {"id":"R02","title":"Offline","status":"DONE","deps":["R01"],"writes":["shared.txt"],"result":null},
+  {"id":"R03","title":"Export","status":"PENDING","deps":["R02"],"writes":["src/a/f.txt","shared.txt"],"size":"S","result":null}]}' > "$P/backlog.json"
+"$L" map-seed | grep -q '3 features, 2 links' || fail "map-seed"
+"$L" roles R03 | grep -q '^validator  *no ' || fail "roles: validator should be off for an S item"
+"$L" roles R03 | grep -q '^docs  *yes ' || fail "roles: project override"
+cat > "$P/drafts/R04.json" <<DRAFT
+{"item":{"id":"R04","title":"Sync","size":"L","tags":["security"],"feature":"F-R04","deps":["R03"],"writes":["shared.txt"],"checks":["true"]},
+ "map":{"features":[{"id":"F-R04","name":"Sync","status":"planned","modules":["shared.txt"]}],"links":[{"from":"R04","to":"R02","type":"conflicts"}]},
+ "effects":[{"id":"R01","action":"reverify","why":"a"},{"id":"R03","action":"update","why":"b"},{"id":"R02","action":"replace","why":"c"}]}
+DRAFT
+"$L" impact R04 | grep -q 'R02 (DONE) Offline: shared.txt' || fail "impact"
+"$L" accept R04 >/dev/null 2>&1 && fail "accept should need the requirement text"
+echo text > "$P/reqs/R04.md"
+"$L" accept R04 >/dev/null 2>&1 && fail "accept should refuse a replace without the confirmation flag"
+"$L" accept R04 --confirmed-replace >/dev/null || fail "accept"
+[ "$(jq -r '[.items[] | "\(.id)=\(.status)"] | join(" ")' "$P/backlog.json")" = "R01=DONE R02=REPLACED R03=NEEDS_UPDATE R04=PENDING" ] || fail "accept effects"
+[ "$(jq -c '.items[] | select(.id == "R04") | .reverify' "$P/backlog.json")" = '["R01"]' ] || fail "reverify list"
+[ "$(jq -r '.features[] | select(.id == "F-R02") | .status' "$P/map.json")" = replaced ] || fail "map feature status"
+"$L" roles R04 | grep -q '^security  *yes ' || fail "roles: tagged reviewer"
+[ "$("$L" request "undo the last import")" = R05 ] || fail "request should take the next free id"
+[ "$(echo "from stdin" | "$L" request)" = R06 ] || fail "request should skip ids that already have a draft"
+"$L" status | grep -q 'requests waiting for add (not in the backlog yet): R05 R06' || fail "status should list waiting requests"
+jq -n '{item: {id: "R05", title: "Undo", before: "R04", deps: [], writes: []}}' > "$P/drafts/R05.json"; echo text > "$P/reqs/R05.md"
+"$L" accept R05 | grep -q 'placed before R04' || fail "accept with before"
+[ "$(jq -r '[.items[].id] | join(" ")' "$P/backlog.json")" = "R01 R02 R03 R05 R04" ] || fail "accept should insert before the named item"
+[ "$(jq -c '.items[] | select(.id == "R04") | .deps' "$P/backlog.json")" = '["R03","R05"]' ] || fail "the item placed after should depend on the new one"
+jq -n '{item: {id: "R06", title: "x", before: "R01"}}' > "$P/drafts/R06.json"; echo text > "$P/reqs/R06.md"
+"$L" accept R06 >/dev/null 2>&1 && fail "accept should refuse to place an item before a finished one"
+rm "$P/drafts/R06.json" "$P/reqs/R06.md" "$P/drafts/R06.request.md"
+"$L" roles R04 | grep -q '^architect  *yes ' || fail "roles: architect for an L item"
+grep -q 'Impact command' "$("$L" brief R05 analyst)" || fail "analyst brief"
+jq '.objectives = [{"id":"O1","name":"Safe"},{"id":"O2","name":"Fast"}] | .features |= map(if .id == "F-R01" then .objectives = ["O1"] else . end)' "$P/map.json" > "$P/drafts/map.json"
+"$L" map-set | grep -q '2 objectives' || fail "map-set"
+"$L" coverage | grep -q 'requirements: R01=DONE' || fail "coverage"
+"$L" coverage | grep -A1 '^O2 ' | grep -q 'features: NONE' || fail "coverage gap"
+(cd / && "$L" path >/dev/null 2>&1) && fail "path should fail outside a git repo"
+(cd "$T" && "$L" path 2>&1 | grep -q 'there is one in ./my repo') || fail "path should name the repo below a parent folder"
+LBO_HOME="$PWD/.state" "$L" path >/dev/null 2>&1 && fail "path should refuse a state home inside the repo"
+[ ! -e .state ] || fail "a state home was created inside the repo"
+rmdir "$P/findings" && "$L" path >/dev/null && [ -d "$P/findings" ] || fail "missing state folders should be recreated"
+[ "$(ls "$HOME/.agent-orchestrator/projects" | wc -l | tr -d ' ')" = 1 ] || fail "a stray project folder was created"
+pass "roles, map, impact, accept"
+
+jq --arg b "$(git rev-parse HEAD)" '.feature.base = $b | .feature.writes = ["src/a/**"] | .tasks = [{"id":"S1","title":"s",
+    "role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":4}]' \
+  "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+I=$("$L" wt _int)
+grep -q 'Commit to branch: lbo/f1/integration' "$("$L" brief S1)" || fail "serial brief"
+(cd "$I" && mkdir -p src/a/tests && printf 'assert a\nassert b\n' > src/a/tests/t.txt && git add . && git commit -qm addtest)
+"$L" testdiff | grep -q '^none' || fail "testdiff should ignore an added test"
+(cd "$I" && printf 'assert a\n' > src/a/tests/t.txt && git commit -qam weaken)
+"$L" testdiff >/dev/null && fail "testdiff should flag a removed assertion"
+"$L" testdiff | grep -q 't.txt: assert b' || fail "testdiff should list the removed line"
+"$L" testdiff all | grep -q '^none' || fail "testdiff all should not list a test the requirement itself added"
+(cd "$I" && printf 'assert a\nassert c\nassert d\n' > src/a/tests/t.txt && git commit -qam more)
+(cd "$I" && printf 'assert c\nassert d\nassert a\n' > src/a/tests/t.txt && git commit -qam moved)
+"$L" testdiff | grep -q '^none' || fail "testdiff should not list a line that only moved"
+jq '.nfr = [{"id":"N1","kind":"security","rule":"keep the guard"}]' "$P/map.json" > "$T/m" && mv "$T/m" "$P/map.json"
+tasks '.tasks += [{"id":"F4","title":"fix","role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":2,"fix":4}]'
+grep -q 'Rule N1 (security): keep the guard' "$("$L" brief F4)" || fail "a worker brief should carry the project rules"
+grep -q 'Dispatch at high effort' "$("$L" brief F4)" || fail "a late fix round should ask for high effort"
+"$L" start F4 >/dev/null 2>&1 && fail "fix round 4 should need an Architect review first"
+grep -q 'fixreview-F4.md' "$("$L" brief F4 architect)" || fail "architect fix-review brief"
+"$L" start F4 architect >/dev/null && "$L" finish F4 architect DONE >/dev/null && "$L" start F4 >/dev/null || fail "fix round 4 after the review"
+"$L" finish F4 DONE >/dev/null; tasks '.tasks |= map(select(.id != "F4"))'
+(cd "$I" && "$L" exec masked 'false | cat' >/dev/null) && fail "exec should return the real exit code of a piped command"
+[ -f "$P/logs/f1-masked.log" ] || fail "exec should save the log under the requirement's name"
+(cd "$I" && "$L" exec -n 2 twice true | grep -qx PASS) || fail "exec -n"
+(cd "$I" && "$L" exec f1-named true | grep -q 'logs/f1-named.log') || fail "exec should not repeat the requirement id in a log name"
+(cd "$I" && "$L" exec mk 'd=$(mktemp -d); rmdir "$d"' | grep -q '^note: ') || fail "exec should warn about a new temporary folder per run"
+set +e; out=$(cd "$I" && LBO_MIN_S=1 "$L" exec --quiet 2 hung 'echo go; sleep 47'); rc=$?; set -e
+[ "$rc" = 124 ] && printf '%s\n' "$out" | grep -q 'TIMEOUT (exit 124): no output for 2m' || fail "exec should stop a check that goes quiet"
+sleep 1; pgrep -f 'sleep 47' >/dev/null && fail "exec should stop the whole process group of a hung check"
+set +e; (cd "$I" && LBO_MIN_S=1 "$L" exec --max 3 long 'while :; do echo x; sleep 0.3; done' >/dev/null); rc=$?; set -e
+[ "$rc" = 124 ] && grep -q 'TIMEOUT.*past the 3m limit' "$P/logs/f1-long.log" || fail "exec should stop a check past its time limit"
+ls "$P"/logs/*.run >/dev/null 2>&1 && fail "exec should remove its running record when the check ends"
+"$L" watch | grep -qx 'no check running' || fail "watch with nothing running"
+"$L" start S1 >/dev/null
+(cd "$I" && "$L" exec -n 2 again true >/dev/null 2>&1) && fail "exec should refuse repeated runs in a task that is not a fix task"
+grep -q 'BACKGROUND: none' "$("$L" brief S1)" && grep -q 'If S1 is not listed as IN_PROGRESS, stop at once' "$("$L" brief S1)" || fail "a brief should say how to end and what to do when resumed"
+(cd "$I" && "$L" exec ui 'for i in 1 2 3 4; do echo "Test Case '"'"'-[A b]'"'"' passed (0.1 seconds)."; sleep 1; done' >/dev/null) & sleep 2
+w=$("$L" watch); printf '%s\n' "$w" | grep -q '^RUNNING f1-ui .*tests [1-4] passed 0 failed' || { echo "$w"; fail "watch should show a running check and its test count"; }
+"$L" stale 0 | grep -q '^CHECKING S1: f1-ui' || fail "stale should count a running check as activity"
+"$L" finish S1 DONE >/dev/null 2>&1 && fail "finish should refuse DONE while the task's check is still running"
+wait
+jq '.check_runs_max = 2' "$HOME/.agent-orchestrator/config.json" > "$T/c" && cp "$T/c" "$HOME/.agent-orchestrator/config.json"
+(cd "$I" && "$L" exec one true >/dev/null) || fail "a task's second check run"
+(cd "$I" && "$L" exec two true >/dev/null 2>&1) && fail "exec should refuse a check run past check_runs_max"
+jq 'del(.check_runs_max)' "$T/c" > "$HOME/.agent-orchestrator/config.json"; "$L" finish S1 PAUSED >/dev/null
+# File times must read right with GNU stat too (Linux, CI), whose `stat -f` prints file system details instead of
+# failing. On macOS with coreutils installed, run the timing checks once with GNU stat first on the PATH.
+if command -v gstat >/dev/null && ! stat -c %Y . >/dev/null 2>&1; then
+  mkdir -p "$T/gnu"; ln -s "$(command -v gstat)" "$T/gnu/stat"
+  set +e; out=$(cd "$I" && PATH=$T/gnu:$PATH LBO_MIN_S=1 "$L" exec --quiet 2 gnu 'echo go; sleep 46' 2>&1); rc=$?; set -e
+  [ "$rc" = 124 ] && printf '%s\n' "$out" | grep -q 'no output for 2m' || fail "exec with GNU stat: $out"
+  (cd "$I" && PATH=$T/gnu:$PATH "$L" exec gnu-ui 'echo one; sleep 3' >/dev/null) & sleep 1
+  PATH=$T/gnu:$PATH "$L" watch | grep -q '^RUNNING f1-gnu-ui .*last output [0-9]s ago' || fail "watch with GNU stat"
+  wait; echo "ok   file times with GNU stat"
+else
+  echo "skip file times with GNU stat (macOS without coreutils' gstat; Linux and CI use GNU stat natively)"
+fi
+"$L" gate | grep -q 'next: TESTS' || fail "gate should start at TESTS when the validator is on"
+"$L" gate | grep -q 'when OPEN is done: lbo.sh gate next' || fail "gate should say how to go on"
+"$L" gate next >/dev/null 2>&1 && fail "gate should not advance with unfinished tasks"
+"$L" start S1 >/dev/null; "$L" finish S1 DONE >/dev/null
+"$L" gate skip VERIFY >/dev/null 2>&1 && fail "gate should refuse to skip VERIFY"
+"$L" gate skip TESTS >/dev/null; "$L" gate | grep -q 'next: VERIFY .*skipped by the person: TESTS' || fail "gate skip"
+"$L" gate next | grep -qx 'gate: VERIFY' || fail "gate next"
+"$L" gate | grep -q 'do: lbo.sh brief gate verifier; lbo.sh start gate verifier' || fail "gate should print the commands for the step"
+"$L" gate | grep -q 'next: DOCS' || fail "gate should go to DOCS when the project switched it on"
+(cd "$I" && echo s >> src/a/f.txt && git commit -qam serial)
+"$L" diffcheck _int >/dev/null || fail "diffcheck _int should pass"
+(cd "$I" && echo s >> shared.txt && git commit -qam stray)
+"$L" diffcheck _int >/dev/null 2>&1 && fail "diffcheck _int should reject a file outside the requirement"
+(cd "$I" && git reset -q --hard HEAD~1)
+echo dirty >> shared.txt
+"$L" land ff >/dev/null 2>&1 && fail "land should refuse a dirty checkout"
+git checkout -q shared.txt
+jq '.items = ((.items // []) | map(select(.id != "f1"))) + [{"id":"f1","title":"f","status":"ACTIVE","deps":[]}]' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
+"$L" land ff | grep -q '^landed f1' || fail "land"
+[ "$(git log -1 --format=%s)" = serial ] || fail "land did not fast-forward"
+[ -z "$(git branch --list 'lbo/*')" ] || fail "land left branches behind"
+"$L" projects | grep -q 'loop=' || fail "projects"
+pass "serial path, land, projects"
+
+git rev-parse -q --verify refs/tags/lbo/f1 >/dev/null || fail "land should tag a checkpoint"
+[ "$(jq -r '.items[] | select(.id == "f1") | .checkpoint.after' "$P/backlog.json")" = "$(git rev-parse HEAD)" ] || fail "land should record the checkpoint"
+jq '(.items[] | select(.id == "f1")).status = "DONE"' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
+landed=$(git rev-parse HEAD); echo dirty >> shared.txt
+"$L" rollback f1 >/dev/null 2>&1 && fail "rollback should refuse a dirty checkout"
+git checkout -q shared.txt
+"$L" rollback f1 | grep -q '^rolled back f1' || fail "rollback"
+git log -1 --format=%s | grep -q '^Revert' || fail "rollback should revert the requirement's commits"
+[ "$(jq -r '.items[] | select(.id == "f1") | .status' "$P/backlog.json")" = ROLLED_BACK ] || fail "rollback should mark the item"
+"$L" rollback f1 --reset >/dev/null 2>&1 && fail "rollback --reset should refuse when commits came after"
+"$L" report | grep -q 'rolled back  f1' || fail "report should list a rolled-back item"
+git reset -q --hard "$landed"; git tag -d lbo/f1 >/dev/null
+jq '.feature.id = "f2" | .feature.base = "'"$landed"'" | .tasks = []' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+jq '.items += [{"id":"f2","title":"g","status":"ACTIVE","deps":[]}]' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
+I2=$("$L" wt _int); echo wip >> "$I2/shared.txt"; mkdir -p "$I2/.build"; echo o > "$I2/.build/out"
+out=$("$L" park "needs the person: test reason"); printf '%s\n' "$out" | grep -q '^parked f2' || fail "park"
+printf '%s\n' "$out" | grep -q '^not kept (untracked, e.g. build output): .build/out' || fail "park should not commit untracked build output"
+[ "$(jq -r '.items[] | select(.id == "f2") | .status' "$P/backlog.json")" = PARKED ] && [ -f "$P/parked/f2.board.json" ] || fail "park should mark the item and keep the board"
+[ "$(git log -1 --format=%s lbo/f2/integration)" = "WIP f2 (parked): needs the person: test reason" ] || fail "park should keep unfinished work on the branch"
+[ -z "$(jq -r .feature.id "$P/board.json")" ] && [ ! -d "$P/wt/_int" ] || fail "park should free the board and the worktree"
+"$L" report | grep -q 'parked   f2: needs the person' || fail "report should list a parked item"
+git branch -q -D lbo/f2/integration
+"$L" start D1 decider >/dev/null; grep -q 'findings/ask-D1.md' "$("$L" brief D1 decider)" || fail "decider brief"
+echo "no header" > "$P/findings/decision-D1.md"
+"$L" finish D1 decider DONE >/dev/null 2>&1 && fail "finish should need a Decision: line from the Decider"
+printf 'Decision: accept\nLimit: none\nreasons\n' > "$P/findings/decision-D1.md"
+"$L" finish D1 decider DONE | grep -q '^decision D1: accept' || fail "finish should log the decision"
+"$L" report | grep -q '^decisions: 1 taken for you, 0 stopped at a hard limit, 0 waiting for you' || fail "report should count decisions"
+"$L" decide f1-scope "Free or paid exports?" "ASK: Should exporting be free or paid?" "a business choice" >/dev/null
+"$L" decisions open | grep -q 'Should exporting be free or paid' || fail "decisions should list a question waiting for the person"
+"$L" decide --by person f1-scope "Free or paid exports?" "free" "simpler" >/dev/null
+"$L" decisions open | grep -q 'WAITING FOR YOU' && fail "an answered question should no longer wait"
+"$L" decisions | grep -q 'person  f1-scope' || fail "decisions should show who decided"
+jq '.feature.id = "f3" | .feature.base = "'"$landed"'" | .tasks = [{"id":"R1","title":"r","role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":1}]' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+I3=$("$L" wt _int)
+LBO_OWNER_PID=$$ "$L" start R1 >/dev/null; "$L" recover --check | grep -qx 'ok: no orphaned work' || fail "work whose session is alive is not orphaned"
+"$L" finish R1 READY >/dev/null
+sleep 30 & dp=$!; LBO_OWNER_PID=$dp "$L" start R1 >/dev/null; kill "$dp"; wait "$dp" 2>/dev/null || true
+"$L" status | grep -q '^ORPHAN R1: its session ended' || fail "status should show orphaned work"
+"$L" recover | grep -q '^recovered R1 (its session ended): READY' || fail "recover should return orphaned work with no commits to READY"
+sleep 30 & dp=$!; LBO_OWNER_PID=$dp "$L" start R1 >/dev/null; kill "$dp"; wait "$dp" 2>/dev/null || true
+sleep 1; (cd "$I3" && echo r >> src/a/f.txt && git commit -qam "R1 work")
+"$L" recover | grep -q '^recovered R1 (its session ended): PAUSED' || fail "recover should pause orphaned work that left commits"
+jq -e '.tasks[0].handoff.done[0] | test("R1 work")' "$P/board.json" >/dev/null || fail "recover should hand off the commits to verify"
+"$L" clean >/dev/null; git branch -q -D lbo/f3/integration; jq '.feature.id = "" | .tasks = []' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
+pass "checkpoints, rollback, park, decisions, recover"
+
+"$L" clean >/dev/null
+[ -z "$(git status --porcelain)" ] || fail "target repo is not clean: $(git status --porcelain)"
+pass "target repo left clean"
+
+if command -v graphify >/dev/null; then
+  "$L" init >/dev/null 2>&1 || fail "init"
+  "$L" doctor | grep -q '^ready: yes' || fail "doctor"
+  [ -z "$(git status --porcelain)" ] || fail "init polluted the repo: $(git status --porcelain)"
+  pass "graphify onboarding"
+else
+  echo "skip graphify onboarding (graphify not installed)"
+fi
+echo "all smoke tests passed"

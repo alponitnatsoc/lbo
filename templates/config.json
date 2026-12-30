@@ -1,0 +1,21 @@
+{
+  "runtimes": {
+    "claude": {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2, "accounts": []},
+    "codex":  {"plan": "single20", "plan_scale": 1, "max_parallel": 2, "t3_calls_per_window": 2, "accounts": []}
+  },
+  "reserve_pct": 10,
+  "task_cap_pct": 15,
+  "t3_cap_pct": 5,
+  "t3_halt_pct": 10,
+  "stale_minutes": 20,
+  "check_quiet_min": 5,
+  "check_max_min": 30,
+  "check_runs_max": 6,
+  "iteration_timeout_min": 90,
+  "models": {
+    "t1": {"claude": "haiku", "codex": "gpt-6-luna", "effort": "low"},
+    "t2": {"claude": "sonnet", "codex": "gpt-6.2-sol", "effort": "medium"},
+    "t3": {"claude": "opus", "codex": "gpt-6.3-astra", "effort": "high"}
+  },
+  "turns": {"architect": 8, "worker": 60, "verifier": 15, "merger": 30}
+}

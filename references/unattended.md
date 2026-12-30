@@ -1,0 +1,87 @@
+# Unattended runs (`loop.autonomy` is `decide`)
+
+Read this when `loop.sh --unattended` set `loop.autonomy` to `decide`. The person is away and
+you own the run: you settle what you can with the project's goals in mind, a hard limit parks
+the requirement, each landed requirement leaves a checkpoint, and the run goes on until nothing
+is left to start. Loop sessions have no web search, web fetch or connectors, so nothing written
+by outsiders reaches an agent; never try to reach outside content another way.
+
+## Who decides
+
+Wherever this skill says to ask the user, show them something for a yes, or `HALT` for their
+decision, settle it in this order, and log every decision so the person can find it later:
+
+1. **You decide** a choice an agent put to you (options a, b, c in a reply, a handoff, a
+   finding) when the reply itself is enough to choose: pick what serves the map's objectives at
+   the lowest lasting cost, within the hard limits below. Log it:
+   `lbo.sh decide <id> "<question>" "<decision>" "<why, naming the objective or measurement>"`.
+   Do not read source or large files to decide; that is what the Decider is for.
+2. **The Decider** takes a choice whose evidence is large or whose effect outlasts this
+   requirement: a draft and its placement, a test proposal, a product defect, a `NEEDS_UPDATE`
+   item. Write `findings/ask-<id>.md` (20 lines or fewer: the question first, the options one
+   line each with the default first, the evidence paths), then `lbo.sh brief <id> decider`,
+   `lbo.sh start <id> decider`, dispatch, `lbo.sh finish <id> decider DONE`, which logs it. Act
+   on its `Decision:` line. One question per decision point: all of a test proposal's entries go
+   in one question.
+3. **The person** gets only what no one can know from the goals, the map, the code or
+   measurements: taste, business, money, law, outside accounts. Log it as
+   `"ASK: <question in plain language>"` (yours through `decide`, the Decider's in its file),
+   park the requirement if it cannot go on without the answer, and continue with other work.
+
+Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
+`R18-tests`, `R18-T2-retry`. `lbo.sh decisions` shows the person the questions waiting for them
+first, then each requirement's decisions with its checkpoint and how to undo it.
+
+| Decision point | What the Decider may approve |
+|---|---|
+| `add`: a draft and the Analyst's questions | Accepting it with its placement, when every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
+| `TESTS`: the Test Validator's entries | `add`, `rewrite`, and `remove` of a test the proposal shows is obsolete, to keep the suite lean |
+| `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
+| A cause found in the product | A fix task now, or a request for later |
+| An item marked `NEEDS_UPDATE` | Revising it through `add` under the same rule as a draft, or leaving it for the person |
+
+The same limits bind your own decisions. Anything past these, or across a hard limit in the
+Decider's contract (a weakened guard, a loosened assertion that makes a failing check pass, data that cannot be recovered, a push, a
+change to the skill, replacing or removing a requirement the person wrote, a change to the map's
+goal, objectives or rules), comes back as `PARK`.
+
+## A HALT becomes a park
+
+The Fix rounds and No progress breakers, a task that ends `FAILED`, and every `PARK` decision:
+run `lbo.sh park "<reason>"`. It commits unfinished work to the requirement's own branch as WIP,
+keeps that branch and a copy of the board in `parked/`, marks the item `PARKED`, and frees the
+board. Then start the next item (`references/starting.md`); items that depend on a parked one do
+not start. Only a refused write (`BLOCKED: sandbox`) still halts the run.
+
+## Closing a requirement
+
+Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
+result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, set `loop.status` to
+`RUN` while an item can still start or a request waits for `add`; otherwise `DONE`, with the
+parked items in `loop.note`.
+
+## Waiting requests: the self-improvement loop
+
+After `CLOSED`, take the waiting requests oldest first through `add`
+(`references/requirements.md`): an Analyst draft, then a Decider step for the confirmation.
+Each passes the quota gate like a task. The Decider keeps only what fixes a failure seen on a
+run or serves a stated objective, with a gain that can be measured and is worth its cost; the
+rest stays a request for the person.
+
+## Changes to the skill itself
+
+Never edit the skill, its scripts or its agents. When a run shows a failure, or a cost that keeps
+coming back, caused by the skill (a rule that blocks good work, a role that wastes quota, a
+missing check), add an entry to `~/.agent-orchestrator/skill-proposals.md`:
+`## <date> <project>: <title>`, the incident (ids, log paths), its measured cost, the change,
+and how to measure its effect. No incident, no entry. The person reviews them; `lbo.sh report`
+counts them.
+
+## What the person finds on return
+
+`lbo.sh report` lists the finished requirements with their checkpoints, the parked ones with
+their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
+skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
+what was chosen, why, and where the detail is. The person answers a waiting question with
+`lbo.sh decide --by person <id> ...`; then set its parked item back to `PENDING`. `lbo.sh rollback <id>` undoes a landed requirement locally: it reverts its
+commits, or with `--reset` moves the branch back when nothing landed after it.

@@ -1,0 +1,54 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    name: Smoke test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]   # GNU and BSD tools, bash 5 and bash 3.2
+    runs-on: ${{ matrix.os }}
+    # GitHub's hosted macOS runners are sometimes not available at all; their result shows, but only Linux gates
+    # (the pre-push hook runs the same test on the maintainer's Mac).
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the docs check lists files changed since the last README review
+      - name: Scripts, documentation and diagrams
+        run: tests/smoke.sh
+
+  lint:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck -S warning scripts/*.sh tests/smoke.sh packaging/homebrew/bump.sh .githooks/pre-push
+
+  release:
+    name: Release consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version, changelog, README and tag agree
+        run: |
+          v=$(grep -m1 'version:' SKILL.md | tr -dc '0-9.')
+          grep -q "^## \[$v\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no entry for $v"; exit 1; }
+          grep -q -- "--branch v$v" README.md || { echo "::error::README.md does not pin v$v"; exit 1; }
+          case $GITHUB_REF in refs/tags/v*)
+            [ "${GITHUB_REF#refs/tags/v}" = "$v" ] || { echo "::error::tag ${GITHUB_REF#refs/tags/} differs from SKILL.md version $v"; exit 1; } ;;
+          esac
+          echo "version $v: changelog, README and tag agree"
+      - name: Homebrew tap is current
+        run: |
+          v=$(grep -m1 'version:' SKILL.md | tr -dc '0-9.')
+          tap=$(curl -fsSL https://raw.githubusercontent.com/alponitnatsoc/homebrew-tap/main/Formula/lbo.rb | sed -n 's|.*/refs/tags/v\([0-9.]*\)\.tar\.gz.*|\1|p')
+          if [ "$tap" = "$v" ]; then echo "Homebrew tap serves $v"
+          else echo "::warning::The Homebrew tap serves ${tap:-nothing}, this version is $v. After tagging: packaging/homebrew/bump.sh $v <tap clone>, then push the tap."; fi

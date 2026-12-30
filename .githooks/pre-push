@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs the smoke test (scripts and documentation consistency) before every push, and ShellCheck when it is
+# installed. On macOS, install coreutils (brew install coreutils) so the smoke test also checks the scripts with
+# GNU stat, as CI on Linux does.
+# Turn on once per clone: git config core.hooksPath .githooks
+top=$(git rev-parse --show-toplevel)
+if command -v shellcheck >/dev/null; then
+  (cd "$top" && shellcheck -S warning scripts/*.sh tests/smoke.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
+fi
+exec "$top/tests/smoke.sh"

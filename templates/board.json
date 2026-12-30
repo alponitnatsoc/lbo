@@ -1,0 +1,8 @@
+{
+  "loop": {"status": "RUN", "mode": "interactive", "runtime": "claude", "account": 0, "note": ""},
+  "feature": {"id": "", "goal": "", "base": "", "path": "serial", "writes": [], "checks": [],
+              "baseline_fail": [], "land": "manual", "gate": "OPEN"},
+  "tasks": [],
+  "calib": {"t1": 1, "t2": 1, "t3": 1},
+  "telemetry": []
+}
