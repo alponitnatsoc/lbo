@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, rust-pilot]   # rust-pilot: until the pilot is merged
     tags: ['v*']
   pull_request:
 permissions:
