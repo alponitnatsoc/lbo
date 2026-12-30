@@ -437,6 +437,20 @@ t_requeue_git_fails() {   # git refuses halfway: `next` fails, nothing is lost, 
   parked tests/main_test.py; mkdir -p "$S/wt/_next"; echo x > "$S/wt/_next/x"; ok next R01; gone_from "$S/wt/_next"
   parked tests/main_test.py; was=$(refs); checks=$((checks + 1)); if GIT_COMMITTER_NAME='' GIT_COMMITTER_EMAIL='' "$L" next R01 > "$T/out" 2>&1; then fail "a merge without a committer should fail"; fi; says "could not bring"; same "$was" "$(refs)" "after a merge that failed"; ok next R01
 }
+t_loop_between_runs() {
+  fresh; ok backlog import "$ITEMS"; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "RUN" and .autonomy == "decide" and .note == ""'
+  ok loop halt "ask first"; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "HALT" and .note == "ask first"'
+  edit backlog.json '.items |= map(.status = "PARKED")'; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "DONE" and .note == "nothing"'
+  ok request "a wish"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "DONE"'; ok loop begin claude decide; is "$S/board.json" '.loop.status == "RUN"'
+  ok loop mode auto; is "$S/board.json" '.loop.autonomy == "decide"'; ok loop mode interactive; is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
+}
+t_loop_script() {   # the real loop.sh, with a stand-in for the session
+  fresh; ok backlog import "$ITEMS"; ok backlog project '{"land":"squash"}'; echo '{"objectives":["o"]}' > "$S/map.json"; ok loop "done" nothing
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\njq -r .loop.autonomy "%s/board.json" > "%s/ran"\n"%s" loop done finished\n' "$S" "$T" "$L" > "$T/session"; chmod +x "$T/session"
+  checks=$((checks + 1)); LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
+  same decide "$(cat "$T/ran" 2>/dev/null)" "autonomy in the session that loop.sh starts after DONE"
+}
 
 ran=0
 for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do

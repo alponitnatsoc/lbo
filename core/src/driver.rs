@@ -8,7 +8,8 @@ use crate::args::Args;
 use crate::calibration;
 use crate::folders::Folders;
 use crate::ledger::{Config, Ledger, Reading, Runtime};
-use crate::model::{self, Board, LoopStatus, amount, number};
+use crate::model::{self, Backlog, Board, LoopStatus, amount, number};
+use crate::status::waiting_requests;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
 
@@ -35,7 +36,13 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
         ["halt", note @ ..] => set(&mut board, LoopStatus::Halt, note)?,
         ["done", note @ ..] => set(&mut board, LoopStatus::Done, note)?,
         ["note", note] => board.run.note = Some(note.to_string()),
-        ["mode", mode @ ("auto" | "interactive")] => board.run.mode = Some(mode.to_string()),
+        ["mode", mode @ ("auto" | "interactive")] => {
+            board.run.mode = Some(mode.to_string());
+            // Left by an unattended run that ended. With a person present, nothing is decided for them.
+            if *mode == "interactive" && board.run.autonomy.as_deref() == Some("decide") {
+                board.run.autonomy = Some("halt".to_string());
+            }
+        }
         ["runtime", wanted] => {
             let config: Config = model::read(&folders.config())?;
             board.run.runtime = Some(Runtime::find(folders, &config, Some(wanted), &board)?.name().to_string());
@@ -144,7 +151,20 @@ fn begin(folders: &Folders, board: &mut Board, runtime: &str, autonomy: &str, ou
         board.run.status = Some(LoopStatus::Run);
         board.run.note = Some(String::new());
     }
+    if board.run.status == Some(LoopStatus::Done) && has_more(folders, autonomy)? {
+        let _ = writeln!(out, "loop: was DONE, goes on: there is work that can start");
+        board.run.status = Some(LoopStatus::Run);
+        board.run.wait_until = None;
+        board.run.note = Some(String::new());
+    }
     Ok(())
+}
+
+/// Whether a run has something to start, by the rule `close` has. Only an unattended run takes up waiting requests by itself.
+fn has_more(folders: &Folders, autonomy: &str) -> Result<bool, Failure> {
+    let Some(backlog) = Backlog::read(folders)? else { return Ok(false) };
+    let requests = autonomy == "decide" && !waiting_requests(folders, &backlog).is_empty();
+    Ok(requests || backlog.items.iter().any(|item| backlog.can_start(item)))
 }
 
 /// Saves a usage reading and prints it. With `--keep yes`, a reading without a figure keeps the last real one (a plan
