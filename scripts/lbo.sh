@@ -699,7 +699,8 @@ EOF
     echo "$id"
     ;;
   report)
-    s=$(state); [ -f "$s/backlog.json" ] || die "no backlog yet"
+    s=$(state); [ ! -x "$CORE" ] || exec "$CORE" report "$s" "$LBO_HOME"
+    [ -f "$s/backlog.json" ] || die "no backlog yet"
     printf '%-8s %-7s %7s %6s %8s %8s %10s %6s %9s\n' id method quota% tasks retries blocked fix-rounds stops sessions
     jq -r '.items[] | select(.status == "DONE") | [.id, (.method // "skill"),
         ((.result // {}) | .quota_pct, .tasks, .retries, .blocked, .fix_rounds, .human_stops, .sessions)]

@@ -68,6 +68,26 @@ pub struct Item {
     pub id: Value,
     pub title: Value,
     pub status: Value,
+    pub method: Value,
+    pub result: Value,
+    pub parked: Value,
+    pub checkpoint: Value,
+}
+
+/// One line of decisions.jsonl.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Decision {
+    pub id: Value,
+    pub by: Value,
+    pub decision: String,
+    pub limit: Value,
+}
+
+impl Decision {
+    pub fn waits_for_person(&self) -> bool {
+        self.decision.starts_with("ASK") || self.decision.starts_with("PARK")
+    }
 }
 
 impl Task {
@@ -97,6 +117,13 @@ pub fn text(value: &Value) -> String {
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     let content = fs::read(path).map_err(|e| Failure::new(5, format!("cannot read {}: {e}", path.display())))?;
     serde_json::from_slice(&content).map_err(|e| damaged(path, &e))
+}
+
+/// Every record of a file that holds one JSON value after another.
+pub fn read_lines<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, Failure> {
+    let content = fs::read(path).map_err(|e| Failure::new(5, format!("cannot read {}: {e}", path.display())))?;
+    let records: Result<Vec<T>, _> = serde_json::Deserializer::from_slice(&content).into_iter().collect();
+    records.map_err(|e| damaged(path, &e))
 }
 
 /// The backlog, or None when the project has none yet.

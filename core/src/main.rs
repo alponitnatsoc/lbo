@@ -1,8 +1,10 @@
 //! The Rust half of lbo. `scripts/lbo.sh` finds the project, then calls this program for the commands it has.
 //!
 //!   lbo-core status <state folder>      (the ORPHAN lines of `lbo.sh recover --check` on standard input)
+//!   lbo-core report <state folder> <lbo home>
 
 mod model;
+mod report;
 mod status;
 mod time;
 
@@ -27,6 +29,7 @@ impl Failure {
 fn run(args: &[&str], out: &mut String) -> Result<ExitCode, Failure> {
     match args {
         ["status", state] => status::run(Path::new(state), out),
+        ["report", state, home] => report::run(Path::new(state), Path::new(home), out),
         _ => Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
     }
 }
