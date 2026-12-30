@@ -1,4 +1,5 @@
 STALE T1: running 100m, no commit or file change in its worktree for 20m
 STALE T2: running 21m and it has no worktree to check
+STALE T4: running 20m and it has no worktree to check
 STALE gate/verifier: running 120m, no log, finding or file change for 20m
 exit 1

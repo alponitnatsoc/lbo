@@ -59,7 +59,8 @@ c_stale() {   # a quiet worktree, a missing one, a shared one, and a quiet role 
   board <<<"{$LOOP,\"tasks\":[
     {\"id\":\"T1\",\"title\":\"quiet\",\"status\":\"IN_PROGRESS\",\"started_at\":\"@6000\",\"est_pct\":4},
     {\"id\":\"T2\",\"title\":\"no worktree\",\"status\":\"IN_PROGRESS\",\"started_at\":\"@1300\",\"est_pct\":4},
-    {\"id\":\"T3\",\"title\":\"serial\",\"wt\":\"_int\",\"status\":\"IN_PROGRESS\",\"started_at\":\"@1199\",\"est_pct\":4}],
+    {\"id\":\"T3\",\"title\":\"serial\",\"wt\":\"_int\",\"status\":\"IN_PROGRESS\",\"started_at\":\"@1199\",\"est_pct\":4},
+    {\"id\":\"T4\",\"title\":\"exactly at the limit\",\"status\":\"IN_PROGRESS\",\"started_at\":\"@1200\",\"est_pct\":4}],
     \"steps\":[{\"id\":\"gate\",\"role\":\"verifier\",\"started_at\":\"@7200\",\"est_pct\":1}]}"
 }
 c_steps() {   # a role step is active while a state folder changes
@@ -96,6 +97,8 @@ c_finished() {   # every kind of backlog item, waiting requests, decisions and s
 {"at":3,"id":"c","req":"R02","by":"decider","question":"q","decision":"PARK","why":"w","limit":"money"}
 {"at":4,"id":"b","req":"R02","by":"person","question":"q","decision":"free","why":"w","limit":"none"}
 {"at":5,"id":"a","req":"R02","by":"decider","question":"q","decision":"ASK again","why":"w"}
+{"at":6,"id":"d","req":"R02","by":"decider","question":"q","decision":"ASK: which name?","why":"w","limit":"none"}
+{"at":7,"id":"d","req":"R02","by":"person","question":"q","decision":"lbo","why":"w","limit":"none"}
 J
   printf '# Proposals\n## one\ntext\n## two\n### not one\n' > "$LBO_HOME/skill-proposals.md"
 }

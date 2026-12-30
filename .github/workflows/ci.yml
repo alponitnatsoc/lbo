@@ -30,7 +30,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck -S warning scripts/*.sh tests/smoke.sh packaging/homebrew/bump.sh .githooks/pre-push
+      - run: shellcheck -S warning scripts/*.sh tests/smoke.sh tests/core.sh packaging/homebrew/bump.sh .githooks/pre-push
+
+  core:
+    name: Rust program (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}   # as for the smoke test
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy
+      - run: cargo build --release --locked --manifest-path core/Cargo.toml
+      - run: cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings
+      - name: The shell version still gives the recorded output
+        run: tests/core.sh --shell
+      - name: The Rust program gives the same output
+        run: tests/core.sh
+      - name: Smoke test with the Rust program
+        run: tests/smoke.sh
 
   release:
     name: Release consistency

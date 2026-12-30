@@ -7,7 +7,7 @@ parked   R04: needs a "yes"
 parked   R05: null
 rolled back  R06
 checkpoints (lbo.sh rollback <id>): R02 R03
-decisions: 4 taken for you, 2 stopped at a hard limit, 2 waiting for you
+decisions: 5 taken for you, 2 stopped at a hard limit, 2 waiting for you
   read them: lbo.sh decisions   (open ones only: lbo.sh decisions open; one requirement: lbo.sh decisions <id>)
 skill proposals waiting for review: 2  (HOME/skill-proposals.md)
 exit 0
