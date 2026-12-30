@@ -1,0 +1,9 @@
+loop: RUN mode=auto runtime=claude account=0  a note
+feature: R02 gate=OPEN
+  T1  IN_PROGRESS 1m  est 4%  t
+  gate/verifier  IN_PROGRESS 1m  est 1%  (role step)
+ORPHAN T1: its session ended; run: lbo recover
+ORPHAN gate/verifier: its session ended; run: lbo recover
+backlog: 0 pending, 0 done
+  R02  ACTIVE  two
+exit 0

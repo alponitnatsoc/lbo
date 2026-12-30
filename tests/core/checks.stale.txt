@@ -1,0 +1,16 @@
+CHECKING T1: a running 1m05s of about 1m00s, last output 5s ago
+CHECKING T2: b running 1m05s, last output 0s ago
+SLOW T3: check c running 11m40s, usually 1m01s, last output 125s ago; it is stopped at 30m
+ORPHAN T4: check d has no watchdog; stop it: kill -- -GROUP
+STALE T5: running 50m, no commit or file change in its worktree for 20m
+CHECKING gate/verifier: g running 1m30s of about 1m00s, last output 1s ago
+SLOW gate/verifier: check h running 1m31s, usually 1m00s, last output 1s ago; it is stopped at 30m
+exit 1
+left a.log.run
+left b.log.run
+left bad.log.run
+left c.log.run
+left d.log.run
+left f.log.run
+left g.log.run
+left h.log.run

@@ -1,0 +1,2 @@
+ok: nothing stale
+exit 0

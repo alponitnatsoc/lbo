@@ -95,6 +95,7 @@ lock() {
   done
   export LBO_LOCK=$$; trap 'rm -f "$LBO_HOME/.lock"' EXIT
 }
+now_s() { echo "${LBO_NOW:-$(date +%s)}"; }   # the time in seconds; LBO_NOW fixes it for tests/core.sh
 mins() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
 
 # ---- terminal look: colour only on a terminal, and never with NO_COLOR ---------------------------
@@ -222,7 +223,7 @@ int_tip() { git -C "$(root)" rev-parse -q --verify "lbo/$(jq -r '.feature.id // 
 # separated by \x1f, because read collapses empty tab-separated fields.
 live_runs() {
   local rf now pid pg st
-  now=$(date +%s)
+  now=$(now_s)
   for rf in "$1"/logs/*.run; do
     [ -e "$rf" ] || continue
     pid=$(jq -r .pid "$rf" 2>/dev/null) || continue; pg=$(jq -r .pg "$rf")
@@ -662,10 +663,10 @@ EOF
   path) state ;;
   status)
     s=$(state)
-    jq -r '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime) account=\(.loop.account)  \(.loop.note)",
+    jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime) account=\(.loop.account)  \(.loop.note)",
            "feature: \(.feature.id) gate=\(.feature.gate)",
-           (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \((now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),
-           ((.steps // [])[] | "  \(.id)/\(.role)  IN_PROGRESS \((now - .started_at) / 60 | floor)m  est \(.est_pct)%  (role step)")' "$s/board.json"
+           (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \(($now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),
+           ((.steps // [])[] | "  \(.id)/\(.role)  IN_PROGRESS \(($now - .started_at) / 60 | floor)m  est \(.est_pct)%  (role step)")' "$s/board.json"
     "$0" recover --check | grep '^ORPHAN' || true
     [ -f "$s/backlog.json" ] && jq -r '"backlog: \([.items[] | select(.status == "PENDING")] | length) pending, \([.items[] | select(.status == "DONE")] | length) done",
            (.items[] | select(.status != "DONE") | "  \(.id)  \(.status)  \(.title)")' "$s/backlog.json"
@@ -1096,7 +1097,7 @@ EOT
     # Running work is stale when it is past the limit and shows no commit or file change in that time.
     # A task is checked in its worktree; a role step in the integration worktree and the state folders it writes to.
     # A check that `lbo.sh exec` is running there counts as activity: its watchdog already stops a hung command.
-    s=$(state); b=$s/board.json; n=${1:-$(jq -r '.stale_minutes // 20' "$CFG")}; bad=0; now=$(date +%s)
+    s=$(state); b=$s/board.json; n=${1:-$(jq -r '.stale_minutes // 20' "$CFG")}; bad=0; now=$(now_s)
     case $n in ''|*[!0-9]*) die "usage: lbo.sh stale [minutes]" ;; esac
     lr=$(live_runs "$s")
     checking() {   # a check running in this worktree: report it (SLOW past its usual time) and count it as activity
@@ -1139,8 +1140,8 @@ EOT
       fi
       bad=1
     done <<EOF
-$(jq -r '(.tasks[] | select(.status == "IN_PROGRESS") | ["task", .id, (.wt // .id), (((now - (.started_at // now)) / 60) | floor)]),
-         ((.steps // [])[] | ["step", "\(.id)/\(.role)", "-", (((now - .started_at) / 60) | floor)]) | @tsv' "$b")
+$(jq -r --argjson now "$now" '(.tasks[] | select(.status == "IN_PROGRESS") | ["task", .id, (.wt // .id), ((($now - (.started_at // $now)) / 60) | floor)]),
+         ((.steps // [])[] | ["step", "\(.id)/\(.role)", "-", ((($now - .started_at) / 60) | floor)]) | @tsv' "$b")
 EOF
     [ "$bad" -eq 0 ] && echo "ok: nothing stale" || exit 1
     ;;

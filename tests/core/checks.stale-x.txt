@@ -1,0 +1,10 @@
+exit 1
+left a.log.run
+left b.log.run
+left bad.log.run
+left c.log.run
+left d.log.run
+left e.log.run
+left f.log.run
+left g.log.run
+left h.log.run

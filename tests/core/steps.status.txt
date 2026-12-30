@@ -1,0 +1,5 @@
+loop: RUN mode=auto runtime=claude account=0  a note
+feature: R02 gate=OPEN
+  R02/analyst  IN_PROGRESS 66m  est 4%  (role step)
+  plan/architect  IN_PROGRESS 0m  est 5.3%  (role step)
+exit 0

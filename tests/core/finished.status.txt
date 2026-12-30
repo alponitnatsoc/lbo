@@ -1,0 +1,10 @@
+loop: RUN mode=interactive runtime=claude account=0  
+feature:  gate=OPEN
+backlog: 1 pending, 4 done
+  R04  PARKED  four
+  R05  PARKED  five
+  R06  ROLLED_BACK  six
+  R07  PENDING  siete ñ
+  R08  NEEDS_UPDATE  null
+requests waiting for add (not in the backlog yet): R10 R11
+exit 0

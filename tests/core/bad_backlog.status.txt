@@ -1,0 +1,3 @@
+loop: RUN mode=interactive runtime=claude account=0  
+feature:  gate=OPEN
+exit 5

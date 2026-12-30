@@ -1,0 +1,18 @@
+loop: RUN mode=auto runtime=claude account=0  a note
+feature: R02 gate=OPEN
+  T1  IN_PROGRESS 50m  est 4%  t
+  T2  IN_PROGRESS 50m  est 4%  t
+  T3  IN_PROGRESS 50m  est 4%  t
+  T4  IN_PROGRESS 50m  est 4%  t
+  T5  IN_PROGRESS 50m  est 4%  t
+  T6  READY  est 1%  t
+  gate/verifier  IN_PROGRESS 50m  est 1%  (role step)
+exit 0
+left a.log.run
+left b.log.run
+left bad.log.run
+left c.log.run
+left d.log.run
+left f.log.run
+left g.log.run
+left h.log.run

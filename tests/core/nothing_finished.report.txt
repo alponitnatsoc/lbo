@@ -1,0 +1,5 @@
+id       method   quota%  tasks  retries  blocked fix-rounds  stops  sessions
+decisions: 0 taken for you, 0 stopped at a hard limit, 0 waiting for you
+  read them: lbo.sh decisions   (open ones only: lbo.sh decisions open; one requirement: lbo.sh decisions <id>)
+skill proposals waiting for review: 0  (HOME/skill-proposals.md)
+exit 0
