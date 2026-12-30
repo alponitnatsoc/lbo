@@ -22,10 +22,10 @@ about `t3_cap_pct` (5%) per call is enforced by bounding the input and output:
   boundaries as locked decisions and adds new ones only where the goal changes something.
 - Measure the window before and after (`lbo.sh usage codex` on Codex; where there is no automatic
   reading, ask the person for the `/usage` figure). At `t3_halt_pct` (10%) or more, make no further Architect
-  calls this window, note it in `loop.note`, and halve the chunk next time. If two halvings still
+  calls this window, note it (`lbo.sh loop note "<text>"`), and halve the chunk next time. If two halvings still
   exceed the cap, set `models.t3` to the standard model at high effort and run `lbo.sh setup`.
 - `t3_calls_per_window` is enforced by `lbo.sh start <id> architect`, which counts the call in
-  the account ledger and refuses one past the limit. Do not edit `t3_calls` yourself.
+  the account ledger and refuses one past the limit.
 
 Dispatch with `lbo.sh brief plan architect`, `lbo.sh start plan architect`, adding the bounded
 question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
@@ -52,7 +52,7 @@ question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
 When all parallel tasks are `DONE`, before VERIFY: `lbo.sh wt _int`, `lbo.sh brief gate merger`,
 `lbo.sh start gate merger`, and list the task branches in dependency order in the prompt. The Merger runs `diffcheck` per
 branch and applies seam-file requests. A non-trivial conflict means the lock matrix was wrong:
-reopen the owning task rather than letting the Merger guess. Then run `lbo.sh graph-int`.
+give the conflict to a new task (`lbo.sh tasks`) rather than letting the Merger guess. Then run `lbo.sh graph-int`.
 
 ## Conformance review
 
@@ -66,5 +66,5 @@ Runs after VERIFY is green, when an Architect wrote the spec or the backlog item
 3. One Architect call per chunk, with `spec.md` (or the requirement text) and the chunk. The
    answer is `CONFORMS` or up to 10 violations, each citing a decision and a file. Tests, style,
    and naming are out of scope.
-4. Violations become fix tasks. Re-review only the affected chunk. Two rounds at most, then
+4. Violations become tasks (`lbo.sh tasks`) without `"fix"`: they are not fix rounds. Re-review only the affected chunk. Two rounds at most, then
    `HALT` and hand to the human.

@@ -6,7 +6,7 @@ In these guides `lbo` and `lbo.sh` are the same command, and so are `lbo-loop` a
 PATH; the scripts are in the skill's `scripts/` folder.
 
 - [What you need](#what-you-need)
-- [Install](#install)
+- [Install](#install), and [the Rust program](#the-rust-program)
 - [Machine setup, once](#machine-setup-once) and [the settings](#settings)
 - [Project setup, once per repository](#project-setup-once-per-repository)
 
@@ -15,9 +15,9 @@ PATH; the scripts are in the skill's `scripts/` folder.
 | Dependency | Why | Check |
 |---|---|---|
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
-| `jq` | All state is JSON edited by scripts | `jq --version` |
+| `jq` | All state is JSON, and the scripts read it with `jq` | `jq --version` |
 | `graphify` | Local code graph, so agents look code up instead of reading files | `graphify --help` |
-| Rust 1.101+ (optional) | Only to build the Rust program from a clone; ready-made files need no Rust | `cargo --version` |
+| Rust 1.101+ (optional) | Only to build [lbo's Rust program](#the-rust-program) from a clone; ready-made files need no Rust | `cargo --version` |
 | Claude Code and/or Codex | The runtimes | `claude --version`, `codex --version` |
 
 graphify is used **in code-only mode**. The skill only ever runs `graphify update`, graphify's git
@@ -51,14 +51,30 @@ scripts/lbo.sh setup --settings --bin
 folder is not on your PATH). To pin a version, add `--branch <tag>` to the clone command, with a tag from
 the [releases](https://github.com/alponitnatsoc/lbo/releases). To update, `git pull` and run `lbo setup` again.
 
-`status`, `report` and `stale` also exist as a faster Rust program. Homebrew installs it ready-made.
-In a clone, `lbo setup` builds it from the clone's source when Rust 1.101 or later is installed, and
-otherwise downloads the release's file and checks its checksum (`LBO_NO_CORE=1` turns both off). Run
-`lbo setup` again after a change to `core/`: until then lbo uses the shell version. `lbo doctor` says
-which one runs.
-
 `lbo` tells you, at most once a day and only in a terminal, when a newer release exists and the
 command that updates your install (`LBO_NO_UPDATE_CHECK=1` turns that off).
+
+### The Rust program
+
+lbo is a shell script and a small Rust program, `lbo-core`. **The Rust program is required:** it makes every change to
+the board, the backlog, the map, the decision log and the quota ledger. You never call it yourself; `lbo` does.
+
+- **Homebrew** installs it ready-made.
+- **In a clone**, `lbo setup` builds it from the clone's source when Rust 1.101 or later is installed, and otherwise
+  downloads the release's file and checks its checksum. There are files for macOS and Linux, ARM and Intel.
+  `LBO_NO_CORE=1` turns both off.
+- **After a change to `core/`**, by you or by `git pull`, run `lbo setup` again: a build older than its source is not used.
+
+`lbo doctor` shows it in the line `Rust program:`, with its path. When it is missing or older than its source,
+`doctor` says `ready: no -> rust-program-missing` and `lbo check` fails. Then:
+
+| Without the Rust program | Commands |
+|---|---|
+| Refuse to run, change nothing, and say how to install it | `next`, `tasks`, `feature`, `start`, `finish`, `handoff`, `recover`, `gate next`, `gate skip`, `close`, `land`, `park`, `rollback`, `request`, `accept`, `backlog`, `map-seed`, `map-set`, `decide`, `loop`, `usage`, and `lbo-loop` |
+| Use a slower shell version | `status`, `report`, `stale` |
+| Work as usual, because they only read the state or do other work | The rest, such as `gate`, `roles`, `watch`, `decisions`, `projects`, `brief`, `exec` and `commit`. `dash` leaves out the quota |
+
+Claude Code's status line then shows `lbo needs its Rust program: run lbo setup` and records no usage.
 
 ## Machine setup, once
 
@@ -78,11 +94,13 @@ This does four things, and is safe to run again at any time:
 
 For Codex, add `~/.agent-orchestrator` as a writable root yourself (or start it with
 `codex --add-dir ~/.agent-orchestrator`); setup does not edit `config.toml`. Start Codex inside
-the git repository, not in a parent folder.
+the git repository, not in a parent folder. `lbo-loop codex` adds this folder and the repository's git
+folder itself; see [unattended runs](unattended.md#codex).
 
 ### Settings
 
-Open `~/.agent-orchestrator/config.json` and set your plan per runtime:
+`config.json` is the one file here that you edit by hand. Open `~/.agent-orchestrator/config.json` and set your plan per
+runtime:
 
 | You have | `plan_scale` | `max_parallel` |
 |---|---|---|
@@ -104,7 +122,9 @@ Other keys in the same file:
 | `iteration_timeout_min` | 90 | `loop.sh` stops a headless session that runs longer than this |
 | `models`, `turns`, `roles` | see the template | Model per tier, turn limits, and when each optional role runs |
 
-Run `lbo setup` again after changing model names or roles.
+Run `lbo setup` again after changing model names or roles. How finished work lands
+(`manual`, `ff` or `squash`) is set per project, and roles can be too, each with a command:
+`lbo backlog project '{"land": "squash"}'` and `lbo backlog project '{"roles": {"docs": "always"}}'`.
 
 ## Project setup, once per repository
 
@@ -128,7 +148,8 @@ optional; running it yourself just shows you the result first.
    will grow with the code.
 3. Start: `/lbo <what to build>`.
 
-What happens: your goal goes through `add` first if the project has a backlog or a map. If the
+What happens: your goal goes through `add` first if the project has a backlog or a map; otherwise it
+becomes the first item of a new backlog. If the
 goal is open, with no stated scope, one bounded Architect call writes the spec. The first task
 is a single scaffold task that creates the skeleton, manifests, and test setup.
 

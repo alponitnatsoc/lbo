@@ -16,7 +16,7 @@ flowchart LR
     AR --> C{"You confirm<br/>(unattended: the Decider)"}
     MP --> C
     C -->|yes| B["Backlog<br/>at the end, or before<br/>the item you name"]
-    PL["plan<br/>import an existing list"] --> B
+    PL["plan: backlog import<br/>an existing list, or the first goal<br/>of a project with no backlog or map"] --> B
     C -->|no| X["Draft kept,<br/>nothing saved"]
 ```
 
@@ -25,10 +25,10 @@ named as the script names them.
 
 ```mermaid
 flowchart TD
-    B["Backlog: next"] --> S["Orchestrator<br/>recover orphaned work,<br/>slice into tasks, quota gate"]
+    B["Backlog: next<br/>marks one item ACTIVE<br/>and puts it on the board"] --> S["Orchestrator<br/>recover orphaned work,<br/>slice into tasks, quota gate"]
     B -.->|large item or open goal| AP["Architect preparation<br/>one bounded call"]
     AP -.-> S
-    S -->|does not fit the window| P["Pause cleanly<br/>resume after the reset"]
+    S -->|does not fit the window| P["Pause cleanly: loop wait<br/>resume after the reset"]
     P --> S
     S -->|"fits: start"| W["Worker, fresh context<br/>one task, its new test alone, then one check<br/>with its real exit code, stopped if it hangs,<br/>one commit"]
     W -->|"reply, nothing left running:<br/>file-lock check, test-change check,<br/>finish, agent closed"| S
@@ -42,13 +42,14 @@ flowchart TD
     R -->|accepted findings become tasks| W
     R --> DOC["DOCS"]
     DOC --> L["LAND: manual, fast-forward<br/>or squash, never pushed;<br/>checkpoint tag lbo/id"]
-    L --> CL["CLOSED: result recorded,<br/>waiting requests listed"]
+    L --> CL["CLOSED: close archives the tasks,<br/>records the result, marks it DONE;<br/>waiting requests listed"]
     S -.->|"unattended: a choice the orchestrator<br/>cannot settle from the reply"| DC["Decider<br/>decides from the goals, logged;<br/>a hard limit or a question only<br/>you can answer parks the requirement"]
     DC -.-> S
+    DC -.->|"parked: your answer,<br/>then backlog requeue"| B
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 2287938366 -->
+<!-- docs-checked: 989314309 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -71,8 +72,8 @@ and a fix may not remove or bypass a guard to make a check pass. Fix rounds esca
 own: the third runs at high effort, and the fourth and last needs a bounded Architect review
 of the diagnosis and the fix plan first.
 
-Circuit breakers stop a loop that is not getting anywhere: the same error three times, four
-fix rounds, a task over twice its estimate, two iterations with no change, or a task running
+Circuit breakers stop a loop that is not getting anywhere: a task blocked again after a new Worker,
+four fix rounds, a task over twice its estimate, two iterations with no change, or a task running
 with no commit, file change or running check (stale). One requirement is active per project at a time.
 
 ## Roles
@@ -96,7 +97,8 @@ always run, the Decider only in unattended runs; the rest are switched on by the
 | Decider | Standard, high effort | Unattended runs only | Answers what you would be asked, from the project's goals; every decision is logged | Weakening a guard or a test to pass, deleting data, pushing, changing the skill, replacing your requirements |
 
 `lbo.sh roles <item>` shows exactly which roles will run for a requirement and why. Switch any
-role per item, per project, or globally; see [`references/roles.md`](../references/roles.md).
+role per item (`lbo.sh backlog set`), per project (`lbo.sh backlog project`), or globally
+(`config.json`); see [`references/roles.md`](../references/roles.md).
 
 ## Adding a requirement
 
@@ -158,7 +160,9 @@ default branch. Nobody reads a log while its check runs: `lbo.sh watch` reports 
 flowchart LR
     CC["Claude Code or Codex<br/>/lbo"] --> O["Orchestrator<br/>SKILL.md, standard tier"]
     LP["lbo-loop<br/>scripts/loop.sh<br/>one fresh session per step"] --> O
-    O -->|"lbo: start, finish, gate,<br/>park, decide"| ST[("~/.agent-orchestrator<br/>board, backlog, map,<br/>decisions, logs, briefs")]
+    O -->|"lbo: next, tasks, start,<br/>finish, gate, close, decide"| CO["lbo-core (Rust)<br/>checks the change,<br/>one writer at a time"]
+    LP -->|"lbo loop: waits, halts"| CO
+    CO --> ST[("~/.agent-orchestrator<br/>board, backlog, map,<br/>decisions, quota ledger,<br/>logs, briefs")]
     O -->|"one-line brief"| AG["Role agents, fresh context<br/>Worker, Verifier, Analyst,<br/>Decider and the rest"]
     AG -->|"lbo exec: checks<br/>with a kill switch"| ST
     AG -->|"commits"| WT["External worktrees<br/>branch lbo/id/integration"]
@@ -172,5 +176,40 @@ flowchart LR
   repository, shared by every session and both runtimes.
 - **The orchestrator routes and records; it does not code.** Each role agent gets a brief of a
   few dozen lines, does one step, writes its result to the state folder, and stops.
-- **`lbo` is the only way state changes:** task status, the closing gate, the quota ledger,
-  checkpoints and decisions all go through it, so a fresh session can resume from disk.
+- **`lbo` is the only way state changes:** the board, the backlog, the map, the quota ledger,
+  checkpoints and decisions all go through it, so a fresh session can resume from disk. No agent edits a state file.
+
+## How state is written
+
+`lbo.sh` finds the project and does the work with git and the agents. The Rust program, `lbo-core`, makes every change to
+the state files and has the rules for them; [without it](setup.md#the-rust-program), commands that change the state refuse to run.
+The shell part writes only a new project's first files, the briefs and the check logs.
+
+```mermaid
+flowchart LR
+    C["A command that<br/>changes the state"] --> L{"Lock free?"}
+    L -->|"no: wait,<br/>a minute at most"| L
+    L -->|"held by a command<br/>that was killed: clear it"| J
+    L -->|yes| J{"Change left<br/>half made?"}
+    J -->|"yes: finish it first"| R["Read the files<br/>and check the change"]
+    J -->|no| R
+    R -->|refused| N["Say why,<br/>change nothing"]
+    R -->|"one file"| F["Replace the file whole"]
+    R -->|"several files"| W["Write the new files next to<br/>the old ones, then a journal"] --> F2["Replace each file,<br/>remove the journal"]
+```
+
+- **One lock.** One command at a time changes the state, in all projects together, because they share the quota ledger. The
+  lock is `~/.agent-orchestrator/.lock` and names the process that holds it. Others wait up to a minute, then stop with
+  nothing changed and exit code 75; a waiting `loop.sh` tries again instead. The lock of a killed command is cleared by the next
+  one. A process counts as ended only when the system says so: what a sandbox does not let lbo ask about counts as running. Commands that only read do not wait, except for
+  a change of several files that is being saved.
+- **Whole files.** A file is written under another name and then moved into place, so a kill never leaves half a file.
+- **Several files together.** `start` changes the board and the quota ledger; `accept` the backlog and the map; `close` the archive,
+  the backlog and the board. The new files are first written next to the old ones, then a journal, `~/.agent-orchestrator/.unfinished.json`. When
+  the command is killed after that, the next command finishes the change before it reads anything. Killed before that, nothing has
+  changed. A write that fails (a full disk, a folder that refuses it) changes nothing: files already replaced are put back.
+- **Checked content.** A value of the wrong type stops the command, with the file and the field in the message. Fields that lbo
+  does not know are kept.
+- **Not covered:** `exec` keeps its own records of check runs in `logs/`, without this lock. `land`, `park` and `rollback` hold
+  the lock while they do their git work, but the journal covers only the state files: killed between the two, git has
+  changed and the state has not.

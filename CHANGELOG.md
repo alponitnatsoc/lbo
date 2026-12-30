@@ -2,10 +2,22 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-30
+
+The Rust program now makes every change to the state files, and is required for it. Until now those changes were made in
+three ways: by shell commands, by the loop script without the lock, and by agents that edited the files by hand. Existing
+state loads as it is, and no file moves.
 
 ### Added
 
+- Commands for the edits agents made by hand: `next` starts a requirement, `tasks` puts task rows on the board, `feature` records
+  how its tasks run and which tests failed before it, `handoff` stores a stopped agent's note, `close` archives the tasks and
+  records the result, `loop` sets the loop's status, mode and runtime, and `backlog import`, `set`, `project` and `requeue` change
+  the backlog. The skill's instructions use them, and no longer tell an agent to edit a state file.
+- A change of several files is saved whole: when a command is killed halfway, the next one finishes it. Before, a killed
+  `accept` could leave the backlog without the map and refuse a second run, and `start` and `finish` the board without the ledger.
+- `tests/writers.sh` compares the commands that change the state with recordings of 0.8.1. `tests/state.sh` tests commands at the
+  same time, killed commands and damaged files. The pre-push hook, CI and the release script run both, and `cargo test`.
 - `tools/code.sh`, for work on lbo itself: it lists the commands, functions, types or headings of a file with their
   lines, and prints one of them. Found on real sessions: agents that changed lbo filled 40 to 74% of their context by
   reading `lbo.sh`, the tests and the references whole. The code graph could not help, because it does not see the
@@ -15,6 +27,19 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ### Changed
 
+- **Commands that change the state have no shell version any more.** Without the Rust program they change nothing and say how to
+  install it; `check` and `doctor` report it, and `doctor` says `ready: no`. Homebrew and `lbo setup` install it. `status`, `report`
+  and `stale` keep their shell version.
+- `finish` records the estimate against the real figure and corrects later estimates itself. `tasks` fills in a missing estimate.
+- `accept` also takes the revised draft of a `NEEDS_UPDATE` requirement. It refuses a draft whose `item.id` differs from its file name.
+- `loop wait` finds the reset time itself when none is given. A recorded reset that has passed also starts a new window at `start`.
+- A state file with a value of the wrong type stops the command, with the file and the field in the message. Fields lbo does not
+  know are kept. Known fields that are `null` are dropped when a file is written, and the order of the fields can change.
+- A runtime is a name under `runtimes` in `config.json`; another name is refused with a message.
+- The status line and `usage codex` print `unknown` for a missing figure. Before, it was `?`, and the status line showed a missing
+  context as 0%.
+- `roles` and `impact` no longer create an empty `backlog.json`, and a refused `accept` no longer creates an empty map.
+- Wrong usage of `start`, `finish` and `decide` always exits 1. With the bash of macOS (3.2) it could exit 0.
 - The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it
   works, troubleshooting, releasing), `CONTRIBUTING.md`, and `AGENTS.md` for agents that change lbo itself. The smoke test
   checks each guide, and now every link between them.
@@ -25,8 +50,38 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `main` takes changes only through a pull request with green Linux checks, here and in the Homebrew tap. A new
   formula version is now a pull request too.
 
+### Removed
+
+- The rule about three failures with the same `err_sig`. Nothing read the field, and a task fails before a third one.
+
 ### Fixed
 
+- **`park` did nothing, without a message, when the requirement had no worktree yet** (0.7.0 to 0.8.1). It ended with exit
+  code 1 and the requirement stayed active, so an unattended run could not go on to the next one. It now sets the
+  requirement aside.
+- **`park` lost the uncommitted work of unfinished tasks.** It saved only the integration worktree and then removed all of them.
+  It now commits the work of every worktree on its own branch, and removes nothing when that fails.
+- `park` marked a `DONE` requirement as `PARKED`, and one that had been replaced or rolled back too. It now refuses a requirement
+  that is done or has landed, and an ended one keeps its status. A second park no longer overwrites the saved board of the first.
+- In a sandbox that hides other processes, such as Codex's, lbo took a running command or session for an ended one. `recover`
+  could then clear a lock that was in use and put a running task back to `READY`, and `watch` deleted the record of a running
+  check. What lbo may not ask about now counts as running.
+- `lbo-loop codex` could not make a worktree or commit, because Codex's sandbox keeps `.git` read-only. It now gives the
+  session the repository's git folder. That includes `.git/hooks` and `.git/config`; see `docs/unattended.md`.
+- Two loops waiting on one account: the second to wake waited again and then cleared what the first had recorded in the quota
+  ledger. The ledger is now reset once, and only when the window has passed.
+- `start` compared the files of two tasks as plain text, so `src/a/**` and `src/a/x.swift` did not count as shared and two agents
+  could write the same file. It now refuses such a pair. It may refuse a safe one too.
+- The loop script and the status line changed state files without the lock, and could overwrite another command's change.
+- A command killed while it cleared the lock of another killed command blocked every later change.
+- **A requirement that started again after `park` could not land when the branch had moved meanwhile**, which is the usual case in an
+  unattended run; `land` refused only after all the work was done, or deleted old task branches that were never merged. `next` now
+  brings the old branch up to date. When that conflicts it starts again, and keeps the old work under `lbo-old/<id>/`.
+- **`rollback` always refused a requirement landed with `ff` when its branch held a merge**, as after two parallel tasks. It now
+  undoes a requirement as one revert commit.
+- An unattended run ended at once when the last requirement had closed as `DONE`, even with work waiting.
+- After an unattended run, interactive sessions could go on deciding for the person. `loop mode interactive` now ends that.
+- `recover` in a shell with another language setting could take a live session for an ended one and put its task back to `READY`.
 - The setup guide said ten role agents; there are eleven.
 
 ## [0.8.1] - 2026-12-30

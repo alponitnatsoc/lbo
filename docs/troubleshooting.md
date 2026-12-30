@@ -4,16 +4,19 @@
 
 | Symptom | Fix |
 |---|---|
-| `doctor` says `ready: no` | Run `lbo.sh init`; it prints what is still missing |
+| `doctor` says `ready: no` | Run the commands it lists under `to fix:`. `lbo.sh init` does the project's part and prints what is still missing |
+| `this needs lbo's Rust program, which is missing or older than its source` | Nothing was changed. Run `lbo setup` (Homebrew: `brew reinstall lbo`). [What works without it](setup.md#the-rust-program) |
 | `graph: stale` warning | `lbo graph update` (code only, no model). Lookups also refresh a stale graph on their own, and `lbo graph hook` keeps it fresh on every commit |
 | Agents not found, or wrong model | `lbo.sh setup` (also after editing `config.json`) |
 | Permission prompts on `~/.agent-orchestrator` | `lbo.sh setup --settings` |
-| Loop stopped with `HALT` | `lbo.sh status` shows the reason in the first line |
+| Loop stopped with `HALT` | `lbo.sh status` shows the reason in the first line. Once it is settled: `lbo.sh loop run`, then `resume` |
 | Leftover worktrees | `lbo.sh clean` (branches are kept) |
 | A test fails only sometimes | It is treated as a failure, not as flaky: the Diagnostician runs, and the fix is checked with the full command that failed, twice. Apart from that, checks run once; a requirement may ask for two runs of the full suite, and then it happens once, at `VERIFY` |
 | `loop.sh` stops at once: "permission rules must allow both paths of the lbo script" | Add the lines it prints to `permissions.allow` in `~/.claude/settings.json` and run it again |
-| A requirement is `PARKED` after an unattended run | `lbo.sh report` gives the reason; its work is on `lbo/<id>/integration` and its board in `parked/<id>.board.json`. Decide, then set the item back to `PENDING` and run `next <id>` |
-| A landed requirement turns out wrong | `lbo.sh try <id> --before` opens the version without it, to confirm. `lbo.sh rollback <id>` reverts it locally (`--reset` when nothing landed after it and it was not pushed). It becomes `ROLLED_BACK` and does not start again by itself |
+| A requirement is `PARKED` after an unattended run | `lbo.sh report` gives the reason; its work is on `lbo/<id>/integration`, that of an unfinished task on `lbo/<id>/<task>`, and its board in `parked/<id>.board.json`. Decide, then `lbo.sh backlog requeue <id>` and `next <id>` |
+| There are branches under `lbo-old/<id>/` | Work from before a requirement was parked that was not merged yet, or that conflicted with your branch when it started again. lbo never deletes them: take what you need, then `git branch -D` them |
+| A landed requirement turns out wrong | `lbo.sh try <id> --before` opens the version without it, to confirm. `lbo.sh rollback <id>` reverts it locally (`--reset` when nothing landed after it and it was not pushed). It becomes `ROLLED_BACK` and does not start again by itself; `lbo.sh backlog requeue <id>` lets it |
+| `next` refuses to start a requirement | It says why: another requirement is still on the board, the item waits on others, is already `ACTIVE`, or needs an update (`add <id>`) |
 | A finished agent still shows as running, or wakes up again | The orchestrator stops each agent once its result is recorded, agents never reply with a command still running (`BACKGROUND: none`), and a resumed agent whose task is no longer `IN_PROGRESS` stops without changes. `finish` refuses `DONE` while that task's check still runs |
 | An agent wants to change or remove an existing test line | `lbo.sh testdiff` lists it and the skill asks you first, once: lines you approved are not listed again unless they change later. Adding tests needs no approval |
 | Not sure which closing step is next | `lbo.sh gate` |
@@ -22,7 +25,10 @@
 | A check ends with exit 124 (`TIMEOUT`) | `exec` stopped it after `check_quiet_min` with no output or past its time limit. It is treated as a failure and diagnosed, not re-run |
 | Long test runs | `lbo.sh watch` shows each run against its usual time. Workers run a new test alone and the task's check once; the whole suite runs at `VERIFY`. Tests over 60 s are listed by the Test Validator |
 | `start` refuses a task | It is already running, waits on another task, or shares files with a running one. Check `lbo.sh status` before dispatching again |
-| `another lbo command ... has been writing the state for over a minute` | Commands that change the state take turns. Nothing was changed: try again. If no `lbo` command is running, remove the lock file the message names |
+| `park` refuses | It says why. A `DONE` requirement has nothing to park; one that has landed is closed or rolled back instead. When unfinished work cannot be committed (a commit hook refuses it, or the worktree is on another branch), nothing is removed: commit it by hand in the folder it names, then park again |
+| `another lbo command ... has been writing the state for over a minute` | Commands that change the state take turns. Nothing was changed: try again. If no `lbo` command is running, remove the lock file the message names. The lock of a command that was killed needs nothing from you: the next one clears it |
+| A command or session was killed halfway | Run the command again. A change is saved whole or not at all, or the next command finishes it ([how](how-it-works.md#how-state-is-written)); `close` run twice archives nothing twice |
+| `... is damaged or not in the expected form: at tasks[1].est_pct` | A state file was edited by hand or cut off. The message names the file, the field and the line; nothing was changed. This is the one case for editing a state file: stop all sessions, keep a copy, and correct that field. `map-set` keeps the previous map in `map.json.bak` |
 | `report` shows no quota, or the gate seems blind | No automatic reading on your plan: `lbo.sh usage <pct>` with the figure from `/usage` |
 | The skill does not appear in Codex | Type `$`, not `/`; open a new session after `lbo.sh setup`; start Codex inside the repository |
 | Codex cannot write the state | Start it with `codex --add-dir ~/.agent-orchestrator`, or add that folder as a writable root |

@@ -42,12 +42,13 @@ setting, the global config, the default.
 
 Rules are `always`, `medium`, `large`, `tagged`, `on_fail`, `off`. To change them:
 
-- One item: `"roles": {"security": true, "validator": false}` on the backlog item.
-- One project: `"roles": {"docs": "always"}` at the top of `backlog.json`.
+- One item: `lbo.sh backlog set <id> '{"roles": {"security": true, "validator": false}}'`.
+- One project: `lbo.sh backlog project '{"roles": {"docs": "always"}}'`.
 - Everywhere: `"roles": {"<role>": {"run": "...", "tier": "t2", "effort": "high", "turns": 20}}`
   in `config.json`, then `lbo.sh setup` so the agent files match.
 
-When the user asks to enable, disable, or change a role, make that edit and show
+Both replace the whole `roles` setting, so name every role that should stay switched; `null`
+removes it. When the user asks to enable, disable, or change a role, do that and show
 `lbo.sh roles <item>`.
 
 ## Running one role as a step (`run <role> [item]`)

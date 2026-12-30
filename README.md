@@ -12,6 +12,7 @@
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-skill-d97757)
 ![Codex](https://img.shields.io/badge/Codex-skill-111111)
 ![Shell](https://img.shields.io/badge/shell-bash%203.2%2B-4EAA25)
+![Rust](https://img.shields.io/badge/Rust-state%20program-B7410E)
 
 An agent skill for **Claude Code** and **OpenAI Codex** that turns what you ask for, in your own words, into finished and
 tested code. It works in small steps, each with a fresh agent, and plans them around your subscription's usage limit.
@@ -52,9 +53,12 @@ See where things stand with `lbo dash`, and every command with `lbo help`.
 Without Homebrew, clone a release:
 
 ```bash
-git clone --branch v0.8.1 https://github.com/alponitnatsoc/lbo.git
+git clone --branch v0.9.0 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
+
+lbo needs its Rust program to change its state. Homebrew installs it ready-made; in a clone, `setup` builds or downloads it
+([details](docs/setup.md#the-rust-program)).
 
 ## How it works
 

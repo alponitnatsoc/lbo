@@ -16,6 +16,11 @@ its task shows no activity for `stale_minutes`, or when it passes `iteration_tim
 check that hangs inside it is stopped sooner by `exec` itself. The
 next session recovers the task.
 
+Several loops can share one account, each in its own project. When the window has reset, the first to wake starts the
+new one; the others go on without waiting again and keep what the first has recorded since.
+
+The driver needs [lbo's Rust program](setup.md#the-rust-program) and does not start without it.
+
 ## Let it work through the backlog
 
 On its own, `loop.sh` stops at the first decision that needs you (accepting a request, approving
@@ -41,7 +46,7 @@ lbo-loop claude 200 --unattended
 - **Hard limits it never crosses:** weakening a guard, loosening a test so a failing check
   passes, deleting data, pushing, changing the skill, replacing or removing your requirements,
   changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
-  is kept on its branch), and the run moves to the next one that does not depend on it.
+  is kept on its branches), and the run moves to the next one that does not depend on it.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
   `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
@@ -52,10 +57,12 @@ lbo-loop claude 200 --unattended
   and why, and the skill proposals waiting. `lbo.sh decisions` lists every decision in plain
   words: questions waiting for you first, then each requirement's decisions (question, choice,
   why, where the detail is) with its checkpoint and the command to undo it. Answer a waiting
-  question with `lbo.sh decide --by person <id> ...`.
+  question with `lbo.sh decide --by person <id> ...`, then let a parked requirement start again with
+  `lbo.sh backlog requeue <id>`, and start `lbo-loop` again. Do not open an interactive session on the project while the
+  loop runs: the loop would then stop at questions instead of deciding.
 
-It needs a project map with objectives, and `land` set to `squash` or `ff` at the top of
-`backlog.json`. Try it on two small requirements first and read `decisions.jsonl`.
+It needs a project map with objectives, and `squash` or `ff` landing:
+`lbo.sh backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
 
 ## Permissions
 
@@ -71,5 +78,11 @@ the skill's own folder, even when your settings allow the directory it is in.
 
 ### Codex
 
-Codex's `workspace-write` sandbox may keep `.git` read-only, which would block worktree commits
-in headless Codex runs. Set `LBO_CODEX_FLAGS` if you hit this.
+Codex's `workspace-write` sandbox keeps `.git` read-only, so a session could make no worktree and no
+commit. `lbo-loop codex` therefore starts each session with the repository's git folder as an extra
+writable folder. This has a risk: the session can then also change `.git/hooks` and `.git/config`, and
+git runs those hooks later outside the sandbox, when you use the repository yourself. After an
+unattended run on work you do not trust, look at both.
+
+Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators.
+`LBO_CODEX_FLAGS` replaces the default `--sandbox workspace-write`.

@@ -25,7 +25,8 @@ changed as a side effect.
 
 - No map yet: `lbo.sh map-seed` builds one from the backlog (one feature per requirement, links
   from `deps`). Then ask the user for the goal in one or two sentences and for any rule that
-  must always hold (those become `nfr` entries). Do not build the map by reading code.
+  must always hold (those become `nfr` entries). Write a copy of the map with both added to
+  `drafts/map.json` and install it with `lbo.sh map-set`. Do not build the map by reading code.
 - **`map <objectives or a source document>`** fills in what the backlog does not say. A backlog
   usually covers only current work, while the product already has features and goals beyond it.
   Save the person's objectives, verbatim, to `drafts/map.request.md` (with the path of any
@@ -42,7 +43,8 @@ changed as a side effect.
 - The map is the dependency matrix. `lbo.sh impact` reads it together with the backlog and
   prints, for a set of files: the requirements that share those files (done and pending), the
   features on them, and every rule in force. Rules apply to every requirement.
-- You do not edit the map by hand. `lbo.sh accept` updates it from a confirmed draft.
+- You never edit `map.json` itself. `lbo.sh accept` updates it from a confirmed draft, and
+  `lbo.sh map-set` installs a whole new one.
 
 ## `add`: one round, then confirm
 
@@ -58,7 +60,7 @@ changed as a side effect.
    - what it touches: each entry in `effects` that is not `none`, as one sentence;
    - its questions, at most 3.
    Do not show file names, sizes, or tags unless they ask.
-4. If the answers change anything, save them to `drafts/<id>.answers.md` and dispatch the Analyst
+4. If the answers change anything, save them to `drafts/<id>.answers.md`, name that file in the prompt, and dispatch the Analyst
    once more to finalise the draft. One revision; after that, save what there is and let the
    person correct it later with another `add`.
 5. If the person said where it goes ("before R07", "first", "in place of R12"), the draft's
@@ -103,6 +105,7 @@ applies to. The tag switches on the matching reviewer for that item.
 
 ## Revising an item marked `NEEDS_UPDATE`
 
-Run `add` with the item's own id: the request file is the `note` left on the item plus the
-person's instruction. The Analyst rewrites `reqs/<id>.md` and the draft; after confirmation set
-the item back to `PENDING` with the new fields.
+Run `add` with the item's own id: write `drafts/<id>.request.md` with the `note` left on the item
+(`lbo.sh next <id>` prints it) plus the person's instruction. The Analyst rewrites `reqs/<id>.md`
+and the draft; after confirmation `lbo.sh accept <id>` replaces the item's fields, keeps its place
+and makes it `PENDING` again.
