@@ -1102,6 +1102,7 @@ EOT
     # Running work is stale when it is past the limit and shows no commit or file change in that time.
     # A task is checked in its worktree; a role step in the integration worktree and the state folders it writes to.
     # A check that `lbo.sh exec` is running there counts as activity: its watchdog already stops a hung command.
+    if [ -x "$CORE" ]; then s=$(state); exec "$CORE" stale "$s" "$CFG" ${1:+"$1"}; fi
     s=$(state); b=$s/board.json; n=${1:-$(jq -r '.stale_minutes // 20' "$CFG")}; bad=0; now=$(now_s)
     case $n in ''|*[!0-9]*) die "usage: lbo.sh stale [minutes]" ;; esac
     lr=$(live_runs "$s")

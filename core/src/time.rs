@@ -1,5 +1,7 @@
 //! Minutes and seconds are different types, so one cannot be used as the other by mistake.
 
+use std::fs;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A length of time in seconds, or a moment as seconds since 1970.
@@ -21,8 +23,30 @@ impl Seconds {
         Seconds(self.0 - earlier.0)
     }
 
+    /// When a file was last modified; None when that cannot be read.
+    pub fn modified(path: &Path) -> Option<Seconds> {
+        let moment = fs::metadata(path).ok()?.modified().ok()?;
+        Some(Seconds(since_1970(moment)))
+    }
+
+    pub fn whole(self) -> Seconds {
+        Seconds(self.0.floor())
+    }
+
+    /// As minutes and seconds: 1m05s.
+    pub fn as_clock(self) -> String {
+        let seconds = self.0.floor() as i64;
+        format!("{}m{:02}s", seconds / 60, seconds % 60)
+    }
+
     pub fn whole_minutes(self) -> Minutes {
         Minutes((self.0 / 60.0).floor() as i64)
+    }
+}
+
+impl Minutes {
+    pub fn in_seconds(self) -> Seconds {
+        Seconds(self.0 as f64 * 60.0)
     }
 }
 

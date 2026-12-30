@@ -45,6 +45,8 @@ pub struct Task {
     pub status: Value,
     pub est_pct: Value,
     pub started_at: Option<f64>,
+    /// The worktree it uses when that is not its own: "_int" is the one the whole requirement shares.
+    pub wt: Option<String>,
 }
 
 /// A role step (a verifier, an analyst ...) that is running now.
@@ -97,6 +99,10 @@ impl Task {
 
     pub fn started(&self) -> Option<Seconds> {
         self.started_at.map(Seconds)
+    }
+
+    pub fn worktree(&self) -> String {
+        self.wt.clone().unwrap_or_else(|| text(&self.id))
     }
 }
 

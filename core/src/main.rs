@@ -2,9 +2,12 @@
 //!
 //!   lbo-core status <state folder>      (the ORPHAN lines of `lbo.sh recover --check` on standard input)
 //!   lbo-core report <state folder> <lbo home>
+//!   lbo-core stale <state folder> <config.json> [minutes]
 
+mod checks;
 mod model;
 mod report;
+mod stale;
 mod status;
 mod time;
 
@@ -30,6 +33,8 @@ fn run(args: &[&str], out: &mut String) -> Result<ExitCode, Failure> {
     match args {
         ["status", state] => status::run(Path::new(state), out),
         ["report", state, home] => report::run(Path::new(state), Path::new(home), out),
+        ["stale", state, config] => stale::run(Path::new(state), Path::new(config), None, out),
+        ["stale", state, config, minutes] => stale::run(Path::new(state), Path::new(config), Some(minutes), out),
         _ => Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
     }
 }
