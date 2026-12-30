@@ -30,7 +30,7 @@ class Lbo < Formula
   test do
     assert_match "Get started", shell_output("#{bin}/lbo help")
     assert_path_exists libexec/"bin/lbo-core"
-    system "git", "init", "-q"
-    assert_match "loop: RUN", shell_output("#{bin}/lbo status")
+    system "git", "init", "-q", "repo" # not in the test's home folder: lbo keeps its state there, outside any repo
+    cd("repo") { assert_match "loop: RUN", shell_output("#{bin}/lbo status") }
   end
 end
