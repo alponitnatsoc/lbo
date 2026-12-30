@@ -23,9 +23,10 @@ grants. Before opening a pull request:
 - `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, the Rust build with `clippy` and
   `tests/core.sh`, ShellCheck at warning level, and a check that the version in `SKILL.md`, the changelog, the README and
   the tag agree. It warns when the Homebrew tap still serves an older version.
-- `CI macOS` runs the smoke test and the Rust checks on a Mac (BSD tools, bash 3.2). It is separate because GitHub
-  sometimes has no Mac free and the run then ends red without starting. Look at it: a real failure there blocks a
-  release ([Releasing](docs/releasing.md)).
+- Changes reach `main` only through a pull request with those four `CI` jobs green. Direct and force pushes are refused.
+- **The macOS check that counts is the local one:** the pre-push hook, on a Mac. `CI macOS` repeats it on GitHub after a merge and
+  nothing waits for it, because GitHub often has no Mac free ("The job was not acquired by Runner"). Fix a real failure
+  there in the next pull request.
 - On macOS, install coreutils (`brew install coreutils`): the smoke test then also checks the
   timing code with GNU `stat`, as Linux has it, so a macOS-only command cannot pass locally and
   fail in CI.
