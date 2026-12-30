@@ -30,12 +30,12 @@ S=$("$HERE/lbo.sh" path) || exit 2
 BOARD=$S/board.json
 CFG=$LBO_HOME/config.json
 
-RUNTIME=${1:-$(jq -r '.loop.runtime // "claude"' "$BOARD")}
+RUNTIME=${1:-$("$HERE/lbo.sh" loop runtime)} || exit 2
 MAX=${2:-40}
-case $RUNTIME in
+case $RUNTIME in   # how each runtime is started is known here and in run_once, nowhere else
   claude) PROMPT=${LBO_PROMPT:-"/lbo resume mode=auto"} ;;
   codex)  PROMPT=${LBO_PROMPT:-"\$lbo resume mode=auto"} ;;
-  *) echo "unknown runtime: $RUNTIME" >&2; exit 2 ;;
+  *) echo "loop: no way to start sessions of runtime '$RUNTIME'" >&2; exit 2 ;;
 esac
 CLAUDE_FLAGS=${LBO_CLAUDE_FLAGS:---model sonnet --effort medium --permission-mode acceptEdits}
 CODEX_FLAGS=${LBO_CODEX_FLAGS:---sandbox workspace-write}
@@ -50,32 +50,26 @@ SKILL_REAL=$(cd "$HERE/.." && pwd -P)
 SLEEP=${LBO_SLEEP_CMD:-sleep}
 TIMEOUT=${LBO_TIMEOUT_S:-$(( $(jq -r '.iteration_timeout_min // 90' "$CFG") * 60 ))}
 POLL=${LBO_POLL_S:-60}
-FRESH='{"window_start":null,"ledger_pct":0,"t3_calls":0,"resume_at":null}'
 
 getb()  { jq -r "$1" "$BOARD"; }
-setb()  { jq "$@" "$BOARD" > "$BOARD.tmp.$$" && mv "$BOARD.tmp.$$" "$BOARD"; }
+setl()  { "$HERE/lbo.sh" loop "$@"; }   # every change to the board or the ledger goes through lbo.sh, under its lock
 sum()   { cksum < "$BOARD"; }
-LEDGER=$LBO_HOME/accounts/$RUNTIME-0.json
 
-on_wait() {  # sleep until the usage window resets, then go on
-  local now at wait
-  now=$(date +%s); at=$(jq -r '(.resume_at // 0) | floor' "$LEDGER" 2>/dev/null); at=${at:-0}
-  if [ "$at" -eq 0 ]; then   # the agent recorded no reset time: retry in 15 minutes
-    at=$((now + 900)); [ -f "$LEDGER" ] || echo "$FRESH" > "$LEDGER"
-    jq --argjson t "$at" '.resume_at = $t' "$LEDGER" > "$LEDGER.tmp.$$" && mv "$LEDGER.tmp.$$" "$LEDGER"
-  fi
-  if [ "$at" -le "$now" ]; then
-    echo "$FRESH" > "$LEDGER"; setb '.loop.status = "RUN"'
-    echo "loop: the $RUNTIME usage window has reset"; return
-  fi
-  wait=$((at - now + 60)); [ "$wait" -gt 18300 ] && wait=18300
-  echo "loop: usage window used up, waiting ${wait}s"; $SLEEP "$wait"
+on_wait() {  # sleep until the usage window resets, then go on; another loop on this account may have woken first
+  local answer
+  answer=$(setl wake) || exit 1
+  case $answer in
+    "wait "*) echo "loop: usage window used up, waiting ${answer#wait }s"; $SLEEP "${answer#wait }" ;;
+    *) echo "loop: ${answer#run }" ;;
+  esac
 }
 
 run_once() (   # subshell, so exec replaces it and not the loop
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
-  if [ "$RUNTIME" = claude ]; then exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}"
-  else exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT"; fi
+  case $RUNTIME in
+    claude) exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
+    codex) exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
+  esac
 )
 
 watch() {  # $1 = session pid: stop it past the time limit, or when its task shows no activity
@@ -96,7 +90,7 @@ if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt
 fi
 if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leaves a checkpoint, and the goals are written down
   case $(jq -r '.land // "manual"' "$S/backlog.json" 2>/dev/null) in ff|squash) ;; *)
-    echo "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set \"land\" at the top of $S/backlog.json" >&2; exit 2 ;; esac
+    echo "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set it: lbo backlog project '{\"land\": \"squash\"}'" >&2; exit 2 ;; esac
   [ "$(jq '(.objectives // []) | length' "$S/map.json" 2>/dev/null || echo 0)" -gt 0 ] || {
     echo "loop: --unattended needs a project map with objectives, which the Decider decides against (lbo.sh map-seed, then add them)" >&2; exit 2; }
   echo "loop: unattended; decisions go to the Decider and are logged in $S/decisions.jsonl; review with lbo.sh report"
@@ -129,11 +123,7 @@ if [ "$RUNTIME" = claude ] && [ -z "${LBO_CMD:-}" ]; then
     exit 2
   fi
 fi
-setb --arg r "$RUNTIME" --arg a "$AUTONOMY" '.loop.runtime = $r | .loop.mode = "auto" | .loop.autonomy = $a'
-# A halt this wrapper set (failed or unchanged runs) belongs to that run; starting the wrapper again clears it.
-if [ "$(getb '.loop.status')" = HALT ] && getb '.loop.note' | grep -q '^wrapper halt'; then
-  echo "loop: clearing the previous run's $(getb '.loop.note')"; setb '.loop.status = "RUN" | .loop.note = ""'
-fi
+setl begin "$RUNTIME" "$AUTONOMY" || exit 2   # also clears a halt this wrapper set in an earlier run
 fails=0 stale=0 i=0
 while [ "$i" -lt "$MAX" ]; do
   case $(getb '.loop.status') in
@@ -148,8 +138,7 @@ while [ "$i" -lt "$MAX" ]; do
   if [ "$rc" -ne 0 ]; then fails=$((fails + 1)); else fails=0; fi
   if [ "$before" = "$(sum)" ]; then stale=$((stale + 1)); else stale=0; fi
   if [ "$fails" -ge 3 ] || [ "$stale" -ge 3 ]; then
-    setb --arg n "wrapper halt: $fails failed runs, $stale runs with no board change" \
-      '.loop.status = "HALT" | .loop.note = $n'
+    setl halt "wrapper halt: $fails failed runs, $stale runs with no board change" >/dev/null
     echo "loop: halted ($fails failed, $stale unchanged)" >&2; exit 1
   fi
   [ "$rc" -ne 0 ] && $SLEEP 60

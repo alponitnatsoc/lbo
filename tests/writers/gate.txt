@@ -1,0 +1,158 @@
+$ lbo gate
+gate: WORK   next: TESTS   steps on: TESTS VERIFY REVIEW LAND CLOSED   reviewers: conformance
+  do: finish the tasks on the board; when all are DONE run lbo.sh gate next
+  when WORK is done: lbo.sh gate next   (moves to TESTS)
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"READY"}]}
+$ lbo gate next
+lbo: cannot leave WORK: unfinished tasks or running steps: T1
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"READY"}]}
+$ lbo start T1
+T1 IN_PROGRESS
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T1 DONE
+T1 DONE
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate skip DOCS
+skipped DOCS for R02
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate skip REVIEW
+skipped REVIEW for R02
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate skip DOCS
+skipped DOCS for R02
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate skip LAND
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo start gate verifier
+gate/verifier IN_PROGRESS
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":1,"id":"gate","owner":"OWNER","role":"verifier","started_at":"TIME","status":"IN_PROGRESS"}],"tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+lbo: cannot leave WORK: unfinished tasks or running steps: gate/verifier
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":1,"id":"gate","owner":"OWNER","role":"verifier","started_at":"TIME","status":"IN_PROGRESS"}],"tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish gate verifier DONE
+gate/verifier DONE
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+gate: TESTS
+  do: lbo.sh brief R02 validator; lbo.sh start R02 validator; dispatch lbo-validator; lbo.sh finish R02 validator <status>
+      show the person the add, rewrite and remove entries of findings/tests-R02.json; what they approve is one Worker task (not a fix round)
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"TESTS","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+gate: VERIFY
+  do: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>
+      a failing check: Diagnostician first, then a fix task ("fix": n) whose check is the command that failed (references/closing.md)
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"VERIFY","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+gate: LAND
+  do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode 'ff':
+      manual: report lbo/R02/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash "R02: <title>"
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"LAND","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+gate: CLOSED
+  do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE
+      then show lbo.sh status, which lists requests waiting for add
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+lbo: the requirement is already CLOSED
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo gate next
+lbo: the requirement is already CLOSED
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}

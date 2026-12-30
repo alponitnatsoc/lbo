@@ -1,0 +1,77 @@
+$ lbo start gate verifier
+gate/verifier IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":1,"id":"gate","owner":"OWNER","role":"verifier","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo start R02 validator
+R02/validator IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":1,"id":"gate","owner":"OWNER","role":"verifier","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":6,"id":"R02","owner":"OWNER","role":"validator","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":7,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish gate verifier DONE 1.5
+gate/verifier DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"R02","owner":"OWNER","role":"validator","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":7.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish gate verifier DONE
+lbo: gate/verifier is not running; a role step must be started (lbo.sh start gate verifier) before it is dispatched
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"R02","owner":"OWNER","role":"validator","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":7.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish R02 validator READY
+R02/validator READY
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":7.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start R02 analyst
+R02/analyst IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"R02","owner":"OWNER","role":"analyst","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish R02 analyst FAILED
+R02/analyst FAILED
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start x nobody
+lbo: unknown role: nobody
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start plan architect
+plan/architect IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":5,"id":"plan","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":18.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo start plan2 architect
+plan2/architect IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":5,"id":"plan","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":5,"id":"plan2","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":23.5,"t3_calls":2,"window_start":"TIME"}
+$ lbo start plan3 architect
+lbo: top-tier call limit for this window reached (2 of 2); wait for the reset or ask the person
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":5,"id":"plan","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":5,"id":"plan2","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":23.5,"t3_calls":2,"window_start":"TIME"}

@@ -1,0 +1,5 @@
+# an unknown runtime is refused with a message
+> lbo: unknown runtime 'nobody': HOME/config.json has claude, codex
+# a reading without a percentage is unknown
+< 5h ?%  ctx 22%
+> 5h unknown  ctx 22%

@@ -1,0 +1,3 @@
+# closing is one command, no longer edits by hand
+<   do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE
+>   do: lbo.sh close '{"quota_pct": <n>, "blocked": <n>, "human_stops": <n>, "sessions": <n>}'   (archives the tasks, marks the item DONE)

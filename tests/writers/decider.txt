@@ -1,0 +1,64 @@
+$ lbo start q1 decider
+q1/decider IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"q1","owner":"OWNER","role":"decider","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":6,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish q1 decider DONE
+lbo: STATE/findings/decision-q1.md must begin with a Decision: line
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"q1","owner":"OWNER","role":"decider","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":6,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish q1 decider DONE 2
+decision q1: use lbo
+q1/decider DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"decider","decision":"use lbo","file":"STATE/findings/decision-q1.md","id":"q1","limit":"none","question":"Which name?","req":"R02","tip":"","why":"it is \"short\""}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":2,"t3_calls":0,"window_start":"TIME"}
+$ lbo start q2 decider
+q2/decider IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"q2","owner":"OWNER","role":"decider","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"decider","decision":"use lbo","file":"STATE/findings/decision-q1.md","id":"q1","limit":"none","question":"Which name?","req":"R02","tip":"","why":"it is \"short\""}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":8,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish q2 decider DONE
+decision q2: ASK: pay?  (limit: money)
+q2/decider DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"decider","decision":"use lbo","file":"STATE/findings/decision-q1.md","id":"q1","limit":"none","question":"Which name?","req":"R02","tip":"","why":"it is \"short\""}
+{"at":"TIME","by":"decider","decision":"ASK: pay?","file":"STATE/findings/decision-q2.md","id":"q2","limit":"money","question":"","req":"R02","tip":"","why":"costs"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":8,"t3_calls":0,"window_start":"TIME"}
+$ lbo start q3 decider
+q3/decider IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":6,"id":"q3","owner":"OWNER","role":"decider","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"decider","decision":"use lbo","file":"STATE/findings/decision-q1.md","id":"q1","limit":"none","question":"Which name?","req":"R02","tip":"","why":"it is \"short\""}
+{"at":"TIME","by":"decider","decision":"ASK: pay?","file":"STATE/findings/decision-q2.md","id":"q2","limit":"money","question":"","req":"R02","tip":"","why":"costs"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":14,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish q3 decider FAILED
+q3/decider FAILED
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"decider","decision":"use lbo","file":"STATE/findings/decision-q1.md","id":"q1","limit":"none","question":"Which name?","req":"R02","tip":"","why":"it is \"short\""}
+{"at":"TIME","by":"decider","decision":"ASK: pay?","file":"STATE/findings/decision-q2.md","id":"q2","limit":"money","question":"","req":"R02","tip":"","why":"costs"}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":14,"t3_calls":0,"window_start":"TIME"}

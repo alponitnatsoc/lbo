@@ -1,11 +1,12 @@
 //! Checks that `lbo.sh exec` is running now, from the logs/<name>.log.run record each one keeps.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
+use crate::folders::Folders;
 use crate::model;
 use crate::time::{Minutes, Seconds};
 
@@ -39,8 +40,8 @@ pub struct Check {
 }
 
 /// The running checks, in the order of their names. The record of a check that has ended is deleted.
-pub fn running(state: &Path, now: Seconds) -> Vec<Check> {
-    let Ok(entries) = fs::read_dir(state.join("logs")) else { return Vec::new() };
+pub fn running(folders: &Folders, now: Seconds) -> Vec<Check> {
+    let Ok(entries) = fs::read_dir(folders.lane.join("logs")) else { return Vec::new() };
     let mut paths: Vec<PathBuf> =
         entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "run")).collect();
     paths.sort();

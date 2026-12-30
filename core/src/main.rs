@@ -1,20 +1,38 @@
-//! The Rust half of lbo. `scripts/lbo.sh` finds the project, then calls this program for the commands it has.
+//! The part of lbo that knows the state files. `scripts/lbo.sh` finds the project and does the git and agent work; it
+//! calls this program to change any state file, and for `status`, `report` and `stale`.
 //!
-//!   lbo-core status <state folder>      (the ORPHAN lines of `lbo.sh recover --check` on standard input)
-//!   lbo-core report <state folder> <lbo home>
-//!   lbo-core stale <state folder> <config.json> [minutes]
+//!   lbo-core <command> --home <lbo home> --project <folder> --lane <folder> --root <checkout> [--option value ...] -- [words]
+//!   lbo-core lock <pid>      take the lock for the lbo.sh with this process id (LBO_HOME names the home)
+//!
+//! Options: --tiers "role=t2 ..." (start, finish, tasks), --owner (start), --by (decide), --before/--after/--branch/--mode
+//! (landed), --runtime/--used/--resets/--ctx/--source/--keep (reading).
 
+mod args;
+mod calibration;
 mod checks;
+mod decisions;
+mod driver;
+mod folders;
+mod intake;
+mod ledger;
+mod locate;
 mod model;
+mod paths;
 mod report;
+mod requirement;
 mod stale;
 mod status;
+mod store;
 mod time;
+mod work;
 
 use std::fmt::Display;
 use std::io::Write;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
+
+use args::Args;
 
 /// Why a command stopped: the message for the person and the exit code.
 pub struct Failure {
@@ -29,21 +47,53 @@ impl Failure {
 }
 
 /// Commands add their text to `out`, so what was found before a failure is still shown.
-fn run(args: &[&str], out: &mut String) -> Result<ExitCode, Failure> {
-    match args {
-        ["status", state] => status::run(Path::new(state), out),
-        ["report", state, home] => report::run(Path::new(state), Path::new(home), out),
-        ["stale", state, config] => stale::run(Path::new(state), Path::new(config), None, out),
-        ["stale", state, config, minutes] => stale::run(Path::new(state), Path::new(config), Some(minutes), out),
-        _ => Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
+fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<ExitCode, Failure> {
+    let command = given.next().unwrap_or_default();
+    if command == "lock" {
+        return lock(given.next());
     }
+    let args = Args::parse(given)?;
+    let folders = &args.folders()?;
+    match command.as_str() {
+        "status" => return status::run(folders, out),
+        "report" => return report::run(folders, out),
+        "stale" => return stale::run(folders, args.words.first().map(String::as_str), out),
+        "runtime" => driver::runtime(folders, out)?,
+        "start" => work::start(folders, &args, out)?,
+        "finish" => work::finish(folders, &args, out)?,
+        "handoff" => work::handoff(folders, &args, out)?,
+        "tasks" => work::tasks(folders, &args, out)?,
+        "next" => requirement::next(folders, &args, out)?,
+        "feature" => requirement::feature(folders, &args, out)?,
+        "gate" => requirement::gate(folders, &args, out)?,
+        "close" => requirement::close(folders, &args, out)?,
+        "park" => requirement::park(folders, &args, out)?,
+        "landed" => requirement::landed(folders, &args)?,
+        "rolled-back" => requirement::rolled_back(folders, &args)?,
+        "request" => intake::request(folders, &args, out)?,
+        "accept" => intake::accept(folders, &args, out)?,
+        "backlog" => intake::backlog(folders, &args, out)?,
+        "map-seed" => intake::map_seed(folders, out)?,
+        "map-set" => intake::map_set(folders, &args, out)?,
+        "decide" => decisions::decide(folders, &args, out)?,
+        "loop" => driver::run(folders, &args, out)?,
+        "reading" => driver::reading(folders, &args, out)?,
+        _ => return Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn lock(pid: Option<String>) -> Result<ExitCode, Failure> {
+    let pid = pid.and_then(|pid| pid.parse().ok());
+    let home = std::env::var_os("LBO_HOME").map(PathBuf::from);
+    let (Some(pid), Some(home)) = (pid, home) else { return Err(Failure::new(2, "usage: lbo-core lock <pid>, with LBO_HOME set")) };
+    store::take_lock(&home, pid, Duration::from_secs(60))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut out = String::new();
-    let result = run(&args, &mut out);
+    let result = run(std::env::args().skip(1), &mut out);
     // The reader may have closed the pipe already (`lbo status | head -1`); that is not an error.
     let _ = std::io::stdout().write_all(out.as_bytes());
     match result {

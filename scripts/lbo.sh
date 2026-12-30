@@ -20,10 +20,19 @@
 #   lbo.sh report               finished requirements side by side (quota, retries, stops)
 #   lbo.sh wt <task|_int>       create/print the external worktree for a task or the integration branch
 #   lbo.sh brief <id> [role] [--copy]   write a delegation brief, print its path
+#   lbo.sh next [id]            activate the first backlog item that can start, or the one named, and put it on the board
+#   lbo.sh tasks <file|JSON|->  put task rows on the board (est_pct is filled in when missing); replaces unfinished ones
+#   lbo.sh tasks drop <id>      take an unfinished task off the board
+#   lbo.sh feature path <serial|parallel>   how the active requirement's tasks run
+#   lbo.sh feature baseline "<test>" ...    tests that failed before this requirement
 #   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
 #   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
 #   lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]   record the task's outcome
 #   lbo.sh finish <id> <role> <status> [actual_pct]                        record a role step's outcome
+#   lbo.sh handoff <task> <file|JSON|->     store a stopped agent's handoff in its task
+#   lbo.sh loop <run|halt|done> ["note"]    set the loop's status; loop note "<text>" changes only the note
+#   lbo.sh loop wait [resume_at] [--rate-limit]   wait for the usage window; --rate-limit: a real limit came early
+#   lbo.sh loop mode <auto|interactive>; loop runtime [name]   how the board is worked, and by which runtime
 #   lbo.sh recover [--check]    put work whose session ended (or went silent) back: PAUSED if it left commits, else READY
 #   lbo.sh stale [minutes]      running tasks and steps with no commit, file change or check past the limit
 #   lbo.sh watch                one line per running check: elapsed vs usual, last output, tests passed and failed
@@ -33,6 +42,7 @@
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
+#   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE
 #   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint
 #   lbo.sh rollback <id> [--reset]  undo a landed requirement locally: revert its commits, or reset when nothing came after
 #   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
@@ -47,12 +57,16 @@
 #   lbo.sh map-set [file]       install a confirmed map draft (default drafts/map.json)
 #   lbo.sh coverage             each top-level objective with its features and requirements
 #   lbo.sh impact <draft|--files f...>   requirements, features and rules a change touches
-#   lbo.sh accept <draft> [--confirmed-replace]   commit a confirmed draft to the backlog and map
+#   lbo.sh accept <draft> [--confirmed-replace]   commit a confirmed draft to the backlog and map (also a revised NEEDS_UPDATE item)
+#   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
+#   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
+#   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs)
+#   lbo.sh backlog requeue <id>             let a parked or rolled-back item start again
 #   lbo.sh request [text]       save a request (argument or stdin) as drafts/<next id>.request.md; prints the id
 #   lbo.sh diff                 write the active feature's diff to a file for a reviewer
 #   lbo.sh statusline           Claude Code status line command; records the quota reading
 #   lbo.sh usage codex          read Codex's measured 5-hour usage and context from its session log (no model call)
-#   lbo.sh usage <pct> [claude|codex]   record the 5-hour usage read from /usage or /status
+#   lbo.sh usage <pct> [runtime]   record the 5-hour usage read from /usage or /status
 #
 # graphify is used in code-only mode: `graphify update` (AST, no model), its git
 # hook (same code path), `graphify extract --code-only`, and read-only lookups.
@@ -67,10 +81,10 @@ SKILL_DIR=${LBO_SKILL_DIR:-$(cd "$(dirname "$self")/.." && pwd)}
 SKILL=lbo
 CFG=$LBO_HOME/config.json
 version() { sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL_DIR/SKILL.md"; }
-# The Rust version of status, report and stale: Homebrew puts it in bin/; in a clone `lbo setup` builds it in
-# core/target or, without Rust, downloads it to core/download/<version>. When there is none, or a clone's source is
-# newer than its build, the shell version below runs.
-# LBO_CORE names another build, or is empty to use the shell version.
+# The Rust program (core/) makes every change to a state file, and runs status, report and stale. Homebrew puts it in
+# bin/; in a clone `lbo setup` builds it in core/target or, without Rust, downloads it to core/download/<version>. A build
+# older than a clone's source is not used. Without it, commands that change the state refuse to run, and those three use
+# the shell version below. LBO_CORE names another build, or is empty for none.
 CORE=${LBO_CORE-$SKILL_DIR/bin/lbo-core}
 if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
   CORE=$SKILL_DIR/core/target/release/lbo-core
@@ -85,27 +99,20 @@ mtime() {   # a file's modification time; GNU first: GNU `stat -f` prints file s
   local t; t=$(stat -c %Y "$1" 2>/dev/null) || t=$(stat -f %m "$1" 2>/dev/null) || t=""
   case $t in ''|*[!0-9]*) date +%s ;; *) echo "$t" ;; esac   # unreadable: treat as just written, never as silent
 }
-# One command at a time may change the state files. The lock is a link naming the holder's pid, so taking it and
-# saying who has it are one step; a lock whose holder has died is taken over. A command run by the holder shares it.
-lock_dead() {   # $1 pid: true when no lbo command runs under it any more (the system may have reused the number)
-  local c; kill -0 "$1" 2>/dev/null || return 0
-  c=$(ps -o command= -p "$1" 2>/dev/null) || return 1
-  case $c in ''|*lbo*) return 1 ;; *) return 0 ;; esac
+need_core() {
+  [ -x "$CORE" ] || die "this needs lbo's Rust program, which is missing or older than its source; nothing was changed. Install it: $SKILL_DIR/scripts/lbo.sh setup   (Homebrew: brew reinstall lbo)"
 }
+core() {   # $1 = command, then options, --, and what the user typed. The project and the lane are one folder for now.
+  local c=$1; shift; need_core
+  "$CORE" "$c" --home "$LBO_HOME" --project "$s" --lane "$s" --root "$r" "$@"
+}
+# One command at a time may change the state files. The Rust program has the rules (core/src/store.rs); a command here
+# that does git work and then changes the state takes the same lock through it, and the programs it calls share it.
 lock() {
-  local l=$LBO_HOME/.lock h i=0
-  h=$(readlink "$l" 2>/dev/null || true); [ -z "$h" ] || [ "${LBO_LOCK:-}" != "$h" ] || return 0
-  mkdir -p "$LBO_HOME"
-  until ln -s "$$" "$l" 2>/dev/null; do
-    h=$(readlink "$l" 2>/dev/null || true)
-    if [ -n "$h" ] && lock_dead "$h" && ln -s "$$" "$l.takeover" 2>/dev/null; then   # one waiter at a time clears it
-      [ "$(readlink "$l" 2>/dev/null || true)" != "$h" ] || rm -f "$l"
-      rm -f "$l.takeover"; continue
-    fi
-    i=$((i + 1)); [ "$i" -lt 600 ] || die "another lbo command (pid ${h:-unknown}) has been writing the state for over a minute; nothing was changed. Try again; if no lbo command is running, remove $l and $l.takeover"
-    sleep 0.1
-  done
-  export LBO_LOCK=$$; trap 'rm -f "$LBO_HOME/.lock"' EXIT
+  local h; need_core; h=$(readlink "$LBO_HOME/.lock" 2>/dev/null || true)
+  [ -z "$h" ] || [ "${LBO_LOCK:-}" != "$h" ] || return 0
+  LBO_HOME=$LBO_HOME "$CORE" lock $$ || exit 1
+  export LBO_LOCK=$$; trap '[ "$(readlink "$LBO_HOME/.lock" 2>/dev/null)" != "$$" ] || rm -f "$LBO_HOME/.lock"' EXIT
 }
 now_s() { echo "${LBO_NOW:-$(date +%s)}"; }   # the time in seconds; LBO_NOW fixes it for tests/core.sh
 mins() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
@@ -147,11 +154,11 @@ update_note() {   # at most once a day, and only on a terminal (never for an age
 # Command groups for `lbo help`. Every command is in one; its text comes from the header above.
 HELP_GROUPS="Get started:setup check doctor init
 Every day:status dash watch report decisions projects
-Requirements and map:request impact accept coverage roles map-seed map-set
+Requirements and map:request impact accept next backlog coverage roles map-seed map-set
 Code graph:graph g graph-int
-Finish and undo:gate land try rollback clean
+Finish and undo:gate land close try rollback clean
 Unattended runs:park decide
-Used by the agents:ref path wt brief start finish recover stale exec diffcheck commit testdiff diff
+Used by the agents:ref path wt brief tasks feature start finish handoff loop recover stale exec diffcheck commit testdiff diff
 Usage quota:usage statusline
 Help:help"
 header_of() {   # the header lines of one command (and their continuation lines), with lbo.sh shown as lbo
@@ -225,9 +232,6 @@ owner_gone() {   # $1 "pid|start": true only when that session has certainly end
 }
 GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
 
-# The commit the active requirement's work is at; decisions record it, so later changes are told apart.
-int_tip() { git -C "$(root)" rev-parse -q --verify "lbo/$(jq -r '.feature.id // ""' "$1")/integration" 2>/dev/null || true; }
-
 # Checks that `lbo.sh exec` is running now: one line per run, from its logs/<name>.log.run record.
 # Fields: state (RUNNING, ORPHAN: the command lives on without its watchdog, GONE), name, elapsed s,
 # usual s (empty with no history), limit m, seconds since the last output, cwd, log, process group;
@@ -245,9 +249,13 @@ live_runs() {
   done
 }
 
+place() {   # $1 = file: create it from standard input unless it is there; never half-written, never over another's
+  local t; [ ! -e "$1" ] || return 0
+  t=$1.new.$$; cat > "$t"; ln "$t" "$1" 2>/dev/null || true; rm -f "$t"; [ -e "$1" ]
+}
 ensure_home() {
   mkdir -p "$LBO_HOME/accounts" "$LBO_HOME/projects"
-  [ -f "$CFG" ] || cp "$SKILL_DIR/templates/config.json" "$CFG"
+  [ -f "$CFG" ] || place "$CFG" < "$SKILL_DIR/templates/config.json"
 }
 
 root() {   # main checkout root, also when called from a linked worktree
@@ -269,23 +277,15 @@ state() {  # repo root -> isolated state dir
   s=$LBO_HOME/projects/$(printf %s "$(basename "$r")" | tr -c 'A-Za-z0-9._-' '_')-$(printf %s "$r" | cksum | cut -d' ' -f1)
   mkdir -p "$s/briefs" "$s/wt" "$s/reqs" "$s/logs" "$s/drafts" "$s/findings"   # also for state made by an older version
   if [ ! -f "$s/board.json" ]; then
-    cp "$SKILL_DIR/templates/board.json" "$s/board.json"
     jq -n --arg root "$r" --arg remote "$(git -C "$r" remote get-url origin 2>/dev/null || true)" \
-      '{root: $root, remote: $remote}' > "$s/repo.json"
+      '{root: $root, remote: $remote}' | place "$s/repo.json"
+    [ -f "$s/board.json" ] || place "$s/board.json" < "$SKILL_DIR/templates/board.json"
   fi
   echo "$s"
 }
 
-afile() {  # $1 state dir -> the ledger file of the runtime in use
-  echo "$LBO_HOME/accounts/$(jq -r '.loop.runtime // "claude"' "$1/board.json")-0.json"
-}
-ledger() {  # $1 state dir, $2 signed quota points to add to the ledger, $3 = 1 to count a top-tier call
-  local f; f=$(afile "$1")
-  [ -f "$f" ] || echo '{"window_start":null,"ledger_pct":0,"t3_calls":0,"resume_at":null}' > "$f"
-  # a 5-hour window that has passed starts again from zero
-  jq --argjson d "$2" --argjson t "${3:-0}" 'if .window_start == null or (now - .window_start) >= 18000
-      then .window_start = (now | floor) | .ledger_pct = 0 | .t3_calls = 0 else . end
-    | .ledger_pct = ([(.ledger_pct // 0) + $d, 0] | max) | .t3_calls = ((.t3_calls // 0) + $t)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+backlog_file() {  # $1 state dir -> the backlog, or an empty one to read when there is none yet
+  if [ -f "$1/backlog.json" ]; then echo "$1/backlog.json"; else echo "$SKILL_DIR/templates/backlog.json"; fi
 }
 
 # ---- role definitions (single source for agent files and briefs) -------------
@@ -318,11 +318,9 @@ EOF
     run)    jq -r --arg r "$1" --arg d "$r" '.roles[$r].run // $d' "$CFG" ;;
   esac
 }
-step_est() {  # $1 state dir, $2 role: a role step counts as one task of its tier touching one file
-  jq -n --arg t "$(role_field "$2" tier)" --slurpfile b "$1/board.json" --slurpfile c "$CFG" '$b[0] as $b | $c[0] as $c
-    | ({t1: 1, t2: 4, t3: 5}[$t] // 4) * ($b.calib[$t] // 1)
-      / ($c.runtimes[$b.loop.runtime // "claude"].plan_scale // 1)
-    | . * 10 | round / 10'
+tiers() {  # every role and its tier, as "worker=t2 verifier=t1 ...", for the Rust program
+  local r; for r in $ROLES; do printf '%s ' "$r"; role_default "$r"; done | jq -Rrn --slurpfile c "$CFG" \
+    '[inputs | split(" ") | "\(.[0])=\($c[0].roles[.[0]].tier // .[1])"] | join(" ")'
 }
 tools_of() {
   case $1 in
@@ -493,14 +491,14 @@ core_install() {   # a clone's Rust program: built from its source when Rust is 
   case $(uname -s)-$(uname -m) in
     Darwin-arm64) t=aarch64-apple-darwin ;; Darwin-x86_64) t=x86_64-apple-darwin ;;
     Linux-aarch64|Linux-arm64) t=aarch64-unknown-linux-musl ;; Linux-x86_64) t=x86_64-unknown-linux-musl ;;
-    *) echo "  no ready-made Rust program for $(uname -sm); lbo uses its shell version"; return 0 ;;
+    *) echo "  no ready-made Rust program for $(uname -sm); lbo cannot change its state without it"; return 0 ;;
   esac
   v=$(version); f=lbo-core-$v-$t.tar.gz; d=$(mktemp -d)
   if ! curl -fsSL -o "$d/$f" "$LBO_RELEASES/v$v/$f" || ! curl -fsSL -o "$d/sum" "$LBO_RELEASES/v$v/$f.sha256"; then
-    echo "  could not download $f; lbo uses its shell version"
+    echo "  could not download $f; lbo cannot change its state without it"
   else
     if command -v sha256sum >/dev/null; then sum=$(sha256sum "$d/$f"); else sum=$(shasum -a 256 "$d/$f"); fi
-    if [ "${sum%% *}" != "$(cut -d' ' -f1 "$d/sum")" ]; then echo "  $f does not match its checksum and was not installed; lbo uses its shell version"
+    if [ "${sum%% *}" != "$(cut -d' ' -f1 "$d/sum")" ]; then echo "  $f does not match its checksum and was not installed; lbo cannot change its state without it"
     else
       mkdir "$d/new" "$SKILL_DIR/core/download" 2>/dev/null || true
       tar -xzf "$d/$f" -C "$d/new" && rm -rf "$SKILL_DIR/core/download/$v" && mv "$d/new" "$SKILL_DIR/core/download/$v"
@@ -515,7 +513,8 @@ LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/downl
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in ""|help|-h|--help|status|doctor|dash|report|projects|decisions|setup) update_note ;; esac
 case $cmd in
-  accept|decide|finish|gate|land|map-seed|map-set|park|rollback|start|usage) lock ;;
+  land|park|rollback) lock ;;
+  gate) [ $# -eq 0 ] || lock ;;
   recover) [ "${1:-}" = --check ] || lock ;;
 esac
 case $cmd in
@@ -569,6 +568,7 @@ EOF
     ;;
   check)
     ensure_home; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; bad=0
+    [ -x "$CORE" ] || { echo "missing, or older than its source: the Rust program"; bad=1; }
     write_agents "$tmp/c" "$tmp/x"
     for rt in claude codex; do
       [ "$rt" = claude ] && { src=$tmp/c/agents; ext=md; } || { src=$tmp/x/agents; ext=toml; }
@@ -589,6 +589,7 @@ EOF
   $1"; }
     for dep in git jq; do command -v "$dep" >/dev/null || { block="$block $dep-missing"; add_fix "brew install $dep"; }; done
     command -v graphify >/dev/null || { block="$block graphify-not-installed"; add_fix "$GRAPHIFY_FIX"; }
+    [ -x "$CORE" ] || { block="$block rust-program-missing"; add_fix "lbo setup   (Homebrew: brew reinstall lbo)"; }
     command -v claude >/dev/null || command -v codex >/dev/null || warn="$warn no-claude-or-codex-on-PATH"
     if git -C "$r" rev-parse -q --verify HEAD >/dev/null; then head=yes; else head=no; block="$block no-commit-yet"; add_fix "git commit --allow-empty -m init"; fi
     tracked=$(git -C "$r" ls-files | grep -vc '^graphify-out/' || true)
@@ -604,7 +605,7 @@ EOF
     echo "state: $s"
     echo "project: $kind ($tracked tracked files)   head-commit: $head   uncommitted: $dirty"
     echo "graph: $graph   graphify-hook: $hook"
-    echo "status, report, stale: $(if [ -x "$CORE" ]; then echo "Rust program ($CORE)"; else echo "shell version (no Rust program, or older than its source; lbo setup installs it)"; fi)"
+    echo "Rust program: $(if [ -x "$CORE" ]; then echo "$CORE"; else echo "missing, or older than its source; commands that change the state cannot run"; fi)"
     echo "feature: $(jq -r '"\(.feature.id | if . == "" then "none" else . end) loop=\(.loop.status) gate=\(.feature.gate)"' "$s/board.json")"
     [ -n "$warn" ] && echo "warnings:$warn"
     [ -n "$fix" ] && printf 'to fix:%s\n' "$fix"
@@ -670,12 +671,12 @@ EOF
     ;;
   dash)
     # A live view of the project: requirement, tasks, running checks, quota, questions waiting. q quits.
-    s=$(state); b=$s/board.json; once=0; every=2
+    s=$(state); r=$(root); b=$s/board.json; once=0; every=2
     for a in "$@"; do case $a in --once) once=1 ;; ''|*[!0-9]*) die "usage: lbo dash [seconds] [--once]" ;; *) every=$a ;; esac; done
     [ -t 1 ] || once=1
     draw() {
       local f bl acct w
-      f=$(jq -r '.feature.id // ""' "$b"); bl=$s/backlog.json; acct=$(afile "$s")
+      f=$(jq -r '.feature.id // ""' "$b"); bl=$s/backlog.json; acct=""; [ ! -x "$CORE" ] || acct=$(core runtime -- 2>/dev/null | tail -1)
       printf '%s%slbo dash%s  %s%s%s  %s%s%s\n' "$O" "$B" "$Z" "$B" "$(basename "$(jq -r .root "$s/repo.json")")" "$Z" "$D" "$(date '+%H:%M:%S')$([ "$once" -eq 1 ] || echo "  ·  q quits")" "$Z"
       jq -r --arg g "$G" --arg y "$Y" --arg r "$R" --arg z "$Z" --arg d "$D" '
         def col: if . == "DONE" or . == "RUN" then $g + . + $z elif . == "IN_PROGRESS" or . == "WAIT" then $y + . + $z
@@ -705,8 +706,8 @@ EOF
     ;;
   path) state ;;
   status)
-    s=$(state)
-    if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; } | "$CORE" status "$s"; exit; fi
+    s=$(state); r=$(root)
+    if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; } | core status --; exit; fi
     jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime)  \(.loop.note)",
            "feature: \(.feature.id) gate=\(.feature.gate)",
            (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \(($now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),
@@ -722,24 +723,10 @@ EOF
     ;;
   request)
     # Save a request in the person's words (or work left out of a requirement) so it is not lost; `add <id>` turns it into a requirement.
-    if [ $# -gt 0 ]; then text=$*; else text=$(cat); fi
-    [ -n "$text" ] || die "usage: lbo.sh request <text>   (or the text on stdin)"
-    lock   # only now: reading stdin can take as long as the person does
-    s=$(state); bl=$s/backlog.json; [ -f "$bl" ] || echo '{"items":[]}' > "$bl"
-    last=$(jq -r '[.items[].id | select(test("^[A-Za-z]+[0-9]+$"))] | last // "R00"' "$bl"); pre=${last%%[0-9]*}; w=$(( ${#last} - ${#pre} ))
-    n=$(jq -r --arg p "$pre" '[.items[].id | select(test("^" + $p + "[0-9]+$")) | ltrimstr($p) | tonumber] | max // 0' "$bl")
-    for f in "$s"/drafts/"$pre"*.request.md; do
-      [ -f "$f" ] || continue; d=$(basename "$f" .request.md); d=${d#"$pre"}
-      case $d in ''|*[!0-9]*) continue ;; esac
-      [ "$((10#$d))" -gt "$n" ] && n=$((10#$d))
-    done
-    id=$pre$(printf "%0${w}d" $((n + 1)))
-    { printf '%s\n' "$text"; fid=$(jq -r '.feature.id // empty' "$s/board.json")
-      [ -n "$fid" ] && [ "$(jq -r '.feature.gate // ""' "$s/board.json")" != CLOSED ] && echo && echo "(recorded while working on $fid)"; } > "$s/drafts/$id.request.md"
-    echo "$id"
+    s=$(state); r=$(root); core request -- "$@"
     ;;
   report)
-    s=$(state); [ ! -x "$CORE" ] || exec "$CORE" report "$s" "$LBO_HOME"
+    s=$(state); r=$(root); if [ -x "$CORE" ]; then core report --; exit; fi
     [ -f "$s/backlog.json" ] || die "no backlog yet"
     printf '%-8s %-7s %7s %6s %8s %8s %10s %6s %9s\n' id method quota% tasks retries blocked fix-rounds stops sessions
     jq -r '.items[] | select(.status == "DONE") | [.id, (.method // "skill"),
@@ -771,7 +758,7 @@ EOF
     ;;
   roles)
     # Effective optional roles for a backlog item: item setting > project setting > config > default.
-    id=${1:-}; s=$(state); bl=$s/backlog.json; [ -f "$bl" ] || echo '{"items":[]}' > "$bl"
+    id=${1:-}; s=$(state); bl=$(backlog_file "$s")
     size=$(jq -r --arg id "$id" '(.items[] | select(.id == $id) | .size) // "M"' "$bl" | head -1); size=${size:-M}
     echo "item: ${id:-none}  size: $size  tags: $(jq -r --arg id "$id" '[(.items[] | select(.id == $id) | .tags // [])[]] | join(",")' "$bl")"
     for role in analyst architect validator diagnostician security performance docs; do
@@ -792,17 +779,11 @@ EOF
     ;;
   map-seed)
     # Start a project map from the backlog: one feature per requirement, links from deps.
-    s=$(state); bl=$s/backlog.json; [ -f "$bl" ] || die "no backlog yet"
-    [ -f "$s/map.json" ] && die "map.json already exists"
-    jq '{goal: "", objectives: [], flows: [], nfr: [],
-         features: [.items[] | {id: ("F-" + .id), name: .title, reqs: [.id], modules: (.writes // []),
-                                status: (if .status == "DONE" then "implemented" else "planned" end)}],
-         links: [.items[] | .id as $i | (.deps // [])[] | {from: $i, to: ., type: "depends"}]}' "$bl" > "$s/map.json"
-    echo "map seeded: $(jq '.features | length' "$s/map.json") features, $(jq '.links | length' "$s/map.json") links; goal is empty"
+    s=$(state); r=$(root); core map-seed --
     ;;
   impact)
     # What a set of files (or a draft) touches: requirements sharing files, features on them, rules in force.
-    s=$(state); bl=$s/backlog.json; [ -f "$bl" ] || echo '{"items":[]}' > "$bl"
+    s=$(state); bl=$(backlog_file "$s")
     if [ "${1:-}" = --files ]; then shift; files=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
     else d=$s/drafts/${1:?usage: lbo.sh impact <draft-id> | --files <file>...}.json; [ -f "$d" ] || die "no draft $d"; files=$(jq -c '.item.writes // []' "$d"); fi
     echo "requirements sharing files:"
@@ -818,51 +799,13 @@ EOF
     ;;
   accept)
     # Commit a confirmed draft to the backlog and the map. Replacing or removing needs an explicit flag.
-    id=${1:?usage: lbo.sh accept <draft-id> [--confirmed-replace]}; flag=${2:-}; s=$(state); d=$s/drafts/$id.json
-    bl=$s/backlog.json; [ -f "$bl" ] || echo '{"items":[]}' > "$bl"; [ -f "$s/map.json" ] || echo '{"goal":"","flows":[],"features":[],"nfr":[],"links":[]}' > "$s/map.json"
-    jq -e '.item.id and .item.title' "$d" >/dev/null 2>&1 || die "draft $d is missing or has no item id and title"
-    [ -f "$s/reqs/$id.md" ] || die "requirement text $s/reqs/$id.md is missing"
-    jq -e --arg id "$id" '[.items[] | select(.id == $id)] | length == 0' "$bl" >/dev/null || die "$id is already in the backlog"
-    bf=$(jq -r '.item.before // empty' "$d")
-    if [ -n "$bf" ]; then
-      bst=$(jq -r --arg b "$bf" '[.items[] | select(.id == $b) | .status][0] // "missing"' "$bl")
-      case $bst in PENDING|NEEDS_UPDATE) ;; *) die "cannot place $id before $bf: $bf is $bst (it must still be pending)" ;; esac
-    fi
-    if jq -e '[(.effects // [])[] | select(.action == "replace" or .action == "remove")] | length > 0' "$d" >/dev/null && [ "$flag" != --confirmed-replace ]; then
-      jq -r '(.effects // [])[] | select(.action == "replace" or .action == "remove") | "  \(.action) \(.id): \(.why)"' "$d"
-      die "this draft replaces or removes existing requirements; show the list above to the user and re-run with --confirmed-replace only after they agree"
-    fi
-    jq --slurpfile d "$d" '($d[0]) as $x
-      | .items |= map(. as $it | ([($x.effects // [])[] | select(.id == $it.id)] | first) as $e
-          | if $e == null then $it
-            elif $e.action == "update"  then $it + {status: (if $it.status == "DONE" then "DONE" else "NEEDS_UPDATE" end), note: $e.why}
-            elif $e.action == "replace" then $it + {status: "REPLACED", by: $x.item.id, note: $e.why}
-            elif $e.action == "remove"  then $it + {status: "REMOVED", by: $x.item.id, note: $e.why}
-            else $it end)
-      | (($x.item | del(.before)) + {status: "PENDING", method: "skill", result: null,
-                              reverify: [($x.effects // [])[] | select(.action == "reverify") | .id]}) as $new
-      | ($x.item.before // null) as $bf
-      | if $bf == null then .items += [$new]
-        else (.items | map(.id) | index($bf)) as $i   # placed before $bf, which now waits for it
-          | .items = (.items[:$i] + [$new] + (.items[$i:] | .[0].deps = (((.[0].deps // []) + [$x.item.id]) | unique))) end' "$bl" > "$bl.tmp.$$" && mv "$bl.tmp.$$" "$bl"
-    jq --slurpfile d "$d" '($d[0]) as $x | ($x.map // {}) as $m
-      | .features = (((.features // []) + ($m.features // [])) | group_by(.id)
-          | map(reduce .[] as $f ({}; . + $f + {reqs: (((.reqs // []) + ($f.reqs // [])) | unique),
-                                                modules: (((.modules // []) + ($f.modules // [])) | unique),
-                                                objectives: (((.objectives // []) + ($f.objectives // [])) | unique)})))
-      | .features |= map(if .id == $x.item.feature then .reqs = ((.reqs + [$x.item.id]) | unique) else . end)
-      | .nfr = (((.nfr // []) + ($m.nfr // [])) | group_by(.id) | map(.[-1]))
-      | .links = (((.links // []) + ($m.links // [])) | unique)
-      | .features |= map(. as $f | ([($x.effects // [])[] | select(.action == "replace" or .action == "remove") | .id]) as $gone
-          | if (($f.reqs // []) | length) > 0 and ((($f.reqs // []) - $gone - [$x.item.id]) | length) == 0 and ($f.id != $x.item.feature) then $f + {status: "replaced"} else $f end)' "$s/map.json" > "$s/map.json.tmp.$$" && mv "$s/map.json.tmp.$$" "$s/map.json"
-    echo "accepted $id: $(jq -r '.item.title' "$d")"
-    [ -z "$bf" ] || echo "  placed before $bf; $bf now depends on $id"
-    jq -r '(.effects // [])[] | select(.action != "none") | "  \(.action) \(.id): \(.why)"' "$d"
+    # A NEEDS_UPDATE item is revised the same way: it keeps its place and goes back to PENDING.
+    s=$(state); r=$(root); core accept -- "$@"
     ;;
   coverage)
     # Each top-level objective with the features and requirements that serve it.
     s=$(state); [ -f "$s/map.json" ] || die "no map yet; run: $0 map-seed"
-    jq -r --slurpfile b "$s/backlog.json" '. as $m | ($b[0].items // []) as $items
+    jq -r --slurpfile b "$(backlog_file "$s")" '. as $m | ($b[0].items // []) as $items
       | (.objectives // [])[] | . as $o
       | [($m.features // [])[] | select((.objectives // []) | index($o.id))] as $fs
       | ([$fs[] | (.reqs // [])[]] | unique) as $rs
@@ -872,11 +815,7 @@ EOF
     ;;
   map-set)
     # Install a confirmed map draft, keeping the previous one as a backup.
-    s=$(state); f=${1:-$s/drafts/map.json}
-    jq -e '(.features | type == "array") and (.objectives | type == "array")' "$f" >/dev/null 2>&1 || die "$f is not a map (needs objectives and features arrays)"
-    [ -f "$s/map.json" ] && cp "$s/map.json" "$s/map.json.bak"
-    jq '.' "$f" > "$s/map.json.tmp.$$" && mv "$s/map.json.tmp.$$" "$s/map.json"
-    echo "map installed: $(jq '.objectives | length' "$s/map.json") objectives, $(jq '.features | length' "$s/map.json") features, $(jq '(.nfr // []) | length' "$s/map.json") rules"
+    s=$(state); r=$(root); core map-set -- "$@"
     ;;
   diff)
     # Write the active feature's full diff to a file for a reviewer; print its path and size.
@@ -980,97 +919,23 @@ EOF
     ;;
   start)
     # Mark a task or a role step as running before its agent is dispatched, so no other session dispatches it again.
-    id=${1:?usage: lbo.sh start <task>  |  lbo.sh start <id> <role>}; role=${2:-}; s=$(state); b=$s/board.json
-    row=$(jq -c --arg id "$id" '.tasks[] | select(.id == $id)' "$b")
-    [ -n "$row" ] && [ "$role" = "$(jq -r '.role // "worker"' <<<"$row")" ] && role=""
-    if [ -n "$role" ]; then
-      # A role step (gate verifier, validator, reviewer, analyst, architect, merger, docs) is not a task row.
-      # It is kept in board.steps while it runs, so status, stale and the ledger see it.
-      tier=$(role_field "$role" tier); [ -n "$tier" ] || exit 1
-      [ -z "$(jq -r --arg id "$id" --arg r "$role" '(.steps // [])[] | select(.id == $id and .role == $r) | .id' "$b")" ] \
-        || die "$id/$role is already IN_PROGRESS; do not dispatch it again. If its agent is gone: lbo.sh finish $id $role READY"
-      t3=0
-      if [ "$tier" = t3 ]; then
-        ledger "$s" 0; used=$(jq -r '.t3_calls // 0' "$(afile "$s")")
-        cap=$(jq -r --arg rt "$(jq -r '.loop.runtime // "claude"' "$b")" '.runtimes[$rt].t3_calls_per_window // 2' "$CFG")
-        [ "$used" -lt "$cap" ] || die "top-tier call limit for this window reached ($used of $cap); wait for the reset or ask the person"
-        t3=1
-      fi
-      est=$(step_est "$s" "$role")
-      jq --arg id "$id" --arg r "$role" --argjson e "$est" '.steps = ((.steps // [])
-        + [{id: $id, role: $r, status: "IN_PROGRESS", started_at: (now | floor), est_pct: $e, owner: $o}])' --arg o "$(owner_proc)" "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-      ledger "$s" "$est" "$t3"
-      echo "$id/$role IN_PROGRESS"
-    else
-      [ -n "$row" ] || die "no task $id on the board (for a role step: lbo.sh start $id <role>)"
-      st=$(jq -r .status <<<"$row")
-      case $st in
-        READY|PAUSED|BLOCKED) ;;
-        IN_PROGRESS) die "$id is already IN_PROGRESS ($(jq -r '((now - (.started_at // now)) / 60 | floor)' <<<"$row")m); do not dispatch it again. If its agent is gone: lbo.sh finish $id PAUSED (it left a handoff) or READY" ;;
-        *) die "$id is $st and cannot be started" ;;
-      esac
-      open=$(jq -r --arg id "$id" '. as $b | [.tasks[] | select(.id == $id) | (.deps // [])[] as $d
-        | $b.tasks[] | select(.id == $d and .status != "DONE") | .id] | join(" ")' "$b")
-      [ -z "$open" ] || die "$id waits on unfinished tasks: $open"
-      clash=$(jq -r --arg id "$id" '(.tasks[] | select(.id == $id)) as $t | [.tasks[]
-        | select(.id != $id and .status == "IN_PROGRESS")
-        | select((.wt == "_int" and $t.wt == "_int") or (((.writes // []) - ($t.writes // [])) | length) < ((.writes // []) | length))
-        | .id] | join(" ")' "$b")
-      [ -z "$clash" ] || die "$id shares a worktree or write path with running tasks: $clash"
-      if [ "$(jq -r '(.fix // 0) >= 4 and (.arch_review != true)' <<<"$row")" = true ]; then
-        die "$id is fix round 4, the last one. It needs one bounded Architect review of the finding and the fix plan first: lbo.sh brief $id architect, lbo.sh start $id architect, dispatch, lbo.sh finish $id architect DONE"
-      fi
-      jq --arg id "$id" --arg o "$(owner_proc)" '(.tasks[] | select(.id == $id)) |= (.status = "IN_PROGRESS" | .started_at = (now | floor) | .owner = $o)' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-      ledger "$s" "$(jq -r '.est_pct // 0' <<<"$row")"
-      echo "$id IN_PROGRESS"
-    fi
+    # The estimate goes into the quota ledger. The owner is the session, so `recover` can tell when it has ended.
+    s=$(state); r=$(root); need_core; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
     ;;
   finish)
     # Record the outcome of a task or role step when its agent replies (or when the agent is found to be gone).
-    u="usage: lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]  |  lbo.sh finish <id> <role> <status> [actual_pct]"
-    id=${1:?$u}; role=""
-    case ${2:-} in DONE|PAUSED|BLOCKED|FAILED|READY) st=$2; actual=${3:-} ;; *) role=${2:?$u}; st=${3:?$u}; actual=${4:-} ;; esac
-    case $st in DONE|PAUSED|BLOCKED|FAILED|READY) ;; *) die "$u" ;; esac
-    case $actual in *[!0-9.]*) die "$u" ;; esac
-    s=$(state); b=$s/board.json
-    # A check still running where this work happens means its agent has not really finished: refuse DONE, warn otherwise.
-    wtn=_int; [ -n "$role" ] || wtn=$(jq -r --arg id "$id" '(.tasks[] | select(.id == $id) | (.wt // .id)) // "_int"' "$b")
-    if p=$(cd "$s/wt/$wtn" 2>/dev/null && pwd -P); then
-      while IFS=$'\x1f' read -r rs rn _ _ _ _ rc _ rg; do
-        [ -n "$rs" ] && [ "$rs" != GONE ] || continue
-        case $rc/ in "$p"/*) ;; *) continue ;; esac
-        [ "$st" != DONE ] || die "check $rn is still running in $wtn (process group $rg); an agent is not finished while its command runs. Wait for it, or stop it (kill -- -$rg), then finish"
-        echo "warning: check $rn is still running in $wtn; stop it before another agent works there: kill -- -$rg" >&2
-      done <<EOT
-$(live_runs "$s")
-EOT
-    fi
-    if [ -n "$role" ]; then
-      est=$(jq -r --arg id "$id" --arg r "$role" '(.steps // [])[] | select(.id == $id and .role == $r) | .est_pct' "$b")
-      [ -n "$est" ] || die "$id/$role is not running; a role step must be started (lbo.sh start $id $role) before it is dispatched"
-      if [ "$role" = decider ] && [ "$st" = DONE ]; then   # every decision taken for the person is logged, for the report
-        df=$s/findings/decision-$id.md; dec=$(sed -n 's/^Decision: *//p' "$df" 2>/dev/null | head -1)
-        lim=$(sed -n 's/^Limit: *//p' "$df" 2>/dev/null | head -1)
-        [ -n "$dec" ] || die "$df must begin with a Decision: line"
-        q=$(grep -m1 -v '^[[:space:]]*$' "$s/findings/ask-$id.md" 2>/dev/null | sed 's/^#* *//')
-        why=$(grep -v -e '^Decision:' -e '^Limit:' -e '^[[:space:]]*$' -e '^#' -e ':[[:space:]]*$' "$df" | head -1 | sed 's/^[-*] *//')
-        jq -cn --arg id "$id" --arg f "$(jq -r '.feature.id // ""' "$b")" --arg q "$q" --arg d "$dec" --arg w "$why" --arg l "${lim:-none}" --arg p "$df" --arg t "$(int_tip "$b")" \
-          '{at: (now | floor), id: $id, req: $f, by: "decider", question: $q, decision: $d, why: $w, limit: $l, file: $p, tip: $t}' >> "$s/decisions.jsonl"
-        echo "decision $id: $dec$([ "${lim:-none}" = none ] || echo "  (limit: $lim)")"
-      fi
-      jq --arg id "$id" --arg r "$role" --arg st "$st" '.steps |= map(select((.id == $id and .role == $r) | not))
-        | if $r == "architect" and $st == "DONE" then (.tasks[] | select(.id == $id)) |= (.arch_review = true) else . end' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-      id=$id/$role
-    else
-      row=$(jq -c --arg id "$id" '.tasks[] | select(.id == $id)' "$b"); [ -n "$row" ] || die "no task $id on the board"
-      cur=$(jq -r .status <<<"$row"); est=$(jq -r '.est_pct // 0' <<<"$row")
-      [ "$cur" = IN_PROGRESS ] || die "$id is $cur, not IN_PROGRESS; a task must be started (lbo.sh start $id) before it is dispatched"
-      jq --arg id "$id" --arg st "$st" '(.tasks[] | select(.id == $id)) |= (.status = $st | del(.started_at) | del(.owner)
-        | if $st == "DONE" or $st == "PAUSED" then . else .attempts = ((.attempts // 0) + 1) end)' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-    fi
-    # start added the estimate to the ledger; replace it with the measured figure when there is one
-    [ -z "$actual" ] || ledger "$s" "$(jq -n --argjson a "$actual" --argjson e "$est" '$a - $e')"
-    echo "$id $st"
+    s=$(state); r=$(root); need_core; core finish --tiers "$(tiers)" -- "$@"
+    ;;
+  handoff|feature|close|backlog|next)
+    # State changes with no other work: what each one checks and writes is in core/src (work, requirement, intake).
+    s=$(state); r=$(root); core "$cmd" -- "$@"
+    ;;
+  tasks)
+    s=$(state); r=$(root); need_core; core tasks --tiers "$(tiers)" -- "$@"
+    ;;
+  loop)
+    s=$(state); r=$(root)
+    if [ "$*" = runtime ]; then core runtime -- | head -1; else core loop -- "$@"; fi
     ;;
   recover)
     # Running work whose session has ended, or that shows no activity past iteration_timeout_min, goes back on the
@@ -1093,9 +958,9 @@ EOT
       commits=$(git -C "$s/wt/$wtn" log --since="@$st" --format='%h %s' 2>/dev/null | head -5)
       if [ -n "$commits" ] || [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ]; then
         if [ -n "$commits" ]; then
-          jq --arg id "$id" --arg c "$commits" --arg w "$why" '(.tasks[] | select(.id == $id)) |= (.handoff = (.handoff // {
+          [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ] || "$0" handoff "$id" "$(jq -n --arg c "$commits" --arg w "$why" '{
             done: ($c | split("\n")), next: "Its session ended before the result was recorded. Check these commits against done_when and run the task check once: finish DONE if it holds, otherwise continue from them.",
-            notes: ["recovered: \($w)"]}))' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
+            notes: ["recovered: \($w)"]}')" >/dev/null
         fi
         "$0" finish "$id" PAUSED >/dev/null
         echo "recovered $label ($why): PAUSED; it left work to verify, not redo:"; printf '%s\n' "${commits:-  (its handoff)}" | sed 's/^/  /'
@@ -1112,11 +977,7 @@ EOT
     # Record a decision taken without the person: by the orchestrator (default), or --by person for their answer.
     # "ASK: <question>" records a question only the person can answer; it stays open until a later record has its id.
     by=orchestrator; [ "${1:-}" = --by ] && { by=${2:?usage}; shift 2; }
-    u='usage: lbo.sh decide [--by who] <id> "<question>" "<decision, or ASK: question for the person>" "<why>" [limit]'
-    id=${1:?$u}; q=${2:?$u}; d=${3:?$u}; w=${4:?$u}; l=${5:-none}; s=$(state)
-    jq -cn --arg id "$id" --arg f "$(jq -r '.feature.id // ""' "$s/board.json")" --arg by "$by" --arg q "$q" --arg d "$d" --arg w "$w" --arg l "$l" --arg t "$(int_tip "$s/board.json")" \
-      '{at: (now | floor), id: $id, req: $f, by: $by, question: $q, decision: $d, why: $w, limit: $l, tip: $t}' >> "$s/decisions.jsonl"
-    echo "decision $id: $d"
+    s=$(state); r=$(root); core decide --by "$by" -- "$@"
     ;;
   decisions)
     # The decision log for a person: open questions first, then each requirement's decisions with where to undo it.
@@ -1142,7 +1003,7 @@ EOT
     # Running work is stale when it is past the limit and shows no commit or file change in that time.
     # A task is checked in its worktree; a role step in the integration worktree and the state folders it writes to.
     # A check that `lbo.sh exec` is running there counts as activity: its watchdog already stops a hung command.
-    if [ -x "$CORE" ]; then s=$(state); exec "$CORE" stale "$s" "$CFG" ${1:+"$1"}; fi
+    if [ -x "$CORE" ]; then s=$(state); r=$(root); core stale -- ${1:+"$1"}; exit; fi
     s=$(state); b=$s/board.json; n=${1:-$(jq -r '.stale_minutes // 20' "$CFG")}; bad=0; now=$(now_s)
     case $n in ''|*[!0-9]*) die "usage: lbo.sh stale [minutes]" ;; esac
     lr=$(live_runs "$s")
@@ -1322,7 +1183,7 @@ EOT
     ;;
   gate)
     # The closing steps of the active requirement. Which ones are on comes from `roles`; the order is fixed.
-    s=$(state); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
+    s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     cur=$(jq -r '.feature.gate // "WORK"' "$b"); ro=$("$0" roles "$fid")
     on() { printf '%s\n' "$ro" | grep -q "^$1  *yes "; }
     skipped() { jq -e --arg x "$1" '(.feature.skipped // []) | index($x) != null' "$b" >/dev/null; }
@@ -1352,7 +1213,7 @@ EOT
         LAND)   echo "  do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
                 echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\"" ;;
         CLOSED) [ "$(jq -r '.tasks | length' "$b")" -gt 0 ] || { echo "  closed: nothing left to do here; lbo.sh status shows what is next"; return 0; }
-                echo "  do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE"
+                echo "  do: lbo.sh close '{\"quota_pct\": <n>, \"blocked\": <n>, \"human_stops\": <n>, \"sessions\": <n>}'   (archives the tasks, marks the item DONE)"
                 echo "      then show lbo.sh status, which lists requests waiting for add" ;;
         *)      echo "  do: finish the tasks on the board; when all are DONE run lbo.sh gate next" ;;
       esac
@@ -1362,14 +1223,11 @@ EOT
           recipe "$cur"; [ -z "$next" ] || echo "  when $cur is done: lbo.sh gate next   (moves to $next)" ;;
       next)
         [ -n "$next" ] || die "the requirement is already CLOSED"
-        open=$(jq -r '[.tasks[] | select(.status != "DONE") | .id] + [(.steps // [])[] | "\(.id)/\(.role)"] | join(" ")' "$b")
-        [ -z "$open" ] || die "cannot leave $cur: unfinished tasks or running steps: $open"
-        jq --arg g "$next" '.feature.gate = $g' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"; echo "gate: $next"; recipe "$next"
+        core gate -- to "$next"; recipe "$next"
         ;;
       skip)
         case ${2:-} in TESTS|REVIEW|DOCS) ;; *) die "usage: lbo.sh gate skip <TESTS|REVIEW|DOCS>   (only when the person said to skip it)" ;; esac
-        jq --arg x "$2" '.feature.skipped = (((.feature.skipped // []) + [$x]) | unique)' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-        echo "skipped $2 for $fid"
+        core gate -- skip "$2"
         ;;
       *) die "usage: lbo.sh gate [next | skip <TESTS|REVIEW|DOCS>]" ;;
     esac
@@ -1438,11 +1296,7 @@ EOF
     # A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
     after=$(git -C "$r" rev-parse HEAD); here=$(git -C "$r" rev-parse --abbrev-ref HEAD)
     git -C "$r" tag -f -a "lbo/$fid" -m "lbo checkpoint $fid: landed on $here, before $before" "$after" >/dev/null
-    bl=$s/backlog.json
-    if [ -f "$bl" ]; then
-      jq --arg id "$fid" --arg b "$before" --arg a "$after" --arg h "$here" --arg m "$mode" \
-        '(.items[] | select(.id == $id)) |= (.checkpoint = {before: $b, after: $a, branch: $h, mode: $m, at: (now | floor)})' "$bl" > "$bl.tmp.$$" && mv "$bl.tmp.$$" "$bl"
-    fi
+    core landed --before "$before" --after "$after" --branch "$here" --mode "$mode" -- "$fid"
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
     ;;
   try)
@@ -1494,14 +1348,14 @@ EOT
                  die "reverting $id conflicts with later work${later:+ (landed later:$later)}; roll those back first, or resolve it by hand"; } ;;
       *) die "usage: lbo.sh rollback <id> [--reset]" ;;
     esac
-    jq --arg id "$id" '(.items[] | select(.id == $id)) |= (.status = "ROLLED_BACK" | .rolled_back_at = (now | floor))' "$bl" > "$bl.tmp.$$" && mv "$bl.tmp.$$" "$bl"
+    core rolled-back -- "$id"
     deps=$(jq -r --arg id "$id" '[.items[] | select((.deps // []) | index($id)) | select(.status == "DONE") | .id] | join(" ")' "$bl")
     echo "rolled back $id on $br ($how, not pushed); it is ROLLED_BACK in the backlog and will not start again by itself"
     [ -z "$later$deps" ] || echo "check these, landed after it or depending on it:$later${deps:+ $deps}"
     ;;
   park)
     # Unattended: set the active requirement aside for the person, keep its branch, and free the board for the next one.
-    reason=${1:?usage: lbo.sh park "<reason>"}; s=$(state); r=$(root); b=$s/board.json; bl=$s/backlog.json
+    reason=${1:?usage: lbo.sh park "<reason>"}; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     [ "$(jq '[.tasks[] | select(.status == "IN_PROGRESS")] + (.steps // []) | length' "$b")" = 0 ] || die "a task or step is still running; finish it first"
     int=$s/wt/_int
@@ -1510,13 +1364,8 @@ EOT
     fi
     un=$([ -d "$int" ] && git -C "$int" ls-files --others --exclude-standard | head -5)
     [ -z "$un" ] || echo "not kept (untracked, e.g. build output): $(printf '%s' "$un" | tr '\n' ' ')"
-    mkdir -p "$s/parked"; cp "$b" "$s/parked/$fid.board.json"
     "$0" clean >/dev/null
-    [ -f "$bl" ] && jq --arg id "$fid" --arg why "$reason" \
-      '(.items[] | select(.id == $id)) |= (.status = "PARKED" | .parked = {reason: $why, at: (now | floor), branch: "lbo/\($id)/integration"})' "$bl" > "$bl.tmp.$$" && mv "$bl.tmp.$$" "$bl"
-    jq --slurpfile t "$SKILL_DIR/templates/board.json" --arg n "parked $fid: $reason" \
-      '.feature = $t[0].feature | .tasks = [] | .steps = [] | .loop.status = "RUN" | .loop.note = $n' "$b" > "$b.tmp.$$" && mv "$b.tmp.$$" "$b"
-    echo "parked $fid: $reason. Branch lbo/$fid/integration and parked/$fid.board.json are kept; the next requirement can start"
+    core park -- "$reason"
     ;;
   projects)
     ensure_home
@@ -1534,20 +1383,18 @@ EOT
     git -C "$r" worktree prune
     ;;
   statusline)
-    in=$(cat)
-    if [ -d "$LBO_HOME/accounts" ]; then
-      # rate_limits is absent on some plans (Team, API key) and before the first reply: keep the last real reading then
-      f=$LBO_HOME/accounts/claude-0.reading.json; old=$(jq -c . "$f" 2>/dev/null || echo '{}')
-      rd=$(echo "$in" | jq -c --argjson old "$old" 'if .rate_limits.five_hour.used_percentage != null
-        then {used_pct: .rate_limits.five_hour.used_percentage, resets_at: .rate_limits.five_hour.resets_at,
-              ctx_pct: .context_window.used_percentage, at: (now | floor)}
-        else $old + {ctx_pct: .context_window.used_percentage} end' 2>/dev/null || true)
-      [ -n "$rd" ] && echo "$rd" > "$f"
-    fi
-    echo "$in" | jq -r '"5h \(.rate_limits.five_hour.used_percentage // "?")%  ctx \(.context_window.used_percentage // 0)%"'
+    # Claude Code's figures come on standard input. rate_limits is absent on some plans (Team, API key) and before the
+    # first reply: the last real reading is kept then.
+    IFS=$'\x1f' read -r used resets ctx <<EOT || true
+$(jq -r '[.rate_limits.five_hour.used_percentage, .rate_limits.five_hour.resets_at, .context_window.used_percentage] | map(if . == null then "" else tostring end) | join("\u001f")' 2>/dev/null)
+EOT
+    if [ -x "$CORE" ] && [ -d "$LBO_HOME/accounts" ]; then
+      s=$LBO_HOME; r=$LBO_HOME; core reading --runtime claude --used "$used" --resets "$resets" --ctx "$ctx" --keep yes -- 2>/dev/null || true
+    elif [ -x "$CORE" ]; then echo "5h ${used:-unknown}  ctx ${ctx:-unknown}"
+    else echo "lbo needs its Rust program: run lbo setup"; fi
     ;;
   usage)
-    u="usage: lbo.sh usage codex  |  lbo.sh usage <percent> [claude|codex]"
+    u="usage: lbo.sh usage codex  |  lbo.sh usage <percent> [runtime]"
     s=$(state); r=$(root)
     if [ "${1:-}" = codex ]; then
       # Codex writes its measured rate limits and token counts to each session log. Usage is account-wide, so the
@@ -1565,12 +1412,11 @@ EOT
 $(ls -t "$d"/*/*/*/rollout-*.jsonl 2>/dev/null | head -40)
 EOF
       [ -n "$used" ] || die "no Codex usage in a session log from the last 10 minutes under $d; give the figure from /status: lbo.sh usage <percent> codex"
-      jq -c --argjson c "${ctx:-null}" '. + {ctx_pct: $c, at: (now | floor), source: "codex-session"}' <<<"$used" > "$LBO_HOME/accounts/codex-0.reading.json"
-      jq -r '"5h \(.used_pct)%  ctx \(.ctx_pct // "?")%"' "$LBO_HOME/accounts/codex-0.reading.json"
+      core reading --runtime codex --used "$(jq -r .used_pct <<<"$used")" --resets "$(jq -r .resets_at <<<"$used")" --ctx "$ctx" --source codex-session --
     else
-      p=${1:?$u}; rt=${2:-$(jq -r '.loop.runtime // "claude"' "$s/board.json")}
-      case $p in *[!0-9.]*) die "$u" ;; esac; case $rt in claude|codex) ;; *) die "$u" ;; esac
-      jq -n --argjson p "$p" '{used_pct: $p, resets_at: null, ctx_pct: null, at: (now | floor), source: "user"}' > "$LBO_HOME/accounts/$rt-0.reading.json"
+      p=${1:?$u}; rt=${2:-$(core runtime -- | head -1)}
+      case $p in ''|*[!0-9.]*) die "$u" ;; esac
+      core reading --runtime "$rt" --used "$p" --source user -- >/dev/null
       echo "recorded for $rt: $p% used"
     fi
     ;;

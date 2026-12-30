@@ -1,0 +1,408 @@
+//! What enters the backlog and the project map: requests, confirmed drafts, imports and the person's settings.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::fs;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::Failure;
+use crate::args::{self, Args};
+use crate::folders::{Folders, is_plain_name};
+use crate::model::{self, Backlog, Board, Gate, Item, ItemStatus, MapFeature, ProjectMap, Rule, name, or_default, shown};
+use crate::store::{Change, Store};
+
+fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
+    Err(Failure::new(1, why.into()))
+}
+
+/// Saves a request in the person's words under the next free id; `add <id>` turns it into a requirement.
+pub fn request(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let text = if args.words.is_empty() { args::read_stdin()? } else { args.words.join(" ") };
+    let text = text.trim_end_matches('\n');
+    if text.is_empty() {
+        return refuse("usage: lbo.sh request <text>   (or the text on stdin)");
+    }
+    let store = Store::open(folders)?;
+    let board = Board::read(folders)?;
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
+    // Ids follow the last one of the form letters + number: R09 -> R10.
+    let split = |id: &str| -> Option<(String, String)> {
+        let digits = id.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let letters = id.strip_suffix(digits)?;
+        (!letters.is_empty() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+            .then(|| (letters.to_string(), digits.to_string()))
+    };
+    let (prefix, digits) = backlog.items.iter().rev().find_map(|item| split(&item.id)).unwrap_or(("R".to_string(), "00".to_string()));
+    let saved = fs::read_dir(folders.project.join("drafts")).into_iter().flatten().flatten();
+    let saved = saved.filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".request.md").map(String::from));
+    let taken = backlog.items.iter().map(|item| item.id.clone()).chain(saved);
+    let numbers = taken.filter_map(|id| split(&id)).filter(|(letters, _)| *letters == prefix);
+    let last: u64 = numbers.filter_map(|(_, digits)| digits.parse().ok()).max().unwrap_or(0);
+    let id = format!("{prefix}{:0width$}", last + 1, width = digits.len());
+    let mut content = format!("{text}\n");
+    if let Some(active) = board.active().filter(|_| board.feature.gate != Some(Gate::Closed)) {
+        let _ = writeln!(content, "\n(recorded while working on {active})");
+    }
+    let mut change = Change::default().text(folders.draft(&format!("{id}.request.md")), content);
+    if !folders.backlog().is_file() {
+        change = change.json(folders.backlog(), &backlog)?;
+    }
+    store.save(change)?;
+    let _ = writeln!(out, "{id}");
+    Ok(())
+}
+
+// ---- accept --------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct Draft {
+    item: Item,
+    #[serde(default, deserialize_with = "or_default")]
+    map: ProjectMap,
+    #[serde(default, deserialize_with = "or_default")]
+    effects: Vec<Effect>,
+}
+
+#[derive(Deserialize)]
+struct Effect {
+    id: String,
+    action: Action,
+    why: Option<String>,
+}
+
+#[derive(Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    None,
+    Update,
+    Reverify,
+    Replace,
+    Remove,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::None => "none",
+            Action::Update => "update",
+            Action::Reverify => "reverify",
+            Action::Replace => "replace",
+            Action::Remove => "remove",
+        }
+    }
+    fn ends_a_requirement(self) -> bool {
+        matches!(self, Action::Replace | Action::Remove)
+    }
+}
+
+/// Puts a confirmed draft into the backlog and the map. Replacing or removing a requirement needs an explicit flag.
+pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let (id, confirmed) = match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [id] => (id.to_string(), false),
+        [id, "--confirmed-replace"] => (id.to_string(), true),
+        _ => return refuse("usage: lbo.sh accept <draft-id> [--confirmed-replace]"),
+    };
+    let store = Store::open(folders)?;
+    let path = folders.draft(&format!("{id}.json"));
+    if !path.is_file() {
+        return refuse(format!("draft {} is missing", path.display()));
+    }
+    let draft: Draft = model::read(&path)?;
+    if draft.item.id != id || draft.item.title.is_none() || !is_plain_name(&id) {
+        return refuse(format!("draft {} must have item.id {id} and a title", path.display()));
+    }
+    let text = folders.requirement(&id);
+    if !text.is_file() {
+        return refuse(format!("requirement text {} is missing", text.display()));
+    }
+    let mut backlog = Backlog::read(folders)?.unwrap_or_default();
+    let old = backlog.item(&id).cloned();
+    if let Some(old) = old.as_ref().filter(|old| old.status != Some(ItemStatus::NeedsUpdate)) {
+        return refuse(format!("{id} is already in the backlog ({}); only a NEEDS_UPDATE item can be revised", shown(&old.status.as_ref().map(name))));
+    }
+    let before = draft.item.before.clone().filter(|before| !before.is_empty());
+    if let Some(before) = &before {
+        let status = backlog.item(before).map_or("missing".to_string(), |item| shown(&item.status.as_ref().map(name)));
+        if *before == id || !["PENDING", "NEEDS_UPDATE"].contains(&status.as_str()) {
+            return refuse(format!("cannot place {id} before {before}: {before} is {status} (it must still be pending)"));
+        }
+    }
+    let ended: Vec<&Effect> = draft.effects.iter().filter(|effect| effect.action.ends_a_requirement()).collect();
+    if !ended.is_empty() && !confirmed {
+        for effect in ended {
+            let _ = writeln!(out, "  {} {}: {}", effect.action.name(), effect.id, shown(&effect.why));
+        }
+        return refuse("this draft replaces or removes existing requirements; show the list above to the user and re-run with --confirmed-replace only after they agree");
+    }
+    let mut map: ProjectMap = model::read_if_there(&folders.map())?.unwrap_or_default();
+    add_to_backlog(&mut backlog, &draft, old, before.as_deref());
+    add_to_map(&mut map, &draft);
+    store.save(Change::default().json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
+    let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
+    if let Some(before) = before {
+        let _ = writeln!(out, "  placed before {before}; {before} now depends on {id}");
+    }
+    for effect in draft.effects.iter().filter(|effect| effect.action != Action::None) {
+        let _ = writeln!(out, "  {} {}: {}", effect.action.name(), effect.id, shown(&effect.why));
+    }
+    Ok(())
+}
+
+fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, before: Option<&str>) {
+    let id = &draft.item.id;
+    for item in &mut backlog.items {
+        let Some(effect) = draft.effects.iter().find(|effect| effect.id == item.id) else { continue };
+        let status = match effect.action {
+            Action::Update if item.is_done() => ItemStatus::Done,
+            Action::Update => ItemStatus::NeedsUpdate,
+            Action::Replace => ItemStatus::Replaced,
+            Action::Remove => ItemStatus::Removed,
+            Action::None | Action::Reverify => continue,
+        };
+        item.status = Some(status);
+        item.note = effect.why.clone();
+        if effect.action.ends_a_requirement() {
+            item.by = Some(id.clone());
+        }
+    }
+    let mut item = draft.item.clone();
+    item.before = None;
+    item.status = Some(ItemStatus::Pending);
+    item.method = Some("skill".to_string());
+    item.reverify = draft.effects.iter().filter(|effect| effect.action == Action::Reverify).map(|effect| effect.id.clone()).collect();
+    let mut place = backlog.items.len();
+    if let Some(old) = old {
+        // A revised item keeps its place and whatever the draft does not mention.
+        for (field, value) in old.other {
+            item.other.entry(field).or_insert(value);
+        }
+        place = backlog.items.iter().position(|other| other.id == *id).unwrap_or(place);
+        backlog.items.retain(|other| other.id != *id);
+    }
+    if let Some(at) = before.and_then(|before| backlog.items.iter().position(|other| other.id == before)) {
+        place = at;
+        if let Some(waiting) = backlog.items.get_mut(at) {
+            waiting.deps.push(id.clone());
+            sort_unique(&mut waiting.deps);
+        }
+    }
+    backlog.items.insert(place.min(backlog.items.len()), item);
+}
+
+fn add_to_map(map: &mut ProjectMap, draft: &Draft) {
+    let id = &draft.item.id;
+    let own_feature = |feature: &MapFeature| draft.item.feature.as_ref() == Some(&feature.id);
+    let mut features: BTreeMap<String, MapFeature> = BTreeMap::new();
+    for new in map.features.drain(..).chain(draft.map.features.iter().cloned()) {
+        match features.get_mut(&new.id) {
+            None => drop(features.insert(new.id.clone(), new)),
+            Some(known) => {
+                known.name = new.name.or(known.name.take());
+                known.status = new.status.or(known.status.take());
+                known.reqs.extend(new.reqs);
+                known.modules.extend(new.modules);
+                known.objectives.extend(new.objectives);
+                known.other.extend(new.other);
+            }
+        }
+    }
+    let ended = |req: &String| draft.effects.iter().any(|effect| effect.id == *req && effect.action.ends_a_requirement());
+    for feature in features.values_mut() {
+        if own_feature(feature) {
+            feature.reqs.push(id.clone());
+        } else if !feature.reqs.is_empty() && feature.reqs.iter().all(|req| req == id || ended(req)) {
+            feature.status = Some("replaced".to_string());
+        }
+        sort_unique(&mut feature.reqs);
+        sort_unique(&mut feature.modules);
+        sort_unique(&mut feature.objectives);
+    }
+    map.features = features.into_values().collect();
+    let rules = map.nfr.drain(..).chain(draft.map.nfr.iter().cloned());
+    let rules: BTreeMap<String, Rule> = rules.map(|rule| (rule.id.clone(), rule)).collect();
+    map.nfr = rules.into_values().collect();
+    for link in &draft.map.links {
+        if !map.links.contains(link) {
+            map.links.push(link.clone());
+        }
+    }
+}
+
+fn sort_unique(list: &mut Vec<String>) {
+    let sorted: BTreeSet<String> = list.drain(..).collect();
+    list.extend(sorted);
+}
+
+// ---- backlog -------------------------------------------------------------------------------------
+
+const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  requeue <id>";
+
+pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
+    match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["import", given] => import(folders, args::json_input(given)?, out),
+        ["set", id, given] => set_item(folders, id, args::json_input(given)?, out),
+        ["project", given] => set_project(folders, args::json_input(given)?, out),
+        ["requeue", id] => requeue(folders, id, out),
+        _ => refuse(BACKLOG_USAGE),
+    }
+}
+
+/// Adds a list of items, or `{"land": ..., "items": [...]}`, to the backlog.
+fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failure> {
+    let given = if given.is_array() { json!({ "items": given }) } else { given };
+    let given: Backlog = model::parse(given.to_string().as_bytes(), "the import")?;
+    let store = Store::open(folders)?;
+    let mut backlog = Backlog::read(folders)?.unwrap_or_default();
+    if let Some(land) = &given.land {
+        check_land(land)?;
+    }
+    backlog.land = given.land.or(backlog.land);
+    backlog.other.extend(given.other);
+    let count = given.items.len();
+    for mut item in given.items {
+        let id = item.id.clone();
+        if !is_plain_name(&id) || item.title.as_deref().unwrap_or_default().is_empty() {
+            return refuse(format!("item '{id}' needs a title and an id of letters, digits, '.', '_' and '-'; nothing was saved"));
+        }
+        if backlog.item(&id).is_some() {
+            return refuse(format!("{id} is in the backlog already, or twice in the import; nothing was saved"));
+        }
+        match item.status.get_or_insert(ItemStatus::Pending) {
+            ItemStatus::Pending | ItemStatus::Done => {}
+            other => return refuse(format!("{id} is {}: an imported item is PENDING or DONE; nothing was saved", name(other))),
+        }
+        item.method.get_or_insert("skill".to_string());
+        backlog.items.push(item);
+    }
+    let _ = writeln!(out, "imported {count} items; the backlog has {}", backlog.items.len());
+    for item in backlog.items.iter().filter(|item| !item.is_done()) {
+        for dep in item.deps.iter().filter(|dep| backlog.item(dep).is_none()) {
+            let _ = writeln!(out, "  warning: {} waits on {dep}, which is not in the backlog, so it cannot start", item.id);
+        }
+        if !folders.requirement(&item.id).is_file() {
+            let _ = writeln!(out, "  warning: no requirement text yet: {}", folders.requirement(&item.id).display());
+        }
+    }
+    store.save(Change::default().json(folders.backlog(), &backlog)?)
+}
+
+fn check_land(land: &str) -> Result<(), Failure> {
+    if ["manual", "ff", "squash"].contains(&land) { Ok(()) } else { refuse(format!("land is manual, ff or squash, not '{land}'")) }
+}
+
+/// Changes fields of an item; `null` removes one. What lbo itself records is not among them.
+fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
+    let recorded = ["id", "status", "result", "checkpoint", "parked", "rolled_back_at", "by", "before"];
+    if let Some(field) = fields.keys().find(|field| recorded.contains(&field.as_str())) {
+        return refuse(format!("'{field}' is recorded by lbo's own commands (next, close, land, park, backlog requeue) and cannot be set"));
+    }
+    let store = Store::open(folders)?;
+    let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
+    let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
+    let changed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+    *item = merge(item, fields, &format!("item {id}"))?;
+    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    let _ = writeln!(out, "{id}: set {changed}");
+    Ok(())
+}
+
+/// Changes the settings at the top of the backlog: land, roles, docs.
+fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
+    if fields.contains_key("items") {
+        return refuse("items are added with lbo.sh accept or lbo.sh backlog import");
+    }
+    let store = Store::open(folders)?;
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
+    let changed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+    let backlog: Backlog = merge(&backlog, fields, "the backlog")?;
+    if let Some(land) = &backlog.land {
+        check_land(land)?;
+    }
+    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    let _ = writeln!(out, "project: set {changed}");
+    Ok(())
+}
+
+fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(old: &T, fields: Map<String, Value>, what: &str) -> Result<T, Failure> {
+    let mut whole = serde_json::to_value(old).map_err(|e| Failure::new(1, format!("cannot change {what}: {e}")))?;
+    if let Value::Object(whole) = &mut whole {
+        whole.extend(fields);
+        whole.retain(|_, value| !value.is_null());
+    }
+    model::parse(whole.to_string().as_bytes(), what)
+}
+
+/// A parked or rolled-back item may start again.
+fn requeue(folders: &Folders, id: &str, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
+    let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
+    match &item.status {
+        Some(ItemStatus::Parked | ItemStatus::RolledBack) => {}
+        Some(ItemStatus::NeedsUpdate) => return refuse(format!("{id} is NEEDS_UPDATE: revise it through add {id}, then lbo.sh accept {id}")),
+        status => return refuse(format!("{id} is {}; only a PARKED or ROLLED_BACK item goes back to PENDING", shown(&status.as_ref().map(name)))),
+    }
+    item.status = Some(ItemStatus::Pending);
+    item.parked = None;
+    item.checkpoint = None;
+    item.rolled_back_at = None;
+    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    let _ = writeln!(out, "{id} PENDING");
+    Ok(())
+}
+
+// ---- map -----------------------------------------------------------------------------------------
+
+/// Starts a project map from the backlog: one feature per requirement, links from deps.
+pub fn map_seed(folders: &Folders, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    let Some(backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
+    if folders.map().exists() {
+        return refuse("map.json already exists");
+    }
+    let feature = |item: &Item| MapFeature {
+        id: format!("F-{}", item.id),
+        name: item.title.clone(),
+        status: Some(if item.is_done() { "implemented" } else { "planned" }.to_string()),
+        reqs: vec![item.id.clone()],
+        modules: item.writes.clone(),
+        objectives: Vec::new(),
+        other: Map::new(),
+    };
+    let links = |item: &Item| item.deps.iter().map(|dep| json!({"from": item.id, "to": dep, "type": "depends"})).collect::<Vec<_>>();
+    let map = ProjectMap {
+        features: backlog.items.iter().map(feature).collect(),
+        links: backlog.items.iter().flat_map(links).collect(),
+        ..ProjectMap::default()
+    };
+    store.save(Change::default().json(folders.map(), &map)?)?;
+    let _ = writeln!(out, "map seeded: {} features, {} links; goal is empty", map.features.len(), map.links.len());
+    Ok(())
+}
+
+/// Installs a confirmed map draft, keeping the previous map as a backup.
+pub fn map_set(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let path = match args.words.as_slice() {
+        [] => folders.draft("map.json"),
+        [path] => path.into(),
+        _ => return refuse("usage: lbo.sh map-set [file]"),
+    };
+    if !path.is_file() {
+        return refuse(format!("draft {} is missing", path.display()));
+    }
+    let draft: Value = model::read(&path)?;
+    if !["objectives", "features"].iter().all(|field| draft.get(field).is_some_and(Value::is_array)) {
+        return refuse(format!("{} is not a map (needs objectives and features arrays)", path.display()));
+    }
+    let map: ProjectMap = model::read(&path)?;
+    let store = Store::open(folders)?;
+    let mut change = Change::default();
+    if let Ok(previous) = fs::read_to_string(folders.map()) {
+        change = change.text(folders.project.join("map.json.bak"), previous);
+    }
+    store.save(change.json(folders.map(), &map)?)?;
+    let _ = writeln!(out, "map installed: {} objectives, {} features, {} rules", map.objectives.len(), map.features.len(), map.nfr.len());
+    Ok(())
+}
