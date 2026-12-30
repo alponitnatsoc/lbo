@@ -114,6 +114,36 @@ csetup "$T/none" | grep -q "building the Rust program" && fail "setup should not
 "$L" setup >/dev/null   # the links and agents of the folder under test
 pass "the Rust program in a clone"
 
+# A release's files are never replaced, archive and checksum stay a pair, and `check` wants all eight. gh is a stub:
+# the release is the folder $GHR. LATE=<file> puts that file there just before our upload, as another job would.
+RF=$SKILL/packaging/release-files.sh; mkdir -p "$T/ghbin" "$T/mine" "$T/theirs"; export GHR=$T/ghrel
+cat > "$T/ghbin/gh" <<'STUB'
+#!/usr/bin/env bash
+case $2 in
+  view) ls "$GHR" ;;
+  upload) n=$(basename "$4"); [ "$n" != "$(basename "${LATE:-none}")" ] || cp "$LATE" "$GHR/$n"
+          case " $* " in *" --clobber "*) ;; *) [ ! -e "$GHR/$n" ] || { echo "already_exists" >&2; exit 1; } ;; esac; cp "$4" "$GHR/$n" ;;
+  download) for f in "$GHR"/$7; do cp "$f" "$9/"; done ;;
+esac
+STUB
+chmod +x "$T/ghbin/gh"; rf() { PATH="$T/ghbin:$PATH" GITHUB_REPOSITORY=o/r "$RF" "$@"; }
+MA=lbo-core-9.9.9-aarch64-apple-darwin.tar.gz MI=lbo-core-9.9.9-x86_64-apple-darwin.tar.gz
+for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do for w in mine theirs; do
+  f=lbo-core-9.9.9-$t.tar.gz; echo "$w $t" > "$T/$w/$f"; (cd "$T/$w"; { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256")
+done; done
+newrel() { rm -rf "$GHR"; mkdir "$GHR"; }
+pair() { cmp -s "$T/$1/$2" "$GHR/$2" && cmp -s "$T/$1/$2.sha256" "$GHR/$2.sha256"; }
+newrel; cp "$T/mine/$MA"* "$GHR/"; rf upload 9.9.9 "$T/theirs" > "$T/rfout" || fail "release upload"
+grep -q "^kept $MA" "$T/rfout" && pair mine "$MA" && pair theirs "$MI" || fail "an uploaded pair should be kept and the missing ones added"
+rf check 9.9.9 | grep -q '8 files, every checksum matches' || fail "check of a complete release"
+newrel; cp "$T/mine/$MA" "$GHR/"; rf upload 9.9.9 "$T/theirs" >/dev/null && pair mine "$MA" || fail "a missing checksum should be made from the archive on the release"
+newrel; LATE=$T/mine/$MA rf upload 9.9.9 "$T/theirs" >/dev/null 2>&1 && pair mine "$MA" || fail "an archive that appears during the upload should win, with its own checksum"
+newrel; LATE=$T/theirs/$MA.sha256 rf upload 9.9.9 "$T/mine" >/dev/null 2>&1 && fail "a checksum that does not match should be reported"
+newrel; rf upload 9.9.9 "$T/mine" >/dev/null; rm "$GHR/$MI"; rf check 9.9.9 >/dev/null 2>&1 && fail "check should refuse a release with a file missing"
+cp "$T/theirs/$MI" "$GHR/"; rf check 9.9.9 >/dev/null 2>&1 && fail "check should refuse a wrong checksum"
+cp "$T/mine/$MI" "$GHR/"; echo x > "$GHR/extra"; rf check 9.9.9 >/dev/null 2>&1 && fail "check should refuse an unexpected file"
+pass "release files are never replaced"
+
 mkdir -p "$T/my repo/src/a" && cd "$T/my repo" && git init -q -b main
 echo x > src/a/f.txt; echo y > shared.txt; git add . && GIT_COMMITTER_DATE=2020-01-01T00:00:00 git commit -qm init
 P=$("$L" path); [ -f "$P/board.json" ] || fail "state dir"

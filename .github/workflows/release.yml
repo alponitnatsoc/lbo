@@ -1,6 +1,6 @@
 name: Release
 # Builds the ready-made files of the Rust program. For a tag they are added to its GitHub release, each system on
-# its own, so a missing Mac does not hold back Linux (packaging/build-core.sh says how to add the macOS files by hand).
+# its own, so a missing Mac does not hold back Linux. README.md, "Releasing", says how to add the macOS files by hand.
 # For a pull request that touches the program or the packaging they are only built and tested.
 on:
   push:
@@ -44,11 +44,8 @@ jobs:
       - run: rustup toolchain install 1.101.0 --profile minimal
       - run: packaging/build-core.sh dist
       - name: The packaged program gives the recorded output
-        run: |
-          case $(uname -sm) in "Darwin arm64") t=aarch64-apple-darwin ;; "Darwin x86_64") t=x86_64-apple-darwin ;; *) t=$(uname -m)-unknown-linux-musl ;; esac
-          mkdir "$RUNNER_TEMP/core"; tar -xzf dist/lbo-core-*-"$t".tar.gz -C "$RUNNER_TEMP/core"
-          LBO_CORE=$RUNNER_TEMP/core/lbo-core tests/core.sh
+        run: packaging/release-files.sh test dist
       - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        run: packaging/release-files.sh upload "${GITHUB_REF_NAME#v}" dist   # never replaces a file

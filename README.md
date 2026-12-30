@@ -241,6 +241,7 @@ flowchart LR
 | [`templates/draft.json`](templates/draft.json) | Format of the requirement draft the Analyst writes for `add` |
 | [`assets/logo.svg`](assets/logo.svg) | The project logo |
 | [`packaging/build-core.sh`](packaging/build-core.sh) | Builds the ready-made files of the Rust program, with license notices and checksums |
+| [`packaging/release-files.sh`](packaging/release-files.sh) | Tests those files, adds them to a release without replacing any, and checks a release is complete |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts on a throwaway home directory and repo; also run by CI |
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |
@@ -592,13 +593,26 @@ Releases are tagged `vMAJOR.MINOR.PATCH` and listed in [`CHANGELOG.md`](CHANGELO
 version is in the `metadata.version` field of `SKILL.md`. Before 1.0, a minor version may change
 the board or config format; the changelog says so when it does.
 
-Pushing a tag starts the Release workflow, which adds the ready-made files to the GitHub release:
-macOS and Linux, each for ARM and Intel. If GitHub has no Mac available, build those two on a Mac at
-that tag with `packaging/build-core.sh dist` and add them with `gh release upload v<version> dist/*`.
-Then publish to Homebrew: `packaging/homebrew/bump.sh <version> <tap clone>` checks the four files and
-writes `Formula/lbo.rb` with their checksums into a clone of
-[`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap); commit and push the tap, and
-`brew upgrade lbo` picks it up.
+### Releasing
+
+GitHub often has no Mac for the macOS files, so they can also come from a Mac. A file that is on a
+release is never replaced: whoever uploads second keeps the first pair of archive and checksum.
+
+1. **Before the tag,** on a Mac: `packaging/build-core.sh dist` builds both macOS files and
+   `packaging/release-files.sh test dist` runs them. The Intel file needs Rosetta there; without it
+   the command says `NOT RUN`.
+2. **Push the tag.** The Release workflow creates the GitHub release and adds the files. Wait for Linux.
+3. **If the Mac job has not started,** cancel the run (`gh run cancel <id>`), then build from the exact tag:
+
+   ```bash
+   git fetch origin tag v<version> && git worktree add --detach ../lbo-tag v<version>
+   cd ../lbo-tag && packaging/build-core.sh dist && packaging/release-files.sh test dist
+   packaging/release-files.sh upload <version> dist
+   ```
+4. **Check:** `packaging/release-files.sh check <version>` wants exactly 4 archives and 4 checksums, all matching.
+5. **Only then Homebrew:** `packaging/homebrew/bump.sh <version> <tap clone>` writes `Formula/lbo.rb`
+   into a clone of [`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap). Install and test that
+   formula on a Mac, then commit and push the tap. Until then `brew` keeps serving the previous version.
 
 ## Contributing
 
