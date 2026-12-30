@@ -71,6 +71,7 @@ to record the review.
 | [`assets/logo.svg`](assets/logo.svg) | The project logo |
 | [`packaging/build-core.sh`](packaging/build-core.sh) | Builds the ready-made files of the Rust program, with license notices and checksums |
 | [`packaging/release-files.sh`](packaging/release-files.sh) | Tests those files, adds them to a release without replacing any, and checks a release is complete |
+| [`packaging/release.sh`](packaging/release.sh) | Publishes a version in one command: checks, tag, files, Homebrew; `tests/release.sh` tests it with stand-ins |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts, with stub commands on a throwaway home directory and repo, and of the documentation; also run by CI |
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |

@@ -547,4 +547,5 @@ out=$("$SKILL/tools/code.sh" show "$SKILL/scripts/lbo.sh" clean)
 case $out in *"rm -rf \"\$s/graph-int\""*) ;; *) fail "tools/code.sh show should print the clean command" ;; esac
 case $out in *"statusline)"*) fail "tools/code.sh show printed more than the clean command" ;; esac
 pass "code index"
+"$SKILL/tests/release.sh" || fail "tests/release.sh"
 echo "all smoke tests passed"
