@@ -5,7 +5,9 @@ For an agent that changes lbo itself. An agent that *runs* lbo follows [`SKILL.m
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before the first change. It has the tests, the documentation rules and the repository
 layout. Publishing a version: [`docs/releasing.md`](docs/releasing.md).
 
-- **Ask the owner first** before merging to `main`, tagging, pushing, changing the Homebrew tap or adding a Rust package. An approval
+- **Push tested work without asking,** to its own branch: the checks in `CONTRIBUTING.md` for what you changed have passed, and the
+  pre-push hook runs (never `--no-verify`, never a force push). Say what you pushed. Untested or failing work stays local.
+- **Ask the owner first** before merging to `main`, tagging, changing the Homebrew tap or adding a Rust package. An approval
   covers that one step, not the next.
 - **Work in a separate worktree and branch.** The main clone may be the owner's live installation, where an unfinished change
   affects real runs.
