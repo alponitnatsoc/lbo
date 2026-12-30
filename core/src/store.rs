@@ -71,8 +71,12 @@ impl Store {
     }
 
     pub fn open_within(folders: &Folders, patience: Duration) -> Result<Store, Failure> {
-        let own_lock = take_lock(&folders.home, std::process::id(), patience)?;
-        let store = Store { home: folders.home.clone(), own_lock };
+        Store::open_home(&folders.home, patience)
+    }
+
+    fn open_home(home: &Path, patience: Duration) -> Result<Store, Failure> {
+        let own_lock = take_lock(home, std::process::id(), patience)?;
+        let store = Store { home: home.to_path_buf(), own_lock };
         store.finish_interrupted()?;
         Ok(store)
     }
@@ -84,6 +88,10 @@ impl Store {
                 writes.replace(path, text)?;
             }
             return Ok(());
+        }
+        // Every folder is there before the journal is, because finishing it skips a file whose folder is gone.
+        for folder in change.files.iter().filter_map(|(path, _)| path.parent()) {
+            fs::create_dir_all(folder).map_err(|e| cannot_write(folder, &e))?;
         }
         let journal: BTreeMap<String, &String> =
             change.files.iter().map(|(path, text)| (path.to_string_lossy().into_owned(), text)).collect();
@@ -117,6 +125,12 @@ impl Store {
         let journal = self.journal();
         fs::remove_file(&journal).map_err(|e| Failure::new(1, format!("cannot remove {}: {e}", journal.display())))
     }
+}
+
+/// Finishes the change of a killed command. lbo.sh calls it before it reads any state itself, or it would see half of
+/// that change.
+pub fn settle(home: &Path) -> Result<(), Failure> {
+    Store::open_home(home, PATIENCE).map(drop)
 }
 
 impl Drop for Store {
@@ -207,11 +221,14 @@ fn holder(lock: &Path) -> Option<String> {
 
 /// One command at a time clears a dead lock, or a second could remove the lock a third has just taken. The system
 /// itself frees the guard when its holder is killed, so it can never be left behind.
+/// The lock is read again after its holder is found dead: a holder that finished in between has removed its lock, and
+/// what is there now belongs to another command. A lock that still names a dead process can only be removed here.
 fn clear_dead(home: &Path, lock: &Path) -> Result<(), Failure> {
     let path = home.join(".lock.guard");
     let guard = File::create(&path).map_err(|e| cannot_write(&path, &e))?;
     guard.lock().map_err(|e| cannot_write(&path, &e))?;
-    if holder(lock).as_deref().is_some_and(is_dead) {
+    let named = holder(lock);
+    if named.as_deref().is_some_and(is_dead) && holder(lock) == named {
         fs::remove_file(lock).map_err(|e| cannot_write(lock, &e))?;
     }
     let _ = fs::remove_file(home.join(".lock.takeover")); // left by a command of 0.8.1 or older that was killed

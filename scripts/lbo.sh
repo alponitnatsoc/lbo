@@ -274,6 +274,8 @@ state() {  # repo root -> isolated state dir
   h=$LBO_HOME; while [ ! -d "$h" ] && [ "$h" != / ] && [ "$h" != . ]; do h=$(dirname "$h"); done
   case $(cd "$h" && pwd -P)/ in "$(cd "$r" && pwd -P)"/*) die "LBO_HOME ($LBO_HOME) is inside the repository. State must stay outside it: unset LBO_HOME. If the sandbox blocks the default location, stop and report BLOCKED: sandbox" ;; esac
   ensure_home
+  # a killed command left a change half made: finish it before anything here reads the state
+  if [ -e "$LBO_HOME/.unfinished.json" ] && [ -x "$CORE" ]; then LBO_HOME=$LBO_HOME "$CORE" settle || exit 1; fi
   s=$LBO_HOME/projects/$(printf %s "$(basename "$r")" | tr -c 'A-Za-z0-9._-' '_')-$(printf %s "$r" | cksum | cut -d' ' -f1)
   mkdir -p "$s/briefs" "$s/wt" "$s/reqs" "$s/logs" "$s/drafts" "$s/findings"   # also for state made by an older version
   if [ ! -f "$s/board.json" ]; then
@@ -1362,7 +1364,7 @@ EOT
     if [ -d "$int" ] && [ -n "$(git -C "$int" status --porcelain --untracked-files=no)" ]; then   # keep unfinished work on the requirement's branch
       git -C "$int" add -u && git -C "$int" commit -q -m "WIP $fid (parked): $reason"
     fi
-    un=$([ -d "$int" ] && git -C "$int" ls-files --others --exclude-standard | head -5)
+    un=$([ ! -d "$int" ] || git -C "$int" ls-files --others --exclude-standard | head -5)
     [ -z "$un" ] || echo "not kept (untracked, e.g. build output): $(printf '%s' "$un" | tr '\n' ' ')"
     "$0" clean >/dev/null
     core park -- "$reason"

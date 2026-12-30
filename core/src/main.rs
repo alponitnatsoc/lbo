@@ -52,6 +52,11 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
     if command == "lock" {
         return lock(given.next());
     }
+    if command == "settle" {
+        let home = std::env::var_os("LBO_HOME").ok_or_else(|| Failure::new(2, "usage: lbo-core settle, with LBO_HOME set"))?;
+        store::settle(&PathBuf::from(home))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Args::parse(given)?;
     let folders = &args.folders()?;
     match command.as_str() {
