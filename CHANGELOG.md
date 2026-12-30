@@ -2,6 +2,21 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it
+  works, troubleshooting, releasing), `CONTRIBUTING.md`, and `AGENTS.md` for agents that change lbo itself. The smoke test
+  checks each guide, and now every link between them.
+- macOS tests run in their own workflow, `CI macOS`, so a missing GitHub Mac no longer turns `CI` red. Passing them, there or on
+  a Mac, is now a release step. The pre-push hook also runs `clippy` and `tests/core.sh` when a push changes the
+  Rust program or the scripts, and does nothing when a push only deletes branches.
+
+### Fixed
+
+- The setup guide said ten role agents; there are eleven.
+
 ## [0.8.1] - 2026-12-30
 
 Prepares the move of every command that writes state to Rust.

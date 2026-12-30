@@ -14,7 +14,7 @@ edits=(-e "s/@VERSION@/$v/g" -e "s/@SHA256@/$(sum "$T/source")/")
 for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
   f=lbo-core-$v-$t.tar.gz
   curl -fsSL -o "$T/$f" "$repo/releases/download/v$v/$f" && curl -fsSL -o "$T/$f.sha256" "$repo/releases/download/v$v/$f.sha256" || {
-    echo "bump: the release v$v has no $f. See README.md, \"Releasing\"" >&2; exit 1; }
+    echo "bump: the release v$v has no $f. See docs/releasing.md" >&2; exit 1; }
   s=$(sum "$T/$f"); [ "$s" = "$(cut -d' ' -f1 "$T/$f.sha256")" ] || { echo "bump: $f does not match its checksum" >&2; exit 1; }
   edits+=(-e "s/@SHA256-$t@/$s/")
 done

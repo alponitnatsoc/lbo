@@ -1,6 +1,6 @@
 name: Release
 # Builds the ready-made files of the Rust program. For a tag they are added to its GitHub release, each system on
-# its own, so a missing Mac does not hold back Linux. README.md, "Releasing", says how to add the macOS files by hand.
+# its own, so a missing Mac does not hold back Linux. docs/releasing.md says how to add the macOS files by hand.
 # For a pull request that touches the program or the packaging they are only built and tested.
 on:
   push:

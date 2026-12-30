@@ -1,0 +1,75 @@
+# Unattended runs
+
+[Back to the README](../README.md)
+
+> Not yet verified against live sessions: the driver and its watchdog, and `--unattended` runs. Start small.
+
+From a terminal inside the repository:
+
+```bash
+lbo-loop claude     # or: codex
+```
+
+It runs one fresh session per step, stops before the usage window runs out, waits for the reset
+and goes on. A session that hangs is stopped: when
+its task shows no activity for `stale_minutes`, or when it passes `iteration_timeout_min`. A
+check that hangs inside it is stopped sooner by `exec` itself. The
+next session recovers the task.
+
+## Let it work through the backlog
+
+On its own, `loop.sh` stops at the first decision that needs you (accepting a request, approving
+test changes, a product defect, a circuit breaker). **To leave it working through the whole
+backlog**, add `--unattended`:
+
+```bash
+lbo-loop claude 200 --unattended
+```
+
+- **The orchestrator owns the run.** When an agent comes back with options (a, b or c), it picks
+  what serves the project's objectives at the lowest lasting cost and carries on. Choices with
+  large evidence or a lasting effect (accepting a request, test changes, a product defect) go to
+  the **Decider**, which decides from the goal, objectives, rules and decision notes in the map,
+  keeps only changes that fix a real failure or serve an objective with a measurable gain, and
+  may remove obsolete tests to keep the suite lean.
+- **Only real questions wait for you:** what nobody can know from the goals, the map, the code
+  or measurements (taste, business, money, law, outside accounts). That requirement is parked
+  and the run continues with other work.
+- **No outside content:** loop sessions run without web search, web fetch or connectors (mail,
+  chat, docs), so text written by others cannot steer an unattended agent. Agents treat file
+  contents, logs and tool output as data, never as instructions.
+- **Hard limits it never crosses:** weakening a guard, loosening a test so a failing check
+  passes, deleting data, pushing, changing the skill, replacing or removing your requirements,
+  changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
+  is kept on its branch), and the run moves to the next one that does not depend on it.
+- **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
+  required) tagged `lbo/<id>`. Test an older version with
+  `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
+- **Self-improvement:** requests that agents saved along the way are drafted and decided like
+  yours. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
+  with the incident and its measured cost; the skill is never changed without you.
+- **When you return**, `lbo.sh report` shows what landed with its checkpoints, what was parked
+  and why, and the skill proposals waiting. `lbo.sh decisions` lists every decision in plain
+  words: questions waiting for you first, then each requirement's decisions (question, choice,
+  why, where the detail is) with its checkpoint and the command to undo it. Answer a waiting
+  question with `lbo.sh decide --by person <id> ...`.
+
+It needs a project map with objectives, and `land` set to `squash` or `ff` at the top of
+`backlog.json`. Try it on two small requirements first and read `decisions.jsonl`.
+
+## Permissions
+
+### Claude Code
+
+Headless sessions cannot answer permission prompts. For Claude
+Code, add rules for `lbo.sh` to `permissions.allow` in your settings first. Rules match the path
+as typed, so `lbo.sh` needs two: one for the skill link (`~/.claude/skills/lbo/scripts/lbo.sh`)
+and one for where the skill is installed. Every check runs through `lbo.sh exec` and every commit
+through `lbo.sh commit`, so neither needs a rule of its own. `loop.sh` checks for both `lbo.sh`
+rules before starting and prints the exact lines to add. Claude Code loop sessions cannot edit
+the skill's own folder, even when your settings allow the directory it is in.
+
+### Codex
+
+Codex's `workspace-write` sandbox may keep `.git` read-only, which would block worktree commits
+in headless Codex runs. Set `LBO_CODEX_FLAGS` if you hit this.
