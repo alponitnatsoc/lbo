@@ -13,7 +13,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   when a push changes the Rust program or the scripts. On GitHub, `CI macOS` runs only after a merge and nothing waits
   for it, because GitHub often had no Mac free and the run ended red without starting. The macOS files of a release are
   built on a Mac.
-- `main` takes changes only through a pull request with green Linux checks.
+- `main` takes changes only through a pull request with green Linux checks, here and in the Homebrew tap. A new
+  formula version is now a pull request too.
 
 ### Fixed
 

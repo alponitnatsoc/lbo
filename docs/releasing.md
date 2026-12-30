@@ -26,6 +26,13 @@ release is never replaced.
    packaging/release-files.sh upload <version> dist
    ```
 4. **Check:** `packaging/release-files.sh check <version>` wants exactly 4 archives and 4 checksums, all matching.
-5. **Only then Homebrew:** `packaging/homebrew/bump.sh <version> <tap clone>` writes `Formula/lbo.rb`
-   into a clone of [`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap). Install and test that
-   formula on a Mac, then commit and push the tap. Until then `brew` keeps serving the previous version.
+5. **Only then Homebrew.** The `main` of [`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap) refuses direct pushes, so
+   the new formula goes through a pull request. In a clean, up-to-date clone of the tap:
+
+   ```bash
+   git switch -c lbo-<version>
+   <lbo clone>/packaging/homebrew/bump.sh <version> .
+   ```
+
+   Install and test that formula on a Mac, then commit, push the branch, open the pull request and merge it when
+   `brew test` is green. Until then `brew` keeps serving the previous version.
