@@ -49,14 +49,14 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 1309563036 -->
+<!-- docs-checked: 2092989769 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
 A small item is one Worker task and the Verifier.
 
-- **Proof at landing.** A requirement lands only when its tasks are done, each listed check has passed on exactly the content
-  that lands, only allowed files changed, and you said yes to changed assertions. lbo records the content with every check run,
+- **Proof at landing.** A requirement lands only when its tasks are done and their work is merged and committed, each listed check has passed
+  on exactly the content that lands, only allowed files changed, and you said yes to changed assertions. lbo records the content with every check run,
   so nothing runs twice: a check that passed is asked for again only when a file changed that is not under the project's `docs` paths.
 - **Serial path (the default).** Tasks run one after another, each by a fresh Worker, in one
   worktree on the requirement's integration branch.
@@ -158,7 +158,7 @@ default branch. Nobody reads a log while its check runs: `lbo.sh watch` reports 
 | Tasks die mid-way when the window runs out | Every task is estimated first and does not start unless it fits the remaining window |
 | One subscription is used up while the other one is idle | `lbo-loop claude codex`: when one has no room, the other goes on from the board; when both are used up, it waits for the first reset |
 | Parallel agents edit the same files | Each task has Allowed Write Paths, its own git worktree, and a scripted check that rejects out-of-bounds changes |
-| Unproven work reaches your branch | `land` refuses until the tasks are done, each check has passed on exactly that content, and only allowed files changed |
+| Unproven work reaches your branch | `land` refuses until the tasks are done and merged, no file is left uncommitted, each check has passed on exactly that content, and only allowed files changed |
 | Work stalls at the window reset | A loop script waits for the reset and goes on |
 | Status files clutter the repo and the context | All state lives in `~/.agent-orchestrator/`, and only unfinished tasks are ever loaded |
 

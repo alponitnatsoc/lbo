@@ -397,7 +397,7 @@ not_landed() {   # $1 = id, $2 = commit: work of the requirement that is not in 
     case $(branch_in "$d") in "lbo/$1/"*) ;; *) continue ;; esac
     wtn=${d##*/}; pats=$(jq -r --arg w "$wtn" '.tasks[] | select((.wt // .id) == $w) | (.writes // [])[]' "$s/board.json"); file=$(git -C "$d" status --porcelain --untracked-files=no | head -1)
     # a new file counts when a task may write it; else it is build output, as in `park`
-    [ -n "$file" ] || while IFS= read -r -d '' file; do ! in_paths "$file" "$pats" || break; file=""; done < <(git -C "$d" ls-files -z --others --exclude-standard)
+    [ -n "$file" ] || while IFS= read -r -d '' file; do ! in_paths "$file" "$pats" || by_check "$file" || break; file=""; done < <(git -C "$d" ls-files -z --others --exclude-standard)
     [ -z "$file" ] || printf ' %s' "$d"
   done
   for br in $(git -C "$r" for-each-ref --format='%(refname:short)' "refs/heads/lbo/$1/"); do holds "$br" "$2" || printf ' %s' "$br"; done
@@ -421,7 +421,8 @@ content() {   # $1 = a folder: the git tree of what a check there tests: the com
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
   pats=$(writes_of; docs_paths)
   while IFS= read -r -d '' f; do ! in_paths "$f" "$pats" || new+=("$f"); done < <(git -C "$top" ls-files -z --others --exclude-standard)
-  if [ "${#new[@]}" -eq 0 ] && [ -z "$(git -C "$top" --no-optional-locks status --porcelain --untracked-files=no)" ]; then git -C "$top" rev-parse -q --verify 'HEAD^{tree}' || true; return 0; fi
+  f=$(git -C "$top" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null) || return 0   # git cannot tell: no proof
+  if [ "${#new[@]}" -eq 0 ] && [ -z "$f" ]; then git -C "$top" rev-parse -q --verify 'HEAD^{tree}' || true; return 0; fi
   i=$s/logs/.index.$$; cp "$(git -C "$top" rev-parse --path-format=absolute --git-path index)" "$i" 2>/dev/null || true   # never the real index
   # When git cannot save the files (a sandbox keeps .git read-only), the index still has the old content: print nothing then.
   if GIT_INDEX_FILE=$i git -C "$top" add -u 2>/dev/null && { [ "${#new[@]}" -eq 0 ] ||
@@ -430,14 +431,48 @@ content() {   # $1 = a folder: the git tree of what a check there tests: the com
   fi
   rm -f "$i"
 }
+loose() {   # $1 = a folder: the files in the allowed paths that are changed or new there and not committed, one per line
+  local top f pats; top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0; pats=$(writes_of; docs_paths)
+  { git -C "$top" --no-optional-locks diff --name-only --no-renames --ignore-submodules=untracked -z HEAD; git -C "$top" ls-files -z --others --exclude-standard; } 2>/dev/null |
+    while IFS= read -r -d '' f; do ! in_paths "$f" "$pats" || printf '%s\n' "${f//$'\n'/?}"; done
+}
+by_check() {   # $1 = a file: did a listed check make or change it? What another command left, such as a generator, must be committed
+  local c; [ -n "${made+x}" ] || made=$(while IFS= read -r c; do [ -z "$c" ] || runs_of "$c" made; done <<<"$(needed_checks)")
+  grep -qxF -- "$1" <<<"$made"
+}
+brought_in() {   # $1 = a branch, $2 = a commit: does the commit have its work, merged, squashed into one commit, or picked one by one?
+  local at id; ! holds "$1" "$2" || return 0
+  at=$(git -C "$r" merge-base "$1" "$2" 2>/dev/null) || return 1
+  [ "$(git -C "$r" merge-tree --write-tree "$2" "$1" 2>/dev/null)" != "$(tree_of "$2")" ] || return 0   # merging it would change nothing
+  id=$(git -C "$r" diff --no-ext-diff --no-color --binary "$at" "$1" | git patch-id --stable | cut -d' ' -f1)
+  [ -z "$id" ] || ! git -C "$r" log -p --no-ext-diff --no-color --binary "$at..$2" | git patch-id --stable | grep "^$id " >/dev/null || return 0
+  ! git -C "$r" cherry "$2" "$1" | grep '^+' >/dev/null
+}
+left_out() {   # $1 = commit that would land: what the requirement's tasks have that is not in it, with the way on
+  local int=lbo/$fid/integration wtn d f br list="" out=""
+  while IFS= read -r wtn; do   # only of tasks on the board: a dropped one is not needed
+    d=$s/wt/$wtn; case $(branch_in "$d") in "lbo/$fid/"*) ;; *) continue ;; esac
+    while IFS= read -r f; do [ -z "$f" ] || by_check "$f" || list="$list
+    $d: $f"; done <<<"$(loose "$d")"
+  done <<<"$(jq -r '["_int"] + [.tasks[] | .wt // .id] | unique[]' "$b")"
+  [ -z "$list" ] || { echo "  not committed, in its allowed paths:$(head -21 <<<"$list")
+  Commit it or delete it: one task with that folder's name as \"wt\" and these files as \"writes\", which commits what $fid needs and deletes the rest"; return; }
+  while IFS= read -r wtn; do
+    br=lbo/$fid/$wtn; git -C "$r" rev-parse -q --verify "refs/heads/$br^{commit}" >/dev/null || continue
+    brought_in "$br" "$1" || brought_in "$br" HEAD || out="$out $br"
+  done <<<"$(jq -r '[.tasks[] | .wt // .id | select(. != "_int")] | unique[]' "$b")"
+  [ -z "$out" ] || echo "  tasks that are DONE, but whose work is not in $int:$out
+  Merge it: the Merger (lbo.sh ref team), then the checks again. Only when the person (unattended: the Decider) says that it is not needed, or is
+  there in another form: git branch -m <branch> lbo-old/<branch without lbo/>, which keeps it"
+}
 same_content() {   # $1 = tree a check ran on, $2 = the commit there, $3 = tree to land: do only documents differ? Sets $differs
   local st f docs all; differs=""; [ "$1" != "$3" ] || return 0
   all=$(git -C "$r" -c core.quotePath=false diff-tree -r --no-renames --name-status "$1" "$3" 2>/dev/null) || { differs=" (git no longer has it)"; return 1; }
   docs=$(docs_paths)
   while IFS=$'\t' read -r st f; do
     [ -n "$f" ] && ! in_paths "$f" "$docs" || continue
-    # A new file that was never committed, then or later, is what a check left behind: it must not make every check run again.
-    [ "$st" != D ] || git -C "$r" cat-file -e "$2:$f" 2>/dev/null || continue
+    # A new file that a check left behind, and that was never committed, must not make every check run again.
+    [ "$st" != D ] || git -C "$r" cat-file -e "$2:$f" 2>/dev/null || ! by_check "$f" || continue
     differs="$differs $f"; [ "${#differs}" -lt 200 ] || break
   done <<<"$all"
   [ -z "$differs" ]
@@ -451,14 +486,14 @@ needed_checks() {   # a listed `diffcheck` is not one: `unproven` always looks a
       + (if $check | test("^[^ ]*lbo\\.sh exec ") then {run: $check, cmd: null} else {run: "\($x) check-\(.key + 1) \($check | @sh)", cmd: $check} end)' "$b"
 }
 deferred() { jq -e .deferred <<<"$1" >/dev/null; }   # $1 = a line of needed_checks
-runs_of() {   # $1 = a line of needed_checks: every run of it, the last one first: result, commit, log, tree
+runs_of() {   # $1 = a line of needed_checks: every run of it, the last one first: result, commit, log, tree. $2 = made: the files they made
   [ -s "$s/logs/runs.jsonl" ] || return 0
   # One that already goes through exec is known by its words without quotes, or by its log name when the shell fills in a part.
-  jq -rnR --argjson c "$1" --arg fid "$fid" 'def words: gsub("[\"\u0027\\\\\\s]+"; " ") | sub("^ "; "") | sub(" $"; "");
+  jq -rnR --argjson c "$1" --arg fid "$fid" --arg want "${2:-}" 'def words: gsub("[\"\u0027\\\\\\s]+"; " ") | sub("^ "; "") | sub(" $"; "");
     ($c.run | sub("^[^ ]*lbo\\.sh exec +((-n|--max|--quiet) +[0-9]+ +)*"; "")) as $own
     | ($own | words | sub(" .*"; "") | ltrimstr($fid + "-") | gsub("[^A-Za-z0-9._-]"; "_")) as $name | ($own | words | sub("^[^ ]+ ?"; "")) as $words
     | [inputs | fromjson? | select(.rc != null and (.tree // "") != "") | select(if $c.cmd then .cmd == $c.cmd
-        else (.cmd // "" | words) == $words or (.name == $name and ($own | test("[$`]"))) end)] | reverse[] | [.rc, .commit, .log, .tree] | @tsv' "$s/logs/runs.jsonl" 2>/dev/null || true
+        else (.cmd // "" | words) == $words or (.name == $name and ($own | test("[$`]"))) end)] | if $want == "made" then .[] | .made[]? else reverse[] | [.rc, .commit, .log, .tree] | @tsv end' "$s/logs/runs.jsonl" 2>/dev/null || true
 }
 passed() {   # $1 = a line of needed_checks, $2 = tree: did its last run on this content pass? Else $why; $failed when it ran and failed
   local rc at log tree since=""; why="it never ran on this content" failed=""
@@ -477,7 +512,9 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
   out=$(jq -r '[(.tasks[] | select(.status != "DONE") | "\(.id) (\(.status))"), ((.steps // [])[] | select(.role != "analyst" and .role != "decider") | "\(.id)/\(.role) (running)")] | join(", ")' "$b")   # those two never touch its files
   [ -z "$out" ] || { echo "  not finished: $out
   Finish them (lbo.sh recover, when nothing works on them any more). A task that is not needed: lbo.sh tasks drop <id>"; return; }
-  tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}") || return 0   # no branch: it needed no commit, or was merged by hand
+  tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}") || tip=""
+  out=$(left_out "${tip:-HEAD}"); [ -z "$out" ] || { echo "$out"; return; }
+  [ -n "$tip" ] || return 0   # no branch: it needed no commit, or was merged by hand
   base=$(start_of "$int")
   if [ -n "$base" ] && git -C "$r" rev-parse -q --verify "$base^{commit}" >/dev/null; then
     if [ -n "$(writes_of)" ] && ! out=$("$0" diffcheck _int 2>&1); then
@@ -525,10 +562,14 @@ record_deferred() {   # $1 = the commit that lands: a line in runs.jsonl for eac
   done <<<"$(needed_checks)"
 }
 proof_note() {   # $1 = what lands: what the proof does not cover, without stopping anything
-  local c out="" tree; tree=$(tree_of "$1") || return 0
+  local c out="" tree t at trees=""; tree=$(tree_of "$1") || return 0
   [ -n "$(needed_checks)" ] || { echo "note: $fid lists no checks, so nothing shows that it works"; return 0; }
   while IFS= read -r c; do [ -n "$c" ] && deferred "$c" && ! passed "$c" "$tree" || continue; echo "deferred to the full run, not passed: $(jq -r .check <<<"$c")"; done <<<"$(needed_checks)"
-  out=$(jq -rnR --arg fid "$fid" --arg tree "$tree" '[inputs | fromjson? | select(.req == $fid and .tree == $tree and .rc == 0) | (.unsaved // [])[] | select(startswith("?? ")) | .[3:]] | unique | .[:5] | join(", ")' "$s/logs/runs.jsonl" 2>/dev/null) || out=""
+  while IFS=$'\t' read -r t at; do [ -z "$t" ] || ! same_content "$t" "$at" "$tree" || trees="$trees $t"; done <<<"$(jq -rnR --arg fid "$fid" '
+    [inputs | fromjson? | select(.req == $fid and .rc == 0 and (.tree // "") != "") | [.tree, .commit]] | unique[] | @tsv' "$s/logs/runs.jsonl" 2>/dev/null)"
+  by_check "" || true   # sets $made
+  out=$(jq -rnR --arg fid "$fid" --arg trees "$trees" --arg made "$made" '($trees | split(" ")) as $trees | ($made | split("\n")) as $made
+    | [inputs | fromjson? | select(.req == $fid and .rc == 0) | .tree as $tree | select(any($trees[]; . == $tree)) | (.unsaved // [])[] | select(startswith("?? ")) | .[3:]] | unique - $made | .[:5] | join(", ")' "$s/logs/runs.jsonl" 2>/dev/null) || out=""
   [ -z "$out" ] || echo "note: these files are not in git, but were there when its checks passed: $out. If the code needs one, it is missing now"
 }
 
@@ -1546,7 +1587,7 @@ EOF
     old_side() { case $1 in *...*) git -C "$r" merge-base "${1%%...*}" "${1##*...}" 2>/dev/null || true ;; *) echo "${1%%..*}" ;; esac; }
     # Prints "! file: line" for a line of an assertion or a test, "- file: line" for another one. An assertion goes on until
     # its brackets are closed. In a file where none is recognised (test data, an unknown framework) every line counts.
-    changed() { git -C "$r" -c core.quotePath=false diff -U0 --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ --diff-filter=MD "$1" | LC_ALL=C awk -v repo="$r" -v old="$(old_side "$1")" '
+    changed() { git -C "$r" -c core.quotePath=false diff -U0 --no-renames --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ --diff-filter=MD "$1" | LC_ALL=C awk -v repo="$r" -v old="$(old_side "$1")" '
       function key(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
       function quoted(x) { gsub(/\047/, "\047\\\047\047", x); return "\047" x "\047" }
       function declares(x) {   # lower case: a test, or a group of tests
@@ -1647,7 +1688,7 @@ EOT
       log=$s/logs/${fid:+$fid-}$name; [ "$n" -gt 1 ] && log=$log-$i; log=$log.log; rf=$log.run; start=$(date +%s); why=""
       : > "$log"
       # what it tests, for `land`: the files as they are now, before the check itself writes any
-      at=$(git rev-parse -q --verify HEAD 2>/dev/null) || at=""; tree=$(content "$here")
+      at=$(git rev-parse -q --verify HEAD 2>/dev/null) || at=""; tree=$(content "$here"); was=$(loose "$here")
       unsaved=$(git -c core.quotePath=false --no-optional-locks status --porcelain 2>/dev/null | head -20 | jq -Rn '[inputs]') || unsaved='[]'
       set -m; bash -o pipefail -c "$cmd" > "$log" 2>&1 < /dev/null & pg=$!; set +m
       jq -n --argjson pid $$ --argjson pg "$pg" --arg name "${fid:+$fid-}$name$([ "$n" -gt 1 ] && echo "-$i")" --arg cmd "$cmd" \
@@ -1662,10 +1703,10 @@ EOT
       done
       set +e; { wait "$pg"; } 2>/dev/null; rc=$?; set -e; pg=""; secs=$(( $(date +%s) - start ))
       if [ -n "$why" ]; then rc=124; echo "lbo exec: TIMEOUT, stopped after $(mins "$secs"): $why" >> "$log"; fi
-      rm -f "$rf"; rf=""
-      jq -cn --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
+      rm -f "$rf"; rf=""; did=$(loose "$here" | grep -vxF -- "$was" || true)
+      jq -cn --arg made "$did" --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
         --arg req "$fid" --arg cmd "$cmd" --arg log "$log" --arg at "$at" --arg tree "$tree" --argjson unsaved "$unsaved" \
-        '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log}' >> "$runs"
+        '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
       if [ "$rc" -eq 0 ]; then jq --arg k "$key" --argjson v "$secs" '.[$k] = $v' "$hist" > "$hist.tmp.$$" && mv "$hist.tmp.$$" "$hist"; fi
       echo "RUN $i/$n EXIT $rc  $(mins "$secs")  log: $log"
       [ "$rc" -eq 0 ] || break; i=$((i + 1))
@@ -1920,7 +1961,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     # --reset moves the branch back to the checkpoint instead, only when nothing landed after it. --done is for the person: it
     # only records an undo that lbo cannot prove, and is refused when all of the landing is still there.
     id=${1:?usage: lbo.sh rollback <id> [--reset | --done]}; how=${2:-revert}; s=$(state); r=$(root); bl=$s/backlog.json
-    cp=$(jq -c --arg id "$id" '(.items[] | select(.id == $id) | .checkpoint) // empty' "$bl" 2>/dev/null)
+    cp=$(jq -c --arg id "$id" '(.items[] | select(.id == $id) | .checkpoint) // empty' "$bl" 2>/dev/null) || cp=""
     [ -n "$cp" ] || die "$id has no checkpoint: only a requirement landed with lbo.sh land (ff or squash) can be rolled back"
     case $how in revert|--reset|--done) ;; *) die "usage: lbo.sh rollback <id> [--reset | --done]" ;; esac
     said=""; [ "$how" != --done ] || { said=1; how=revert; }

@@ -468,7 +468,7 @@ two_tasks() {   # R01 with two tasks that ran at the same time, both merged into
   working; local i=$S/wt/_int; "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; "$L" wt T2 > /dev/null
   put "$S/wt/T1" src/a.x a t1; put "$S/wt/T2" src/b.x b t2; git -C "$i" merge -q --no-ff -m m1 lbo/R01/T1; git -C "$i" merge -q --no-ff -m m2 lbo/R01/T2; ready
 }
-ready() { edit board.json '.tasks[].status = "DONE" | .feature.checks = [] | .feature.writes = ["**"]'; }   # to land, with nothing left to prove: the t_proof tests look at that
+ready() { edit board.json '.tasks[].status = "DONE" | .feature.checks = [] | .feature.writes = ["src/**", "tests/**", "a", "b", "sub", "lib/**"]'; }   # to land, with nothing left to prove: the t_proof tests look at that
 undone() { gone_from src/a.x; gone_from src/b.x; same "" "$(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; }
 t_rollback_merges() {
   two_tasks; ok land ff; ok rollback R01; undone; same 'Revert "R01: one"' "$(git log -1 --format=%s)" "the subject"; same "$(git rev-parse 'lbo/R01^{commit}')" "$(git rev-parse HEAD^)" "the commit before the undoing one"
@@ -831,9 +831,9 @@ t_doctor_unfinished() {
   two_tasks; ok land ff; finished; git rm -q src/a.x src/b.x; git commit -qm "not needed any more"; doctor; silent "later work removed it, nobody rolled it back"
   two_tasks; ok land ff; finished; stops undone rollback R01 --reset; doctor; says "UNFINISHED: nothing of R01 is left on main"
 }
-clean_on() { two_tasks; ok backlog project '{"clean_repo":true}'; I=$S/wt/_int; edit board.json '.feature.gate = "LAND" | .tasks |= map(.status = "DONE")'; }   # R01 is ready to land in a project with clean_repo
+clean_on() { two_tasks; ok backlog project '{"clean_repo":true}'; I=$S/wt/_int; edit board.json '.feature.gate = "LAND" | .feature.writes = ["**"] | .tasks |= map(.status = "DONE")'; }   # R01 is ready to land in a project with clean_repo
 t_clean_repo_setting() {   # off by default, and then nothing changes; a value that would be taken for off is refused
-  two_tasks; I=$S/wt/_int; put "$I" AGENTS.md rules rules; put "$I" .claude/s.json x x; mkdir .codex; echo x > .git/info/exclude; echo .codex/ >> .git/info/exclude; echo x > .codex/x
+  two_tasks; I=$S/wt/_int; put "$I" AGENTS.md rules rules; put "$I" .claude/s.json x x; mkdir .codex; echo x > .git/info/exclude; echo .codex/ >> .git/info/exclude; echo x > .codex/x; edit board.json '.feature.writes = ["**"]'
   doctor; no_says "clean_repo"; ok land ff; no_says "clean_repo"; holds AGENTS.md
   two_tasks; mkdir .claude; echo x > .claude/x; no "uncommitted changes" land ff
   no "clean_repo is true or false" backlog project '{"clean_repo":"yes"}'; no "clean_repo is true or false" backlog import '{"clean_repo":1,"items":[]}'
@@ -921,7 +921,7 @@ t_land_leftover_work() {   # commits after the landing; branches and files that 
   for how in ff squash; do
     land_as $how
     two_tasks; ok "${LAND[@]}"; ok wt _int; put "$S/wt/_int" src/f.x f fix; no "lbo/R01/integration has commits that did not" "${LAND[@]}"; git merge -q --no-ff -m "by hand" lbo/R01/integration; ok "${LAND[@]}"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"
-    two_tasks; put "$S/wt/T2" src/late.x late late; tip=$(git rev-parse lbo/R01/T2); echo mine > "$S/wt/T2/junk"; ok "${LAND[@]}"; says "did not land: lbo/R01/T2"; same "$tip" "$(git rev-parse lbo/R01/T2)" "the branch that was not merged"; holds "$S/kept/R01-T2/junk"; gone_from "$S/wt/T2"
+    two_tasks; edit board.json '.tasks[1].status = "BLOCKED"'; ok tasks drop T2; put "$S/wt/T2" src/late.x late late; tip=$(git rev-parse lbo/R01/T2); echo mine > "$S/wt/T2/junk"; ok "${LAND[@]}"; says "did not land: lbo/R01/T2"; same "$tip" "$(git rev-parse lbo/R01/T2)" "the branch that was not merged"; holds "$S/kept/R01-T2/junk"; gone_from "$S/wt/T2"
     ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int
   done
 }
@@ -990,7 +990,7 @@ t_left_over_no_git() {   # git was killed while it removed a worktree, so the fo
   same "lbo/R02/integration lbo/R02/T1 lbo/R02/T2" "$(for i in _int T1 T2; do git -C "$w/$i" symbolic-ref --short HEAD; done | xargs)" "the branches"
 }
 t_kept_small() {   # what git ignores does not go to kept/, and everything else does
-  local k; two_tasks; k=$S/kept/R01-T2; echo build/ >> .git/info/exclude; mkdir "$S/wt/T2/build"; echo big > "$S/wt/T2/build/big"; echo mine > "$S/wt/T2/junk"; echo more >> "$S/wt/T2/src/b.x"; ok land ff
+  local k; two_tasks; k=$S/kept/R01-T2; echo build/ >> .git/info/exclude; mkdir "$S/wt/T2/build"; echo big > "$S/wt/T2/build/big"; echo mine > "$S/wt/T2/junk"; echo more >> "$S/wt/T2/src/b.x"; edit board.json '.tasks[1].status = "BLOCKED"'; ok tasks drop T2; ok land ff
   holds "$k/junk"; same "b more" "$(xargs < "$k/src/b.x")" "the unsaved edit"; gone_from "$k/build"
 }
 t_rollback_done() {   # lbo cannot prove that it was undone, because later work has a line in common: the person can say so
@@ -1193,6 +1193,16 @@ t_usage_high_no_reset() {   # with nothing else known, a high figure is waited f
   used; ok loop wait --rate-limit; ok loop wake; ok usage 95; at 961; ok loop wake; says "wait "; later A
   unset LBO_NOW
 }
+t_usage_ended() {   # work whose session has ended, or that began longer ago than a window lasts, takes no room, also when its repository is gone
+  local a b dead; sh -c 'exit 0' & dead=$!; wait "$dead"
+  used; a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; b=$("$L" path); S=$b; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"
+  row() { S=$b; edit board.json ".tasks[0] += {status: \"IN_PROGRESS\", est_pct: 80, started_at: $1, owner: $2} | .steps = [{id: \"gate\", role: \"verifier\", est_pct: 5, started_at: $1, owner: $2}]"; S=$a; }
+  cd "$T/repo"; row "$NOW" "\"$$|x\""; ok usage 5; later A; says "Used: 90%"; says "Running in other projects: $(basename "$b"): A gate/verifier."
+  row "$NOW" "\"$dead|x\""; ok usage 5; shows 5; no_says "other projects"; row $((NOW - 18001)) "\"$$|x\""; ok usage 5; shows 5; row $((NOW - 17000)) null; ok usage 5; shows 90
+  # in the window after the reset: what lives still counts, and only that
+  row "$NOW" "\"$$|x\""; ledger 3 17990; rm "$LBO_HOME/accounts/claude-0.reading.json"; at 20; shows 85; row "$NOW" "\"$dead|x\""; at 0; ledger 3 17990; at 20; ok start B; is "$LEDGER" '.ledger_pct == 4'
+  rm -rf "$T/repo/two"; row $((NOW - 90000)) null; at 40000; ok start C; unset LBO_NOW
+}
 t_usage_first_minutes() {   # what ended since the figure counts at once, also in other projects
   used; ledger 20; ok usage 82; ok start A; ok finish A DONE 8; shows 90; later B
   used; ledger 20; local a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"
@@ -1327,7 +1337,7 @@ t_proof_same_content() {   # what does not change the content asks for no new ru
 t_proof_unsaved() {   # a check tests the files as they are, committed or not
   local w
   proving; echo b > "$I/src/a.x"; echo n > "$I/src/new.x"; mkdir "$I/build"; echo o > "$I/build/o"; w=$(git -C "$I" status --porcelain); ok exec T1-worker "$CHECK"; same "$w" "$(git -C "$I" status --porcelain)" "the worktree after exec"
-  no "a check there tests them too: src/a.x" land ff; says "different since then: src/a.x"   # what was tested is not what would land
+  no "$I: src/a.x" land ff; says "$I: src/new.x"; no_says "build/"   # what was tested is not what would land
   git -C "$I" add src; git -C "$I" commit -qm "as tested"; way ff; ok land ff; says "note: these files are not in git, but were there when its checks passed: build/"; holds src/new.x   # the Worker's run before its commit is the proof
   is <(tail -1 "$S/logs/runs.jsonl") ".req == \"R01\" and .cmd == \"$CHECK\" and .rc == 0 and (.commit | length == 40) and (.tree | length == 40) and .unsaved == [\" M src/a.x\", \"?? build/\", \"?? src/new.x\"]"
   # what a check leaves behind where a task may write does not hold up the next check
@@ -1338,6 +1348,49 @@ t_proof_readonly_git() {   # where git cannot save the files a check tested (Cod
   local f="test \"\$(cat src/a.x)\" = fixed"
   proving "$f"; echo fixed > "$I/src/a.x"; chmod -R a-w .git/objects; ok exec check-1 "$f"; chmod -R u+w .git/objects
   is <(tail -1 "$S/logs/runs.jsonl") '.rc == 0 and .tree == ""'; git -C "$I" checkout -q src/a.x; no "never ran on this content" land ff
+}
+t_proof_new_file() {   # a new file that is not committed lets a check pass that fails on what lands: commit it or delete it, unless a listed check made it
+  local how need="test -s src/needed.x"
+  for how in $LAND_WAYS; do
+    proving "$need"; way $how; echo x > "$I/src/needed.x"; ok exec check-1 "$need"; no "$I: src/needed.x" "${LAND[@]}"; says "Commit it or delete it"; ok gate; says "src/needed.x"
+    rm "$I/src/needed.x"; no "different since then: src/needed.x" "${LAND[@]}"; echo x > "$I/src/needed.x"
+    git -C "$I" add src; git -C "$I" commit -qm "the file"; lands; git show HEAD:src/needed.x > /dev/null 2>&1 || [ "$how" = manual ] || fail "it should have landed"
+    # made by another command, a generator, it is as good as forgotten
+    proving "$need"; way $how; ok exec generate "echo x > src/needed.x"; ok exec check-1 "$need"; no "$I: src/needed.x" "${LAND[@]}"
+  done
+  # a changed file is no different, also in the worktree of a task and in the documents; a file outside the allowed paths is only named
+  proving; ok exec check-1 "$CHECK"; echo b > "$I/src/a.x"; no "$I: src/a.x" land ff; git -C "$I" checkout -q src/a.x; mkdir "$I/docs"; echo d > "$I/docs/ñ x.md"; no "$I: docs/ñ x.md" land ff; rm -r "$I/docs"; echo o > "$I/other"; way ff; lands
+  # a check that changes a file each time it runs, and one of an earlier 0.9.0, which did not record what a check made
+  proving "date >> src/a.x"; ok exec check-1 "date >> src/a.x"; is <(tail -1 "$S/logs/runs.jsonl") '.made == ["src/a.x"]'; way ff; lands
+  proving "echo x > src/left.x"; ok exec check-1 "echo x > src/left.x"; jq -c 'del(.made)' "$S/logs/runs.jsonl" > "$T/edit"; cp "$T/edit" "$S/logs/runs.jsonl"
+  no "Commit it or delete it" land ff; rm "$I/src/left.x"; ok exec check-1 "echo x > src/left.x"; way ff; lands
+}
+t_proof_unmerged() {   # what a DONE task did is in what lands; correct work lands, however it was brought in
+  local how in w
+  parallel() {   # T1 is merged into _int, T2 has a commit on its own branch, and the check has passed
+    proving; ok tasks '[{"id":"P1","title":"p","role":"worker","writes":["src/p.x"]},{"id":"P2","title":"q","role":"worker","writes":["src/q.x"]}]'; ok wt P1; ok wt P2; w=$S/wt/P2
+    put "$S/wt/P1" src/p.x p p1; put "$w" src/q.x q q1; printf 'q\nq2\n' > "$w/src/q.x"; git -C "$w" commit -qam q2; git -C "$I" merge -q --no-ff -m m1 lbo/R01/P1; edit board.json '.tasks[].status = "DONE"'
+  }
+  for how in $LAND_WAYS; do
+    parallel; way $how; ok exec check-1 "$CHECK"; no "not in lbo/R01/integration: lbo/R01/P2" "${LAND[@]}"; no_says "lbo/R01/P1"; ok gate; says "lbo/R01/P2"
+    git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; no "different since then: src/q.x" "${LAND[@]}"; ok exec check-1 "$CHECK"; lands
+    for in in squash squash_changed pick rename cleaned dropped; do
+      parallel; way $how
+      case $in in
+        squash*) git -C "$I" merge -q --squash lbo/R01/P2 > /dev/null 2>&1; git -C "$I" commit -qm "P2 in one" ;;
+        pick) put "$I" src/z.x z z; git -C "$I" cherry-pick lbo/R01/P2~1 lbo/R01/P2 > /dev/null ;;
+        rename) git branch -m lbo/R01/P2 lbo-old/R01/P2 ;;   # what the refusal says
+        cleaned) git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; ok clean; ok wt _int; git branch -q -D lbo/R01/P1 lbo/R01/P2 ;;
+        dropped) edit board.json '(.tasks[] | select(.id == "P2")).status = "BLOCKED"'; echo unsaved > "$w/src/q.x"; ok tasks drop P2 ;;
+      esac
+      [ $in != squash_changed ] || put "$I" src/q.x other later
+      ok exec check-1 "$CHECK"; lands; [ $in != dropped ] || kept "$(git rev-parse lbo/R01/P2)" "of the dropped task"
+    done
+    # not committed in its worktree
+    parallel; way $how; git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; ok exec check-1 "$CHECK"; echo more >> "$w/src/q.x"; no "$w: src/q.x" "${LAND[@]}"; git -C "$w" checkout -q src/q.x; echo n > "$w/src/n.x"; no "$w: src/n.x" "${LAND[@]}"; rm "$w/src/n.x"; echo junk > "$w/junk"; lands
+  done
+  # everything was merged by hand and the integration branch is gone, but not this task
+  parallel; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; no "lbo/R01/P2" gate next; git merge -q --no-ff -m m2 lbo/R01/P2; ok gate next; ok close
 }
 t_proof_files() {   # only allowed files, documents, and what the person or the Decider approved
   local how
@@ -1356,6 +1409,14 @@ t_proof_tests() {   # an assertion that was there needs a yes; a wait does not
   for how in $LAND_WAYS; do
     proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 2\nassert one\nsleep 9')" waits; ok exec check-1 "$CHECK"; ok testdiff all; says "none"; says "They need no yes"; says "tests/a_test.sh: sleep 1"; lands
     proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide R01-testdiff "ok?" "APPROVE" "replaced"; lands
+  done
+}
+t_testdiff_renamed() {   # a test that is moved and weakened at once
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; git -C "$I" rm -q tests/a_test.sh; put "$I" tests/a_test.sh "$(seq -f 'setup %g' 30; echo 'assert one')" longer; git -C "$I" branch -f base HEAD; edit board.json ".feature.base = \"$(git rev-parse base)\""; git merge -q base
+    git -C "$I" mv tests/a_test.sh tests/b_test.sh; sed 's/assert one/true/' "$I/tests/b_test.sh" > "$T/edit"; cp "$T/edit" "$I/tests/b_test.sh"; git -C "$I" commit -qam moved
+    ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" testdiff all; no "tests/a_test.sh: assert one" "${LAND[@]}"
   done
 }
 t_testdiff_kinds() {   # which removed lines are asked about: A in front of a line; what is not recognised at all is asked about too

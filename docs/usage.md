@@ -54,7 +54,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `handoff <task> <JSON>` | Store what a stopped agent left for the next one |
 | `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now. While a requirement is active, `exec` called outside its worktrees, for instance in your checkout, runs in the worktree in use and says so; it refuses when there is none yet or several are in use. It also refuses a command with a `$NAME` that nothing sets |
 | `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git`. `--executable <file> ...` at the end makes those files executable, in the commit and in the worktree, also when nothing else changed |
-| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed or removed assertions and tests that existed before (waits and setup are listed apart, and need no yes); write the requirement's diff for a reviewer |
+| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed or removed assertions and tests that existed before (waits and setup are listed apart, and need no yes; a renamed test file counts as removed); write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE` |
 | `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land. `land` refuses until its tasks, checks and changed files are proven, and lists what is missing with the commands that solve it; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
@@ -76,7 +76,8 @@ and Max plans. On a Team plan or an API key there is none: read `/usage` yoursel
 `report` shows no quota figure.
 
 A figure counts until the window resets. lbo adds what its ledger of estimates has gained since, in all projects, and the
-estimates of work that ran when you gave it. A newer figure replaces it, and a real rate limit counts as 100%. If you know
+estimates of work that ran when you gave it. Work whose session has ended does not count as running, and
+work that began more than 5 hours ago is not carried into later windows. A refusal of `start` names what runs in other projects. A newer figure replaces it, and a real rate limit counts as 100%. If you know
 when the window resets, add it in seconds since 1970: `lbo.sh usage 85 1798700000`. Without it the figure ends with the window
 lbo knows, at most 5 hours after you gave it; `usage` prints that time. `lbo dash` shows the percentage that `start` uses.
 

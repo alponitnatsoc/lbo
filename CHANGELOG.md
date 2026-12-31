@@ -12,12 +12,14 @@ requirement that is in progress needs one more run of its checks before it can l
 
 ### Added
 
-- **Proof at landing.** `land`, and `gate next` when you land by hand, refuse until the tasks are done, every listed check has passed
-  on exactly the content that lands, only allowed files changed, and you said yes to changed assertions. The refusal lists what is
+- **Proof at landing.** `land`, and `gate next` when you land by hand, refuse until the tasks are done and their work is merged and
+  committed, every listed check has passed on exactly the content that lands, only allowed files changed, and you said yes to changed
+  assertions. The refusal lists what is
   missing and the commands that solve it; `gate` shows it beforehand. Files under the project's `docs` paths are always allowed and
   make no check run again. A yes for other files, or for tests that failed before too, is recorded as decision `<id>-files` or
   `<id>-checks`. Found in an audit of a real project, where `land` looked at none of this.
-- `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`. The Verifier's
+- `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`, and the
+  files in the allowed paths that the check itself made or changed. The Verifier's
   brief leaves out checks that have passed on exactly this content.
 - **The relay: `lbo-loop claude codex`** uses two subscriptions in turn. When the 5-hour window or the week of one is used up, or its
   CLI does not work, the other goes on from the board; when both are used up, the loop waits for the first reset. It reads the real
@@ -44,13 +46,16 @@ requirement that is in progress needs one more run of its checks before it can l
 - **Commands that change the state have no shell version any more.** Without the Rust program they change nothing and say how to
   install it; `check` and `doctor` report it. `status`, `report` and `stale` keep their shell version. `impact` needs the program too.
 - **`start` enforces the quota and `max_parallel`.** Both were only text: with a limit of 2, five agents were started and the ledger
-  went to 102%. It refuses with exit code 75, changes nothing, and shows the figures and the ways on. From `VERIFY` to `LAND` the
+  went to 102%. It refuses with exit code 75, changes nothing, and shows the figures, the work that
+  runs in other projects, and the ways on. What a session that has ended left on the board does not count, and work
+  that began more than 5 hours ago is not carried into later windows. From `VERIFY` to `LAND` the
   requirement's own work may use the reserve.
 - **The quota ledger follows the real window.** A usage figure counts until the reset, not for 10 minutes, and lbo adds the estimates
   of the work since, in all projects. A real rate limit counts as 100% until the reset, and raises the estimates once. Before, the
   loop could wait for hours in a fresh window, or go on past the limit. `lbo dash` shows the percentage that `start` uses.
 - `testdiff` asks only for changed or removed assertions and tests. Other changed lines, such as waits and setup, are listed and
-  need no yes. In a file where it recognises no assertion, every line still does.
+  need no yes. In a file where it recognises no assertion, every line still does. A test file that was renamed counts as removed:
+  before, one that was renamed and weakened at once was not listed.
 - `diffcheck _int` allows the project's `docs` paths, and does not count files that came in with a merge of the main branch.
 - `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
   state folder, without what git ignores there (build output). `next` and `wt` do the same with a worktree of an earlier requirement.

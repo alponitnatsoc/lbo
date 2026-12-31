@@ -61,9 +61,13 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 `lbo.sh park "<reason>"`. Never repeat a refused landing without a change.
 
 - **Every task is `DONE`** and no step of this requirement is running.
+- **The work of every task is in the integration branch,** merged, squashed or picked. A branch that was not merged goes to the Merger. When the
+  person (unattended: the Decider) says that it is not needed, rename it as the message says; that keeps it.
+- **Nothing in the allowed paths is uncommitted** in the worktrees of its tasks. A check would pass with a forgotten file and fail without it. One task
+  commits it or deletes it. Only what a listed check itself made or changed is left out.
 - **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
   the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
-- **Changed assertions and tests have a yes** (see "Changes to existing tests").
+- **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
 - **Every listed check passed on exactly this content.** `exec` records the content with each run, uncommitted changes
   included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
   that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
