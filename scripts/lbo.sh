@@ -2119,12 +2119,16 @@ EOT
           finish_landing_first "$fid"
           at=$(landing_tip)
           if must_prove; then
-            x=lbo/$fid/integration
-            if [ "$(jq -r '.feature.land // "manual"' "$b")" != manual ] && [ "$at" != "$(git -C "$r" rev-parse HEAD)" ] &&
-              git -C "$r" rev-parse -q --verify "refs/heads/$x^{commit}" >/dev/null && ! brought_in "$x" HEAD; then
-              die "$fid has not landed: $x is not in $(branch_in "$r"). Land it first: lbo.sh land $(jq -r '.feature.land' "$b")   (squash needs a message)"
-            fi
             proof_tip=$at prove "$fid cannot leave LAND"
+            x=lbo/$fid/integration
+            if [ "$(jq -r '.feature.land // "manual"' "$b")" != manual ] && git -C "$r" rev-parse -q --verify "refs/heads/$x^{commit}" >/dev/null; then
+              rc=0; landing "$fid" || rc=$?
+              if [ "$rc" = 2 ]; then   # something was committed since that landing was interrupted: has it anything of this one?
+                traces "$after^" "$x" "$after^" HEAD || die "$fid has not landed: nothing of $x is in $(branch_in "$r"). Merge it by hand, then: lbo.sh land"
+              elif [ "$at" != "$(git -C "$r" rev-parse HEAD)" ] && ! brought_in "$x" HEAD; then
+                die "$fid has not landed: $x is not in $(branch_in "$r"). Land it first: lbo.sh land $(jq -r '.feature.land' "$b")   (squash needs a message)"
+              fi
+            fi
             record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
         fi

@@ -1304,7 +1304,7 @@ proving() {   # R01 has one commit in _int and its task is done; its check, $1 o
   jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
   ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; put "$I" src/a.x a a; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
 }
-way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
+way() { case $1 in manual) LAND=(gate next); edit board.json '.feature.land = "manual"' ;; *) land_as "$1" ;; esac; }
 lands() {   # the command in LAND succeeds, and the requirement can be closed
   ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"${1:-DONE}\""
 }
@@ -1587,7 +1587,7 @@ t_proof_deferred() {   # a check that waits for the full run of a batch stops no
   done
   proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
   # the record is not taken for a run of it, neither passed nor failed; and one that did pass is not deferred
-  proving; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
+  proving; way manual; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
   proving; edit board.json '.feature.deferred = .feature.checks'; ok exec check-1 "$CHECK"; ok land ff; no_says "deferred"; same 0 "$(grep -c '"deferred"' "$S/logs/runs.jsonl")" "records"
 }
 
@@ -1808,6 +1808,12 @@ t_gate_unlanded() {   # LAND is not passed by proving work that is not on the br
     proving; edit board.json ".feature.land = \"$how\""; ok exec x "$CHECK"; no "has not landed" gate next; is "$S/board.json" '.feature.gate == "LAND"'
     if [ $how = ff ]; then ok land ff; else ok land squash one; fi; ok gate next; is "$S/board.json" '.feature.gate == "CLOSED"'
   done
+}
+t_squash_refused_then_other() {   # other work after a refused landing is not the requirement's, though its check passes there too
+  proving true; edit board.json '.feature.land = "squash"'; ok exec x true; hook pre-commit 'echo b > src/a.x; git add src/a.x'
+  no "a hook changed files" land squash one; rm .git/hooks/pre-commit; put . other.x o other; ok verify
+  no "R01 has not landed" gate next; is "$S/board.json" '.feature.gate == "LAND"'
+  git merge -q --no-edit lbo/R01/integration; ok land squash one; ok verify; ok gate next; is "$S/board.json" '.feature.gate == "CLOSED"'
 }
 t_squash_two_hooks() {   # one hook changes the content and another adds a commit, so it cannot be taken back: what is there must pass
   proving; edit board.json '.feature.land = "squash"'; ok exec x "$CHECK"
