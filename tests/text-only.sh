@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Do two commits differ only in texts that none of the slow tests reads (tests/core.sh, writers.sh, state.sh, cargo test)?
+# Do two commits differ only in texts that the runtime checks never read?
 #   tests/text-only.sh <base> <commit>    exit 0: yes, those tests can be left out; exit 1: no, or not certain
-# The pull request job and the pre-push hook ask this. The smoke test reads the texts, so it always runs.
-# Only files named here count as texts. Before you add one, delete it in a copy and run the four tests there: they must pass.
+# CI and packaging/release.sh ask this. The documentation smoke check always runs.
+# Add a path here only after verifying that the runtime checks pass without it.
 set -u
 texts='^(README|CHANGELOG|CONTRIBUTING|COMMERCIAL|AGENTS|CLAUDE|SKILL)\.md$|^LICENSE$|^(docs|references|assets)/[^"]*\.(md|svg|png)$'
 cd "$(dirname "$0")/.." || exit 1

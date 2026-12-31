@@ -11,7 +11,7 @@ use crate::Failure;
 use crate::args::{self, Args};
 use crate::decisions;
 use crate::folders::{Folders, is_plain_name};
-use crate::model::{self, Backlog, Board, Decision, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
+use crate::model::{self, Backlog, Board, Decision, DeferredProof, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
 use crate::paths::names_checkout;
 use crate::requirement::ACCEPT_FORM;
 use crate::store::{Change, Store};
@@ -62,8 +62,8 @@ fn check_accept(id: &str, item: &Item) -> Result<(), Failure> {
 /// Whoever could lose data that cannot be recovered shows first, on fake data, that it does not.
 fn check_risk(id: &str, item: &Item) -> Result<(), Failure> {
     let data_checks = item.data_checks();
-    if let Some(check) = data_checks.iter().find(|check| !item.checks.contains(check)) {
-        return refuse(format!("a data check of {id} is not among its checks: {check}; nothing was saved"));
+    if let Some(check) = data_checks.iter().find(|check| !item.checks.contains(check) || is_diffcheck(check)) {
+        return refuse(format!("a behavioral data check of {id} is not among its checks: {check}; nothing was saved"));
     }
     match item.risk("data_risk") {
         Some(risk) if !risk.is_empty() && data_checks.is_empty() => refuse(format!(
@@ -245,6 +245,7 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         }
     };
     add_to_backlog(&mut backlog, &draft, old, before.as_deref(), yes);
+    check_dependencies(&backlog)?;
     add_to_map(&mut map, &draft);
     store.save(change.json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
     let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
@@ -398,6 +399,7 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         ["set", id, given] => set_item(folders, id, args::json_input(given)?, args, out),
         ["project", given] => set_project(folders, args::json_input(given)?, out),
         ["partial", id, missing] if !missing.trim().is_empty() => partial(folders, id, missing, out),
+        ["record-batch", given] => record_batch(folders, args::json_input(given)?, out),
         ["requeue", id] => requeue(folders, id, args, out),
         _ => refuse(BACKLOG_USAGE),
     }
@@ -432,6 +434,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
         item.method.get_or_insert("skill".to_string());
         backlog.items.push(item);
     }
+    check_dependencies(&backlog)?;
     let _ = writeln!(out, "imported {count} items; the backlog has {}", backlog.items.len());
     for item in backlog.items.iter().filter(|item| !item.is_done()) {
         for dep in item.deps.iter().filter(|dep| backlog.item(dep).is_none()) {
@@ -442,6 +445,11 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
         }
     }
     store.save(Change::default().json(folders.backlog(), &backlog)?)
+}
+
+fn check_dependencies(backlog: &Backlog) -> Result<(), Failure> {
+    model::check_dependencies(backlog.items.iter().filter(|item| !item.is_done())
+        .map(|item| (item.id.as_str(), item.deps.as_slice())))
 }
 
 fn check_land(land: &str) -> Result<(), Failure> {
@@ -466,7 +474,10 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
     let changed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
     let (new_checks, new_accept) = (fields.contains_key("checks"), fields.contains_key("accept"));
     let new_risk = fields.contains_key("data_risk") || fields.contains_key("data_checks");
-    let new = merge(item, fields, &format!("item {id}"))?;
+    let new: Item = merge(item, fields, &format!("item {id}"))?;
+    if new_accept && item.has_landed() && item.other.get("accept") != new.other.get("accept") {
+        return refuse(format!("{id} has landed; use a new requirement for changed acceptance criteria"));
+    }
     if new_checks {
         check_checks(folders, id, &new.checks)?;
     }
@@ -484,17 +495,24 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
     let mut change = Change::default();
     let mut board = Board::read(folders)?;
     let mut added = Vec::new();
-    if (new_checks || new_risk) && board.active() == Some(id) && item.status == Some(ItemStatus::Active) {
+    if (new_checks || new_risk || new_accept) && board.active() == Some(id) && item.status == Some(ItemStatus::Active) {
+        let before = board.feature.checks.clone();
+        board.feature.checks.retain(|check| !item.checks.contains(check) || new.checks.contains(check));
         let known = |check: &String| item.checks.contains(check) && !new.data_checks().contains(check);
         added = new.checks.iter().filter(|check| !known(check) && !board.feature.checks.contains(check)).cloned().collect();
         board.feature.checks.extend(added.iter().cloned());
         let deferred = board.feature.deferred.len();
-        board.feature.deferred.retain(|check| !new.data_checks().contains(check));
-        if !added.is_empty() || deferred != board.feature.deferred.len() {
+        let data = new.data_checks();
+        let accept = new.accept_lines();
+        board.feature.deferred.retain(|check| board.feature.checks.contains(check) && !data.contains(check)
+            && accept.iter().all(|line| line.proof.as_ref() != Some(check)));
+        if before != board.feature.checks || deferred != board.feature.deferred.len() {
             change = change.json(folders.board(), &board)?;
         }
     }
+    let changed_deps = item.deps != new.deps;
     *item = new;
+    if changed_deps { check_dependencies(&backlog)?; }
     store.save(change.json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id}: set {changed}");
     for check in added {
@@ -520,7 +538,10 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
         return Some(format!("{} would no longer wait for {dep}", old.id));
     }
     let kept = new.data_checks();
-    old.data_checks().iter().find(|check| !kept.contains(check)).map(|check| format!("{check} would no longer be a data check"))
+    if let Some(check) = old.data_checks().iter().find(|check| !kept.contains(check)) {
+        return Some(format!("{check} would no longer be a data check"));
+    }
+    old.checks.iter().find(|check| !new.checks.contains(check)).map(|check| format!("the check {check} would be gone"))
 }
 
 /// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users.
@@ -563,7 +584,7 @@ fn partial(folders: &Folders, id: &str, missing: &str, out: &mut String) -> Resu
     }
     let line = (1..).map(|n: usize| format!("{id}-missing-{n}")).find(|line| item.missing.iter().all(|known| known.id != *line)).unwrap_or_default();
     item.status = Some(ItemStatus::Partial);
-    item.missing.push(Missing { id: line.clone(), text: missing.to_string(), why: None });
+    item.missing.push(Missing { id: line.clone(), text: missing.to_string(), why: None, deferred: None });
     let waits: Vec<String> = backlog.items.iter().filter(|other| other.status == Some(ItemStatus::Pending) && other.deps.iter().any(|dep| dep == id)).map(|item| item.id.clone()).collect();
     store.save(Change::default().json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id} PARTIAL, missing {line}: {missing}");
@@ -576,7 +597,8 @@ fn partial(folders: &Folders, id: &str, missing: &str, out: &mut String) -> Resu
 /// A parked or rolled-back item may start again.
 fn requeue(folders: &Folders, id: &str, args: &Args, out: &mut String) -> Result<(), Failure> {
     let store = Store::open(folders)?;
-    if args.option("unattended").is_some() && let Some(open) = decisions::open_questions(&decisions::all(folders)?, id).first() {
+    let questions = decisions::open_questions(&decisions::all(folders)?, id);
+    if args.option("unattended").is_some() && let Some(open) = questions.first() {
         return refuse(format!("{open} waits for the person's own answer (lbo.sh decisions open); go on with other work{}", args.way_out()));
     }
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
@@ -596,6 +618,38 @@ fn requeue(folders: &Folders, id: &str, args: &Args, out: &mut String) -> Result
     item.rolled_back_at = None;
     store.save(Change::default().json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id} PENDING");
+    if !questions.is_empty() {
+        let _ = writeln!(out, "  bare next skips it until {} is answered (lbo.sh decisions open)", questions.join(", "));
+    }
+    Ok(())
+}
+
+/// The controller supplies landing and command pairs verified against the run journal and Git.
+fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
+    let mut changed = false;
+    let mut completed = Vec::new();
+    for item in backlog.items.iter_mut().filter(|item| item.status == Some(ItemStatus::Partial)) {
+        let Some(covered) = covered.get(&item.id) else { continue };
+        let before = item.missing.len();
+        item.missing.retain(|line| line.deferred.as_ref().is_none_or(|proof| !covered.contains(proof)));
+        if item.missing.len() == before { continue; }
+        changed = true;
+        if item.missing.is_empty() {
+            item.status = Some(ItemStatus::Done);
+            completed.push(item.id.clone());
+            let _ = writeln!(out, "{} is DONE: all deferred checks passed", item.id);
+        } else {
+            let _ = writeln!(out, "{} stays PARTIAL: {} other criteria or checks remain", item.id, item.missing.len());
+        }
+    }
+    for id in completed {
+        if let Some(other) = backlog.complete_predecessor(&id) {
+            let _ = writeln!(out, "{other} is DONE now: {id} completes it");
+        }
+    }
+    if changed { store.save(Change::default().json(folders.backlog(), &backlog)?)?; }
     Ok(())
 }
 

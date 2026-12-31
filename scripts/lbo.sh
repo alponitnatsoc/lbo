@@ -3,14 +3,14 @@
 # All state lives in $LBO_HOME (default ~/.agent-orchestrator). Nothing is ever
 # written into the target repository's working tree.
 #
-#   lbo.sh setup [--settings] [--bin]   install the skill links, role agents and graphify (safe to repeat)
+#   lbo.sh setup [--settings] [--bin]   install the skill links and role agents (safe to repeat)
 #                               --settings: state folder and status line in Claude Code's settings
 #                               --bin: the lbo and lbo-loop commands in ~/.local/bin (for a clone)
 #   lbo.sh help [command]       the commands, grouped; or one command's arguments
 #   lbo.sh ref <name>           print one of the skill's reference files (closing, unattended ...) or the draft format
 #   lbo.sh check                "ok", or what is missing or stale
 #   lbo.sh doctor               readiness report for the current repo, with the command that fixes each problem
-#   lbo.sh init                 one-time project onboarding: graphify hook, graph, local ignore
+#   lbo.sh init                 initialize project state without installing hooks
 #   lbo.sh path                 print this repo's state dir (created on first use)
 #   lbo.sh graph [status|update|hook]   the code graph: is it fresh, update it (code only), keep it fresh on commit
 #   lbo.sh g <graphify args>    look code up in the graph (def, callers, importers ...); refreshes a stale graph
@@ -48,6 +48,9 @@
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #                               called from outside the requirement's worktrees, it runs in the one in use or refuses
+#   lbo.sh flow [task]         prepare the next task or drive closing until judgment is needed
+#   lbo.sh verify              run outstanding checks in integration, stopping at the first failure
+#   lbo.sh batch               verify deferred checks once on a disposable copy of HEAD
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
 #   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE, or PARTIAL
 #                             when an acceptance line is not proven
@@ -171,7 +174,7 @@ HELP_GROUPS="Get started:setup check doctor init
 Every day:status dash watch report decisions deferred projects
 Requirements and map:request impact accept next backlog coverage roles map-seed map-set
 Code graph:graph g graph-int
-Finish and undo:gate land close try rollback set-aside clean
+Finish and undo:flow verify batch gate land close try rollback set-aside clean
 Unattended runs:park decide
 Used by the agents:ref path wt brief tasks feature start finish handoff loop recover stale exec diffcheck commit testdiff diff
 Usage quota:usage statusline
@@ -202,10 +205,10 @@ EOF
 }
 
 # ---- code graph: graphify in code-only mode ------------------------------------------------------
-graph_state() {   # $1 repo root -> missing | stale | fresh
+graph_state() {   # $1 repo root, $2 graph directory -> missing | stale | fresh
   # Stale means a tracked file changed since graphify last extracted it, or a new tracked file of a kind the graph
   # covers. File contents decide, not the graph's own time: graphify does not rewrite a graph that did not change.
-  local gj=$1/graphify-out/graph.json mf=$1/graphify-out/manifest.json fmt
+  local gj=$2/graph.json mf=$2/manifest.json fmt
   [ -f "$gj" ] || { echo missing; return; }
   if [ ! -f "$mf" ]; then   # an older graphify with no manifest: fall back to the graph's time
     if git -C "$1" rev-parse -q --verify HEAD >/dev/null && [ "$(mtime "$gj")" -lt "$(git -C "$1" log -1 --format=%ct)" ]; then echo stale; else echo fresh; fi
@@ -220,9 +223,28 @@ graph_state() {   # $1 repo root -> missing | stale | fresh
           END { exit !stale }'; then echo stale; else echo fresh; fi
 }
 hook_on() { command -v graphify >/dev/null && (cd "$1" && graphify hook status 2>/dev/null | grep -q '^post-commit: installed'); }
-graph_update() { (cd "$1" && graphify update . 2>&1 | grep -i 'rebuilt\|no code files\|nodes' | sed 's/^/  /') || true; }
+graph_exclude() {
+  local file
+  file=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)/info/exclude
+  if ! git -C "$1" check-ignore -q graphify-out/graph.json; then
+    mkdir -p "$(dirname "$file")"
+    grep -qxF 'graphify-out/' "$file" 2>/dev/null || printf '\ngraphify-out/\n' >> "$file"
+  fi
+}
+graph_dir() {   # existing in-repo graphs remain readable
+  if [ -f "$s/graph/graphify-out/graph.json" ] || [ ! -f "$r/graphify-out/graph.json" ]; then
+    echo "$s/graph/graphify-out"
+  else
+    echo "$r/graphify-out"
+  fi
+}
+graph_update() {
+  mkdir -p "$s/graph/graphify-out"
+  (cd "$r" && GRAPHIFY_OUT="$s/graph/graphify-out" graphify update .)
+}
 hook_install() {   # graphify's post-commit hook refreshes the graph on every commit (AST only, no model)
   local r=$1 ga keep had=0
+  graph_exclude "$r"
   ga=$r/.gitattributes; keep=$(mktemp); [ -f "$ga" ] && { had=1; cp "$ga" "$keep"; }
   (cd "$r" && graphify hook install | grep -v 'merge driver' | sed 's/^/  /')
   # graphify registers its merge driver in .gitattributes; keep the repo clean by moving that to .git/info
@@ -518,9 +540,8 @@ needed_checks() {   # a listed `diffcheck` is not one: `unproven` always looks a
     | .feature.checks = ((.feature.checks // []) as $has | $has + ([$bl[0].items[]? | select(.id == $id) | data] - $has))' "$b" | check_lines
 }
 check_lines() {   # standard input = a board, or anything with feature.checks, feature.deferred and feature.data
-  jq -c --arg x "$SKILL_DIR/scripts/lbo.sh exec" '(.feature.deferred // []) as $later | (.feature.data // []) as $data | (.feature.checks // []) | to_entries[] | .value as $check
-    | select($check | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") | not) | {check: $check, deferred: any($later[]; . == $check), data: any($data[]; . == $check)}
-      + (if $check | test("^[^ ]*lbo\\.sh exec ") then {run: $check, cmd: null} else {run: "\($x) check-\(.key + 1) \($check | @sh)", cmd: $check} end)'
+  jq -c --arg x "$SKILL_DIR/scripts/lbo.sh exec" --arg home "$HOME" -f "$(dirname "$self")/checks.jq" ||
+    echo '{"check":"cannot read checks","run":"Repair the check list or reinstall LBO.","data":true,"cmd":null}'
 }
 deferred() { jq -e .deferred <<<"$1" >/dev/null; }   # $1 = a line of needed_checks
 waits() { deferred "$1" && [ -z "$failed" ]; }   # after `passed` said no: may it wait? Not when it has failed on this content
@@ -532,27 +553,75 @@ failed_now() {   # the checks whose last run on the content of $fid as it is now
 }
 runs_of() {   # $1 = a line of needed_checks: every run of it, the last one first: result, commit, log, tree. $2 = made: the files they made
   [ -s "$s/logs/runs.jsonl" ] || return 0
-  # One that already goes through exec is known by its words without quotes, or by its log name when the shell fills in a part.
-  jq -rnR --argjson c "$1" --arg fid "$fid" --arg want "${2:-}" 'def words: gsub("[\"\u0027\\\\\\s]+"; " ") | sub("^ "; "") | sub(" $"; "");
-    ($c.run | sub("^[^ ]*lbo\\.sh exec +((-n|--max|--quiet) +[0-9]+ +)*"; "")) as $own
-    | ($own | words | sub(" .*"; "") | ltrimstr($fid + "-") | gsub("[^A-Za-z0-9._-]"; "_")) as $name | ($own | words | sub("^[^ ]+ ?"; "")) as $words
-    | [inputs | fromjson? | select(.rc != null and (.tree // "") != "") | select(if $c.cmd then .cmd == $c.cmd
-        else (.cmd // "" | words) == $words or (.name == $name and ($own | test("[$`]"))) end)] | if $want == "made" then .[] | .made[]? else reverse[] | [.rc, .commit, .log, .tree] | @tsv end' "$s/logs/runs.jsonl" 2>/dev/null || true
+  # A log name is only a label. A failure of the exact command counts even when it was run fewer
+  # times. Only one complete invocation can prove -n, on the same commit and content throughout.
+  jq -rnR --argjson c "$1" --arg want "${2:-}" --arg root "${r:-$(root)}" --arg state "$s" '
+    def legacy_single: . as $r | .i == 1 and (.log | endswith("/" + (if $r.req == "" then "" else $r.req + "-" end) + $r.name + ".log"))
+      and (.cmd | test("[;\\n]") | not); # older exec allowed an echo after a failure
+    def at_root:
+      if has("prefix") then .prefix == ""
+      else (.cwd // "") as $cwd | $cwd == $root or $cwd == ($state + "/full")
+        or ($cwd | startswith($state + "/wt/") and (ltrimstr($state + "/wt/") | contains("/") | not))
+      end;
+    def records:
+      inputs | fromjson? | select($c.cmd != null and .cmd == $c.cmd and (.rc | type) == "number"
+        and (.tree // "") != "" and (.commit // "") != "" and (.log // "") != "" and at_root);
+    def evidence:
+      foreach records as $r ({series: {}};
+        .result = null
+        | if $r.rc != 0 then .result = $r | .series |= with_entries(select(.value.tree != $r.tree))
+          elif $c.repeat == 1 then
+            if ($r.repeat == 1 and $r.i == 1) or ($r.repeat == null and ($r | legacy_single)) then .result = $r else . end
+          elif $r.repeat == $c.repeat and ($r.invocation // "") != "" then
+            $r.invocation as $id | .series[$id] as $prev
+            | if $r.i == 1 then .series[$id] = $r
+              elif $prev != null and $prev.i + 1 == $r.i and $prev.tree == $r.tree and $prev.commit == $r.commit then
+                .series[$id] = ($r + {made: ($prev.made + $r.made)})
+                | if $r.i == $c.repeat then .result = .series[$id] | del(.series[$id]) else . end
+              else del(.series[$id]) end
+          else . end;
+        .result // empty);
+    if $want == "made" then evidence | select(.rc == 0) | .made[]?
+    else [evidence] | reverse[] | [.rc, .commit, .log, .tree] | @tsv end' "$s/logs/runs.jsonl"
 }
-passed() {   # $1 = a line of needed_checks, $2 = tree: did its last run on this content pass? Else $why; $failed when it ran and failed
+passed() {   # $1 = line of needed_checks, $2 = tree. With $3 require this exact commit and tree for the pass.
   local rc at log tree since=""; why="it never ran on this content" failed=""
   while IFS=$'\t' read -r rc at log tree; do
     [ -n "$tree" ] || continue
-    if same_content "$tree" "$at" "$2"; then
-      [ "$rc" != 0 ] || return 0
-      failed=1; why="it FAILED on this content (exit $rc), log: $log"; return 1
+    if [ -n "${3:-}" ]; then
+      [ "$tree" = "$2" ] && { [ "$rc" != 0 ] || [ "$at" = "$3" ] || [ "${4:-}" = tree ]; } || continue
+    elif ! same_content "$tree" "$at" "$2"; then
+      [ -n "$since" ] || { since=$differs; why="its last run was on other content; different since then:$since"; }
+      continue
     fi
-    [ -n "$since" ] || { since=$differs; why="its last run was on other content; different since then:$since"; }
+    [ "$rc" != 0 ] || return 0
+    failed=1; why="it FAILED on this content (exit $rc), log: $log"; return 1
   done <<<"$(runs_of "$1")"
   return 1
 }
+baseline_approved() {   # one named check that failed on the reviewed content
+  local row=$1 tip=$2 yes at
+  [ -n "$failed" ] && [ -s "$s/decisions.jsonl" ] || return 1
+  yes=$(jq -rs --arg id "$fid-checks" --argjson row "$row" '[.[] | select(.id == $id and (.check == $row.check or .check == null))] | last
+    | select(.check == $row.check and .limit == "none" and (.decision | test("^([a-z][.):] *)?APPROVED?\\b"; "i"))
+      and (($row.data | not) or .by == "person")) | .tip // empty' "$s/decisions.jsonl")
+  [ -n "$yes" ] || return 1
+  at=$(tree_of "$yes") || return 1
+  same_content "$at" "$yes" "$(tree_of "$tip")"
+}
+landing_tip() {   # manual merges prove what is checked out, including the merge resolution
+  local int=lbo/$fid/integration head tip
+  head=$(git -C "$r" rev-parse HEAD) || return
+  tip=$(git -C "$r" rev-parse -q --verify "$int^{commit}") || { echo "$head"; return; }
+  if [ "$(jq -r '.feature.land // "manual"' "$b")" = manual ] &&
+    { holds "$tip" "$head" || [ "$(tree_of "$tip")" = "$(tree_of "$head")" ]; }; then
+    echo "$head"
+  else
+    echo "$tip"
+  fi
+}
 unproven() {   # what is missing before $fid may land, with the way on; nothing when it may. One kind at a time: solving one can change the content
-  local int=lbo/$fid/integration tip tree now out c ok base="" list="" red="" only="" w=$s/wt/_int
+  local int=lbo/$fid/integration tip tree now out c base="" list="" red="" only="" w=$s/wt/_int
   out=$(jq -r '[(.tasks[] | select(.status != "DONE") | "\(.id) (\(.status))"), ((.steps // [])[] | select(.role != "analyst" and .role != "decider") | "\(.id)/\(.role) (running)")] | join(", ")' "$b")   # those two never touch its files
   [ -z "$out" ] || { echo "  not finished: $out
   Finish them (lbo.sh recover, when nothing works on them any more). A task that is not needed: lbo.sh tasks drop <id>"; return; }
@@ -572,13 +641,10 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
   On a no: one task (\"wt\": \"_int\") that restores them"; return
     fi
   fi
-  tree=$(tree_of "$tip"); ok=$(approved checks)
-  if [ -n "$ok" ] && same_content "$(tree_of "$ok")" "$ok" "$tree"; then
-    [ "$(yes_by checks)" != "by the person" ] || return 0
-    only=data   # an agent's yes does not cover a check that protects data
-  fi
+  tip=${proof_tip:-$tip}; tree=$(tree_of "$tip")
   while IFS= read -r c; do
-    [ -n "$c" ] && { [ -z "$only" ] || jq -e .data <<<"$c" >/dev/null; } && ! passed "$c" "$tree" && ! waits "$c" || continue
+    [ -n "$c" ] && { [ -z "$only" ] || jq -e .data <<<"$c" >/dev/null; } || continue
+    if passed "$c" "$tree" || waits "$c" || baseline_approved "$c" "$tip"; then continue; fi
     list="$list
     $(jq -r .run <<<"$c")
       $why"; [ -z "$failed" ] || red=1
@@ -589,7 +655,7 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
   elif now=$(content "$w"); ! same_content "$now" "$tip" "$tree"; then
     echo "  First: $w has changes that are not committed, and a check there tests them too:$differs. One task (\"wt\": \"_int\") that commits them or puts them back"
   fi
-  echo "  Run them, only these: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>"
+  echo "  Run the remaining checks: lbo.sh verify"
   [ -z "$red" ] || echo "  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before $fid too: ask the person
   (unattended: the Decider, with the id $fid-checks), then: lbo.sh decide --by person $fid-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"
   For a check that protects data only the person's own yes counts"
@@ -616,20 +682,22 @@ in_use() {   # $1 = a commit: is it, or what it did, in a branch that is not lbo
 waiting_checks() {   # deferred checks that have not passed since on content that has the landing. One JSON line for each check:
   # check, run, reqs = the requirements, commits, away = those whose landing the checked-out branch does not have, log,
   # state on what is there now = "not run", "failed", or "away": it passed, and only what this branch does not have is left
-  local fid=${fid:-} f=$s/logs/runs.jsonl row c req at rc cat log tree reqs commits away here red state now made first n=0
+  local fid=${fid:-} f=$s/logs/runs.jsonl row c req at rc cat log tree failed_tree reqs commits away here red state now made first runs n=0
   grep -q '"deferred":true' "$f" 2>/dev/null || return 0
   now=$(tree_of HEAD) || return 0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    c=$(jq -c '{feature: {checks: [.check]}}' <<<"$row" | check_lines); reqs=""; commits=""; away=""; here=""; made=$(runs_of "$c" made)
+    c=$(jq -c '{feature: {checks: [.check]}}' <<<"$row" | check_lines); reqs=""; commits=""; away=""; here=""; made=$(runs_of "$c" made); runs=$(runs_of "$c")
     while IFS=$'\t' read -r req at; do
       red=""
       while IFS=$'\t' read -r rc cat log tree; do   # the last run first
         [ -n "$cat" ] && brought_in "$at" "$cat" && in_use "$cat" && same_content "$tree" "$cat" "$(tree_of "$cat")" || continue
         [ "$rc" = 0 ] || { red="$red $tree"; continue; }
-        case " $red " in *" $tree "*) continue ;; esac   # it passed, and then failed on the same content
+        for failed_tree in $red; do
+          if same_content "$failed_tree" "$cat" "$tree"; then continue 2; fi
+        done
         continue 2
-      done <<<"$(runs_of "$c")"
+      done <<<"$runs"
       reqs="$reqs $req"; commits="$commits $at"; if brought_in "$at" HEAD; then here=yes; else away="$away $req"; fi
     done <<<"$(jq -r '.landings[] | [.req, .commit] | @tsv' <<<"$row")"
     [ -n "$reqs" ] || continue
@@ -637,7 +705,7 @@ waiting_checks() {   # deferred checks that have not passed since on content tha
     while IFS=$'\t' read -r rc cat log tree; do
       [ -n "$tree" ] && same_content "$tree" "$cat" "$now" || continue
       if [ "$rc" != 0 ]; then state=failed; first=$log; elif [ -z "$here" ]; then state=away; fi; break
-    done <<<"$(runs_of "$c")"
+    done <<<"$runs"
     n=$((n + 1))   # each with a log of its own
     jq -c --arg n "$n" --arg reqs "$reqs" --arg commits "$commits" --arg away "$away" --arg state "$state" --arg log "$first" \
       '.run |= sub("lbo\\.sh exec check-1 "; "lbo.sh exec full-\($n) ") | . + {reqs: ($reqs | split(" ") | map(select(. != "")) | unique), commits: ($commits | split(" ") | map(select(. != ""))), away: ($away | split(" ") | map(select(. != "")) | unique), state: $state, log: $log}' <<<"$c"
@@ -659,12 +727,23 @@ left_checks() {   # the options that tell `close` and `loop` what waits. Sets $o
   local out; opts=(); out=$(waiting_checks); [ -n "$out" ] || return 0
   opts=(--not-passed "$(jq -rs 'map(.check) | join("; ")' <<<"$out")" --not-run "$(jq -rs 'map(select(.state == "not run") | .check) | join("; ")' <<<"$out")")
 }
-met_lines() {   # $1 = the commit that landed: the numbers of the acceptance lines whose check passed on it
-  local n proof tree ok out=""; tree=$(tree_of "$1") || return 0; ok=$(approved checks)
-  [ -z "$ok" ] || same_content "$(tree_of "$ok")" "$ok" "$tree" || ok=""   # "it failed before too": the yes holds for this content
+deferred_at() {   # deferred command identities for this exact landing
+  local file=$s/logs/runs.jsonl
+  if [ ! -s "$file" ]; then echo '[]'; return; fi
+  jq -cnR --arg req "$1" --arg at "$2" '[inputs | fromjson? | select(has("deferred") and .req == $req and .commit == $at)]
+    | group_by(.check) | map(last | select(.deferred == true) | .check)' "$file"
+}
+reconcile_checks() {
+  [ -s "$s/backlog.json" ] && grep -q '"deferred": {' "$s/backlog.json" || return 0
+  # shellcheck source=/dev/null
+  . "$SKILL_DIR/scripts/controller.sh"
+  batch_reconcile
+}
+met_lines() {   # acceptance requires its own passing check or person
+  local n proof tree out=""; tree=$(tree_of "$1") || return 0
   while IFS=$'\t' read -r n proof; do
     [ -n "$n" ] || continue
-    if passed "$(jq -c '{feature: {checks: [.]}}' <<<"$proof" | check_lines)" "$tree" || { [ -n "$ok" ] && [ -n "$failed" ]; }; then out="$out $n"; fi
+    if passed "$(jq -c '{feature: {checks: [.]}}' <<<"$proof" | check_lines)" "$tree"; then out="$out $n"; fi
   done <<<"$(jq -r --arg id "$fid" '.items[]? | select(.id == $id) | .accept | if type == "array" then . else [] end | to_entries[]
     | select(.value | type == "object") | select((.value.proof // "person") != "person") | [.key + 1, (.value.proof | tojson)] | join("\t")' "$s/backlog.json" 2>/dev/null)"
   echo "$out"
@@ -683,7 +762,7 @@ proof_note() {   # $1 = what lands: what the proof does not cover, without stopp
   [ -z "$out" ] || echo "note: these files are not in git, but were there when its checks passed: $out. If the code needs one, it is missing now"
 }
 
-GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
+GRAPHIFY_FIX="uv tool install graphifyy   (optional)"
 
 # Checks that `lbo.sh exec` is running now: one line per run, from its logs/<name>.log.run record.
 # Fields: state (RUNNING, ORPHAN: the command lives on without its watchdog, GONE), name, elapsed s,
@@ -710,7 +789,7 @@ exec_folder() {   # $1 = state dir, $2 = requirement on the board: where `exec` 
       echo "$1/full"; return ;; esac
   fi
   [ -n "$2" ] || return 0
-  wt=$(cd "$1/wt" && pwd -P); case $(pwd -P)/ in "$wt"/*|"${wt%/wt}/full"/*) return 0 ;; esac   # full: what has landed, for the full run of a batch
+  wt=$(cd "$1/wt" && pwd -P); case $(pwd -P)/ in "$wt"/*|"${wt%/wt}/full"/*|"${wt%/wt}"/build-batch.*/*|"${wt%/wt}"/build-verify.*/*) return 0 ;; esac   # full: what has landed, for the full run of a batch
   # closed: the board still names it until the next one starts
   if jq -e '.feature.gate == "CLOSED" and (.tasks | length) == 0' "$b" >/dev/null; then return 0; fi
   # A running task works in its worktree; a running step in _int, as its brief says, unless its role has no worktree.
@@ -749,6 +828,10 @@ root() {   # main checkout root, also when called from a linked worktree
   dirname "$c"
 }
 
+project_path() {
+  local r=$1
+  echo "$LBO_HOME/projects/$(printf %s "$(basename "$r")" | tr -c 'A-Za-z0-9._-' '_')-$(printf %s "$r" | cksum | cut -d' ' -f1)"
+}
 state() {  # repo root -> isolated state dir
   local r s h
   r=$(root) || exit 1   # errexit is off inside $(...), so check explicitly
@@ -758,7 +841,7 @@ state() {  # repo root -> isolated state dir
   ensure_home
   # a killed command left a change half made: finish it before anything here reads the state
   if [ -e "$LBO_HOME/.unfinished.json" ] && [ -x "$CORE" ]; then LBO_HOME=$LBO_HOME "$CORE" settle || exit $?; fi
-  s=$LBO_HOME/projects/$(printf %s "$(basename "$r")" | tr -c 'A-Za-z0-9._-' '_')-$(printf %s "$r" | cksum | cut -d' ' -f1)
+  s=$(project_path "$r")
   mkdir -p "$s/briefs" "$s/wt" "$s/reqs" "$s/logs" "$s/drafts" "$s/findings"   # also for state made by an older version
   if [ ! -f "$s/board.json" ]; then
     jq -n --arg root "$r" --arg remote "$(git -C "$r" remote get-url origin 2>/dev/null || true)" \
@@ -786,7 +869,7 @@ role_default() {
     verifier)      echo "t1 low 15 always" ;;
     merger)        echo "t2 medium 30 always" ;;
     analyst)       echo "t2 high 20 always" ;;
-    validator)     echo "t2 medium 25 medium" ;;
+    validator)     echo "t2 medium 25 large" ;;
     diagnostician) echo "t2 high 30 on_fail" ;;
     security)      echo "t2 high 15 tagged" ;;
     performance)   echo "t2 high 15 tagged" ;;
@@ -939,10 +1022,14 @@ DO NOT: write or edit source code. Run tests, builds or any shell command. Debug
 EOF
       ;;
     worker) cat <<'EOF'
-You are a Worker in a loop-budgeted orchestration. You implement exactly one task.
-DO: work only inside the worktree named in the brief, using absolute paths. Change only files matching the Allowed Write Paths. Run only the task's own check command. When the check passes, commit with the Commit command in the brief, never with git. To find where something is defined, who calls it or what imports a file, use the graph lookup commands in the brief before grep or reading whole files. Those lookups are local and free; never run any other graphify command or the graphify skill, which can call a model. Run the Check command as printed in the brief, variables included, and any other check through the Exec command; the result is its EXIT line, not your reading of the output. If the task adds or changes a test, run that test alone (a filter such as -only-testing), on fake data or copies and never on the person's real files, including to show it failing before the fix and passing after. Run the Check command once, at the end. Start a long check in the background and wait for it to end; read only the lines exec prints when it ends. When exec stops a check with exit 124 (TIMEOUT), report it as BLOCKED with the log path; do not re-run it. Run each check once; -n 2 only in a fix task whose finding says the failure was intermittent. Before replying, make sure no command you started is still running (wait for it or stop it), and end the reply with BACKGROUND: none. If you are resumed after your task was finished, check lbo.sh status first and stop without changes when your task is not IN_PROGRESS.
-DO NOT: touch any file outside the Allowed Write Paths, or anything in the user's main checkout. Change an interface contract or question a locked decision in spec.md; if you disagree, implement it as written and say so in one line. Run the full test suite more than once, or repeat a check that passed. Read a log while its check runs, or poll it in a loop. Add speculative tests. Refactor neighbouring code. Retry the same failing approach more than 3 times. Push, or merge branches. Report DONE when the check failed and then passed with no change in between: that is not a pass, reply BLOCKED with the word INTERMITTENT and the failing line. Change or delete an existing assertion or test unless the brief asks for exactly that; if one has to change, list it in your reply as TEST CHANGED: file:line, what and why. Make a failing test pass by waiting longer, retrying or narrowing what it checks when the product is what misbehaves. Remove, bypass or loosen an existing guard, validation or protection, or break a project rule from the brief, to make a check pass; if the only fix you can see does that, stop and report it.
-If a shared file needs a change, do not make it; name the file and the change in your reply.
+Implement the single task in the brief inside its worktree and Allowed Write Paths.
+Use targeted search. Follow the locked interfaces and decisions. Report a needed
+shared-file or interface change for coordination.
+Run the printed Check through lbo.sh exec on fake data or a disposable copy. For a
+new or changed test, exercise that case directly. Preserve existing assertions
+and guards. Commit with the brief's Commit command. If exec times out, report
+BLOCKED with its log. In a resumed task, check that it is still IN_PROGRESS first.
+Leave no background work. Report the result, commit and check log.
 EOF
       ;;
     verifier) cat <<'EOF'
@@ -958,9 +1045,17 @@ DO NOT: rewrite task code. Resolve a semantic conflict by guessing; report it wi
 EOF
       ;;
     analyst) cat <<'EOF'
-You are the Analyst in a loop-budgeted orchestration. You turn what a person asked for, in their own words, into one technical requirement, and you protect what the project already does.
-DO: read the request file and the project map named in the brief. Run the impact command from the brief to see which existing requirements, features and non-functional rules the request touches. Use the graph lookups to find the files it would change. Write the draft JSON and the requirement text to the paths in the brief: scope, out of scope, allowed files, validation commands, acceptance criteria a non-technical person can check, each with what proves it (one of the validation commands, or "person" when only a person can see it) and the control where a user starts it ("none" when no user sees it), size (S, M or L), tags, assumptions, and the effect on every other requirement the impact command listed (none, update, reverify, replace, remove) with a one-line reason. Validation commands run once each: ask for two runs in a row (-n 2) only when the request is about a failure that comes and goes. Never give a command that makes a new temporary build folder per run ($(mktemp -d) as a derived data or target path), which makes every run a full build. A validation command prepares everything it needs inside itself: no role may run chmod or set up a helper file outside the repository for it. To stand in for a tool that a bash script calls, define a function in the command and export it (bash -c 'tool() { ...; }; export -f tool; ...'). A command that expects a failure compares the exit code and the expected message, never only "it failed" (! command), which also passes on "Permission denied". When the request changes what something does when it runs, at least one validation command runs it and checks that; syntax, text and line-order checks are not enough on their own. A finished requirement whose files or commands the change edits, calls or runs is reverify, not none. The proof of a criterion is the narrowest command that runs the tests of this change; a slow full suite is a further validation command, never the only proof. Say in data_risk what data that cannot be recovered could be lost, in other_risk what could be damaged in production, privacy or for users, each "none" when there is nothing, and in origin where the request comes from: person, idea (only spoken out, its effects not clear), bug or testing (it came up in testing). Whatever deletes, overwrites or migrates data has a validation command that shows on fake data that nothing is lost, also named in data_checks; no test ever runs on the person's real files. Only where there is such a risk, name in the reply the edge cases and what could be lost, and propose how it is tested and how it is first used for real (fake data, a rehearsal, then real); without a risk, ask nothing about it. An empty tests or affected result of the graph proves nothing: search for the name too before you say that nothing is touched. Ask at most 3 questions, in plain language, only where the answer changes the requirement.
-DO NOT: write or edit code or tests. Design the implementation. Drop, weaken or silently change an existing requirement or rule: a conflict is reported as a conflict, with both sides, for the person to decide. Invent scope that was not asked for. Split the request into several requirements unless its parts are independent. Run tests or builds.
+Draft one requirement from the request and the project map in the brief. Use impact
+and targeted search to identify affected behavior. Save the draft and requirement
+text at the listed paths. Include scope, allowed files, validation, acceptance,
+assumptions, size and the reason for each affected requirement's disposition.
+Each acceptance line names a focused behavioral check or a person's confirmation
+and the control the user starts from. Record origin and actual data or other risk.
+Use fake data for checks that delete, overwrite or migrate it. List those commands
+in data_checks. Commands should run independently in the worktree and make their
+expected failure and exit code explicit if they test a refusal.
+Preserve existing requirements and rules. Report any conflict or material question
+to the person. Leave implementation and test edits for the Worker.
 EOF
       ;;
     validator) cat <<'EOF'
@@ -1085,9 +1180,22 @@ core_install() {   # a clone's Rust program: built from its source when Rust is 
 LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/download}
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
-case $cmd in ""|help|-h|--help|status|doctor|dash|report|projects|decisions|setup) update_note ;; esac
+case $cmd in ""|help|-h|--help|setup) update_note ;; esac
+# Inspection should not onboard an unrelated checkout, refresh caches, or settle a journal.
 case $cmd in
-  land|park|rollback|next) lock ;;
+  status|doctor|report)
+    r=$(root)
+    s=$(project_path "$r")
+    if [ ! -f "$s/board.json" ]; then
+      echo "not initialized: $r (lbo init)"
+      [ "$cmd" != doctor ] || { echo "ready: no ->not-initialized"; exit 1; }
+      exit 0
+    fi
+    [ ! -e "$LBO_HOME/.unfinished.json" ] || die "unfinished state write: run lbo recover first" ;;
+esac
+case $cmd in
+  land|park|rollback|next|wt|clean) lock ;;
+  deferred) [ "${1:-}" != drop ] || lock ;;
   gate) [ $# -eq 0 ] || lock ;;
   recover) [ "${1:-}" = --check ] || lock ;;
 esac
@@ -1096,11 +1204,6 @@ case $cmd in
     ensure_home; settings=0; bin=0
     for a in "$@"; do case $a in --settings) settings=1 ;; --bin) bin=1 ;; *) die "usage: lbo.sh setup [--settings] [--bin]" ;; esac; done
     for dep in git jq; do command -v "$dep" >/dev/null || echo "  MISSING dependency: $dep   (brew install $dep)"; done
-    if ! command -v graphify >/dev/null; then   # a Python tool, so Homebrew cannot bring it; install it with uv or pipx
-      if command -v uv >/dev/null; then echo "  installing graphify (code-only use): uv tool install graphifyy"; uv tool install -q graphifyy || echo "  could not install graphify; try: pipx install graphifyy"
-      elif command -v pipx >/dev/null; then echo "  installing graphify: pipx install graphifyy"; pipx install graphifyy >/dev/null || echo "  could not install graphify; try: pip install graphifyy"
-      else echo "  MISSING dependency: graphify   ($GRAPHIFY_FIX)"; fi
-    fi
     core_install
     command -v claude >/dev/null || command -v codex >/dev/null || echo "  MISSING: neither claude nor codex is on PATH"
     while IFS= read -r h; do
@@ -1158,11 +1261,10 @@ EOF
     [ "$bad" -eq 0 ] && echo ok || { echo "run: $0 setup"; exit 1; }
     ;;
   doctor)
-    r=$(root); s=$(state); block=""; warn=""; fix=""
+    block=""; warn=""; fix=""
     add_fix() { fix="$fix
   $1"; }
     for dep in git jq; do command -v "$dep" >/dev/null || { block="$block $dep-missing"; add_fix "brew install $dep"; }; done
-    command -v graphify >/dev/null || { block="$block graphify-not-installed"; add_fix "$GRAPHIFY_FIX"; }
     [ -x "$CORE" ] || { block="$block rust-program-missing"; add_fix "lbo setup   (Homebrew: brew reinstall lbo)"; }
     command -v claude >/dev/null || command -v codex >/dev/null || warn="$warn no-claude-or-codex-on-PATH"
     if git -C "$r" rev-parse -q --verify HEAD >/dev/null; then head=yes; else head=no; block="$block no-commit-yet"; add_fix "git commit --allow-empty -m init"; fi
@@ -1170,11 +1272,9 @@ EOF
     if [ "$tracked" -le 5 ]; then kind=new; else kind=existing; fi
     dirty=$(git -C "$r" status --porcelain | grep -vc '^?? graphify-out/' || true)
     [ "$dirty" -gt 0 ] && warn="$warn uncommitted-changes-are-invisible-to-agents"
-    graph=$(graph_state "$r")
-    [ "$graph" = missing ] && [ "$kind" = existing ] && { block="$block graph-missing"; add_fix "lbo graph update"; }
+    graph=$(graph_state "$r" "$(graph_dir)")
     [ "$graph" = stale ] && { warn="$warn graph-older-than-HEAD"; add_fix "lbo graph update   (lookups also refresh it on their own)"; }
     hook=no; hook_on "$r" && hook=yes
-    [ "$hook" = no ] && { block="$block graphify-hook-not-installed"; add_fix "lbo graph hook   (or lbo init, which also sets up the graph)"; }
     echo "repo: $r"
     echo "state: $s"
     echo "project: $kind ($tracked tracked files)   head-commit: $head   uncommitted: $dirty"
@@ -1204,26 +1304,19 @@ EOT
     echo "ready: yes"
     ;;
   init)
-    r=$(root); command -v graphify >/dev/null || die "graphify is not installed. Install it: $GRAPHIFY_FIX"
-    git -C "$r" rev-parse -q --verify HEAD >/dev/null || die "the repo has no commit yet; make one first, e.g. git commit --allow-empty -m init"
-    if ! git -C "$r" check-ignore -q graphify-out/x && [ -z "$(git -C "$r" ls-files graphify-out | head -1)" ]; then
-      echo "graphify-out/" >> "$(git -C "$r" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
-      echo "ignored graphify-out/ locally (.git/info/exclude; .gitignore untouched)"
-    fi
-    hook_on "$r" || hook_install "$r"
-    if [ ! -f "$r/graphify-out/graph.json" ] && [ -n "$(git -C "$r" ls-files | head -1)" ]; then
-      (cd "$r" && graphify update . 2>&1 | grep -i 'rebuilt\|no code files' | sed 's/^/  /') || true
-    elif [ -f "$r/graphify-out/graph.json" ]; then
-      (cd "$r" && graphify update . 2>&1 | grep -i 'rebuilt' | sed 's/^/  /') || true
-    fi
+    state >/dev/null
     "$0" doctor
     ;;
   g)
     s=$(state); r=$(root); gp=$s/graph-int/graphify-out/graph.json
-    [ -f "$gp" ] || gp=$r/graphify-out/graph.json
-    [ -f "$gp" ] || die "no graph yet; run: lbo graph update   (or lbo init)"
-    if [ "$gp" = "$r/graphify-out/graph.json" ] && [ "$(graph_state "$r")" = stale ]; then   # code-only refresh, no model
-      (cd "$r" && graphify update . >/dev/null 2>&1) && echo "lbo: the graph was older than HEAD; refreshed it (code only)" >&2
+    [ -f "$gp" ] || gp=$(graph_dir)/graph.json
+    [ -f "$gp" ] || die "no graph yet; run: lbo graph update or use normal search"
+    if [ "$gp" != "$s/graph-int/graphify-out/graph.json" ] && [ "$(graph_state "$r" "${gp%/*}")" = stale ]; then
+      if graph_update >/dev/null 2>&1 && [ -f "$s/graph/graphify-out/graph.json" ]; then
+        gp=$s/graph/graphify-out/graph.json
+      else
+        echo "lbo: graph refresh failed; use targeted search for current results" >&2
+      fi
     fi
     case ${1:-} in   # read-only lookups on the local graph; nothing here can call a model
       def|callers|callees|chain|importers|tests|outline|affected|query|path|explain|god-nodes|cycles) ;;
@@ -1250,17 +1343,17 @@ EOT
     ;;
   graph)
     # The code graph agents look code up in: status, a code-only update, or graphify's post-commit hook.
-    r=$(root)
+    s=$(state); r=$(root)
     case ${1:-status} in
       status)
         command -v graphify >/dev/null || { echo "graphify: not installed.  Install: $GRAPHIFY_FIX"; exit 1; }
-        st=$(graph_state "$r"); hk=no; hook_on "$r" && hk=yes
-        echo "graph: $st   hook: $hk   ($r/graphify-out/graph.json)"
+        gp=$(graph_dir); st=$(graph_state "$r" "$gp"); hk=no; hook_on "$r" && hk=yes
+        echo "graph: $st   hook: $hk   ($gp/graph.json)"
         [ "$st" = fresh ] || echo "  update it: lbo graph update   (code only, no model; lookups also do it when it is stale)"
         [ "$hk" = yes ] || echo "  keep it fresh on every commit: lbo graph hook"
-        [ "$st" = fresh ] && [ "$hk" = yes ] ;;
+        [ "$st" = fresh ] ;;
       update) command -v graphify >/dev/null || die "graphify is not installed. Install it: $GRAPHIFY_FIX"
-              graph_update "$r"; echo "graph: $(graph_state "$r")" ;;
+              graph_update; echo "graph: $(graph_state "$r" "$(graph_dir)")" ;;
       hook)   command -v graphify >/dev/null || die "graphify is not installed. Install it: $GRAPHIFY_FIX"
               if hook_on "$r"; then echo "hook: already installed"; else hook_install "$r"; fi ;;
       *) die "usage: lbo graph [status|update|hook]" ;;
@@ -1302,9 +1395,14 @@ EOT
     done
     printf '\033[?25h'
     ;;
+  flow|verify|batch)
+    s=$(state); r=$(root); b=$s/board.json
+    # shellcheck source=/dev/null
+    . "$SKILL_DIR/scripts/controller.sh"
+    controller "$cmd" "$@"
+    ;;
   path) state ;;
   status)
-    s=$(state); r=$(root)
     fid=$(jq -r '.feature.id // empty' "$s/board.json")
     if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; busy || landed_note "$fid"; show_waiting; } | core status --; exit; fi
     jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime)  \(.loop.note)",
@@ -1327,7 +1425,7 @@ EOT
     s=$(state); r=$(root); core request -- "$@"
     ;;
   report)
-    s=$(state); r=$(root); show_waiting; if [ -x "$CORE" ]; then core report --; exit; fi
+    show_waiting; if [ -x "$CORE" ]; then core report --; exit; fi
     [ -f "$s/backlog.json" ] || die "no backlog yet"
     printf '%-8s %-7s %7s %6s %8s %8s %10s %6s %9s\n' id method quota% tasks retries blocked fix-rounds stops sessions
     jq -r '(.items[] | select(.status == "DONE")), (.items[] | select(.status == "PARTIAL")) | [.id, (.method // "skill"),
@@ -1351,8 +1449,10 @@ EOT
     fid=$(jq -r '.feature.id // empty' "$s/board.json"); [ -n "$fid" ] || die "feature.id is not set on the board"
     int=lbo/$fid/integration
     if ! git -C "$r" rev-parse -q --verify "refs/heads/$int" >/dev/null; then
-      # At LAND without a branch: it was merged and deleted, so what is left to prove is what is checked out.
-      base=$(jq -r 'if .feature.gate == "LAND" then empty else .feature.base // empty end' "$s/board.json")
+      base=$(jq -r '.feature.base // empty' "$s/board.json")
+      # A deleted integration branch may already have been merged.
+      if [ -n "$base" ] && holds "$base" HEAD; then base=HEAD; fi
+      [ "$(jq -r '.feature.gate // empty' "$s/board.json")" != LAND ] || base=HEAD
       git -C "$r" branch "$int" "${base:-HEAD}" >/dev/null
     fi
     br=$(branch_of "$id")
@@ -1365,25 +1465,26 @@ EOT
     echo "$s/wt/$id"
     ;;
   roles)
-    # Effective optional roles for a backlog item: item setting > project setting > config > default.
+    # Item settings override the project's choices and local role defaults.
     id=${1:-}; s=$(state); bl=$(backlog_file "$s")
-    size=$(jq -r --arg id "$id" '(.items[] | select(.id == $id) | .size) // "M"' "$bl" | head -1); size=${size:-M}
-    echo "item: ${id:-none}  size: $size  tags: $(jq -r --arg id "$id" '[(.items[] | select(.id == $id) | .tags // [])[]] | join(",")' "$bl")"
-    for role in analyst architect validator diagnostician security performance docs; do
-      run=$(jq -r --arg r "$role" --arg id "$id" --arg d "$(role_field "$role" run)" '
-        (([.items[] | select(.id == $id) | .roles // {}][0] // {})[$r]) as $i | ((.roles // {})[$r]) as $p
-        | if $i == true then "always" elif $i == false then "off" elif $i != null then $i
-          elif $p == true then "always" elif $p == false then "off" elif $p != null then $p else $d end' "$bl" | head -1)
-      tagged=$(jq -r --arg r "$role" --arg id "$id" '[(.items[] | select(.id == $id) | .tags // [])[]] | index($r) != null' "$bl")
-      case $run in
-        always) on=yes ;; off) on=no ;; on_fail) on="on failure" ;;
-        medium) [ "$size" = S ] && on=no || on=yes ;;
-        large)  [ "$size" = L ] && on=yes || on=no ;;
-        tagged) [ "$tagged" = true ] && on=yes || on=no ;;
-        *) on=no ;;
-      esac
-      printf '%-14s %-10s %s/%s  (rule: %s)\n' "$role" "$on" "$(role_field "$role" tier)" "$(role_field "$role" effort)" "$run"
-    done
+    jq -nr --arg id "$id" --slurpfile cfg "$CFG" --slurpfile backlog "$bl" --rawfile defaults <(
+      for role in analyst architect validator diagnostician security performance docs; do
+        printf '%s %s\n' "$role" "$(role_default "$role")"
+      done
+    ) '
+      def rule: if . == true then "always" elif . == false then "off" else . end;
+      $backlog[0] as $project | ([$project.items[] | select(.id == $id)][0] // {}) as $item
+      | ($item.size // "M") as $size | ($item.tags // []) as $tags
+      | ("item: \(if $id == "" then "none" else $id end)  size: \($size)  tags: \($tags | join(","))"),
+        (($defaults | split("\n")[] | select(length > 0) | split(" ")) as [$role,$tier,$effort,$turns,$default]
+          | ($cfg[0].roles[$role] // {}) as $role_cfg
+          | (($item.roles[$role] | rule) // ($project.roles[$role] | rule) // $role_cfg.run // $default) as $run
+          | (if $run == "on_fail" then "on failure"
+             elif $run == "always" or ($run == "medium" and $size != "S") or ($run == "large" and $size == "L")
+                or ($run == "tagged" and ($tags | index($role)) != null) then "yes" else "no" end) as $on
+          | [($role + " " * (14 - ($role | length))), ($on + " " * (10 - ($on | length))),
+             "\($role_cfg.tier // $tier)/\($role_cfg.effort // $effort)  (rule: \($run))"] | join(" ")
+        )'
     ;;
   map-seed)
     # Start a project map from the backlog: one feature per requirement, links from deps.
@@ -1497,13 +1598,13 @@ EOT
         jq -r '(.nfr // [])[] | "Rule \(.id) (\(.kind)): \(.rule)"' "$s/map.json" ;; esac; fi
       if [ -n "$row" ] && [ "$role" = architect ]; then
         echo "Task: review the diagnosis and the fix plan for $id before its last fix round. Finding: $s/findings/diag-$fid-$id.md"
-        echo "Write the review to: $s/findings/fixreview-$id.md"
+        echo "Write the review to: $s/findings/fixreview-$fid-$id.md"
       fi
       fx=$(jq -r '.fix // 0' <<<"$rowj")
       if [ "$role" = worker ] && [ "$fx" -ge 1 ]; then
         echo "Fix round: $fx of 4. The cause and the fix to make are in the finding named under Done when; follow it, do not substitute another approach."
         [ "$fx" -ge 3 ] && echo "Dispatch at high effort (round 3 or later)."
-        [ -f "$s/findings/fixreview-$id.md" ] && echo "Architect review of this fix: $s/findings/fixreview-$id.md"
+        [ -f "$s/findings/fixreview-$fid-$id.md" ] && echo "Architect review of this fix: $s/findings/fixreview-$fid-$id.md"
       fi
       fw=$(jq -r '(.feature.writes // []) | join("  ")' "$b"); [ -n "$fw" ] && echo "Requirement write paths: $fw"
       x="$SKILL_DIR/scripts/lbo.sh exec"
@@ -1549,7 +1650,8 @@ EOT
       echo "  Never reply while a command you started is still running: wait for it or stop it. End your reply with BACKGROUND: none."
       echo "If you are resumed or continued later: first run $SKILL_DIR/scripts/lbo.sh status (from $r). If $([ -n "$row" ] && echo "$id" || echo "$id/$role") is not listed as IN_PROGRESS, stop at once and change nothing."
       [ "$role" = worker ] && echo "  At most $(jq -r '.check_runs_max // 6' "$CFG") check runs in this task (exec refuses more). Show a test failing and then passing with that test alone, never the whole suite; run the Check command once at the end."
-      echo; echo "## Role contract"; contract "$role"
+      if [ "$copy" = 1 ]; then echo; echo "## Role contract"; contract "$role"
+      else echo "When a command is refused, report it. Follow the installed $role contract." ; fi
     } > "$f"
     [ "$copy" -eq 1 ] && command -v pbcopy >/dev/null && { printf 'Act as the %s described in this brief.\n\n' "$role"; cat "$f"; } | pbcopy && echo "copied to clipboard" >&2
     echo "$f"
@@ -1560,12 +1662,21 @@ EOT
     s=$(state); r=$(root); need_core; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
     ;;
   finish)
-    # Record the outcome of a task or role step when its agent replies (or when the agent is found to be gone).
-    s=$(state); r=$(root); need_core; core finish --tiers "$(tiers)" -- "$@"
+    # The older full verifier entry point can settle exactly the checks it proved.
+    s=$(state); r=$(root); b=$s/board.json; need_core
+    if [ "$*" = "full verifier DONE" ] || { [ "${1:-}" = full ] && [ "${2:-}" = verifier ] && [ "${3:-}" = DONE ]; }; then
+      lock
+      core finish --tiers "$(tiers)" -- "$@"
+      reconcile_checks
+    else
+      core finish --tiers "$(tiers)" -- "$@"
+    fi
     ;;
   next)
     # Check, then git, then the state: when this is stopped in between, the item is still PENDING and `next` can be repeated.
-    s=$(state); r=$(root); id=$(core next --check yes -- "$@"); resume "$id"; core next -- "$id"
+    s=$(state); r=$(root); result=$(core next --check yes -- "$@"); id=${result%%$'\n'*}
+    if [ "$id" != "$result" ]; then printf '%s\n' "${result#*$'\n'}"; fi
+    resume "$id"; core next -- "$id"
     for d in "$s"/wt/*; do   # what a requirement that was landed by hand left behind; its branches stay
       [ -d "$d" ] || continue
       case $(branch_in "$d") in "lbo/$id/"*) continue ;; esac
@@ -1580,12 +1691,14 @@ EOT
     at=$(jq -r --arg id "$fid" '.items[]? | select(.id == $id) | .checkpoint.after // empty' "$s/backlog.json" 2>/dev/null || true)
     # landed by hand: `gate next` noted what it proved
     [ -n "$at" ] || at=$(jq -r '.feature.proved // empty' "$b"); [ -n "$at" ] || at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || echo HEAD)
-    left_checks; core close --met "$(met_lines "$at")" ${opts[@]+"${opts[@]}"} -- "$@"; show_waiting
+    at=$(git -C "$r" rev-parse -q --verify "$at^{commit}" || git -C "$r" rev-parse HEAD)
+    left_checks; core close --met "$(met_lines "$at")" --deferred "$(deferred_at "$fid" "$at")" --landing "$at" ${opts[@]+"${opts[@]}"} -- "$@"; show_waiting
     ;;
   handoff|feature|backlog)
     # State changes with no other work: what each one checks and writes is in core/src (work, requirement, intake).
     s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); opts=()
     [ "$cmd ${1:-}" != "feature defer" ] || [ -z "$fid" ] || opts=(--failed "$(failed_now)")
+    [ "$cmd ${1:-}" != "backlog record-batch" ] || die "run lbo.sh batch to verify deferred checks"
     core "$cmd" ${opts[@]+"${opts[@]}"} -- "$@"
     ;;
   tasks)
@@ -1651,6 +1764,9 @@ EOT
         ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed. $way_out"
         case $n in ''|0*|*[!0-9]*) c="" ;; *) c=$(jq -cs --argjson n "$n" '.[$n - 1].check // empty' <<<"$w") ;; esac   # as JSON
         [ -n "$c" ] || die "no deferred check $n; see: lbo.sh deferred"
+        if jq -e --argjson check "$c" 'any(.items[]; .status == "PARTIAL" and any(.missing[]?; .deferred.check == $check))' "$s/backlog.json" >/dev/null; then
+          die "this check still decides acceptance for a PARTIAL item; verify it with lbo.sh batch or undo its landing"
+        fi
         core decide --by person -- full-drop "Leave out the deferred check $c?" "APPROVE" "$why"
         no_longer_deferred ".check == $c" "dropped by the person: $why"; exit ;;
       *) die "usage: lbo.sh deferred [drop <n> \"<why>\"]" ;;
@@ -1668,7 +1784,16 @@ EOT
     # that is unattended cannot record one as the person's.
     # "ASK: <question>" records a question only the person can answer; it stays open until a later record has its id.
     by=orchestrator; [ "${1:-}" = --by ] && { by=${2:?usage}; shift 2; }
-    s=$(state); r=$(root); core decide --by "$by" -- "$@"
+    check=""
+    if [ "${1:-}" = --check ]; then check=${2:?expected a listed check}; shift 2; fi
+    lock; s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b")
+    if [ "${1:-}" = "$fid-checks" ] && grep -Eqi '^([a-z][.):] *)?APPROVED?([[:space:][:punct:]]|$)' <<<"${3:-}"; then
+      bad=$(failed_now)
+      if [ -z "$check" ]; then check=$(jq -r 'if length == 1 then .[0] else empty end' <<<"$bad"); fi
+      [ -n "$check" ] && jq -e --arg check "$check" 'index($check) != null' <<<"$bad" >/dev/null ||
+        die 'name one failing listed check: lbo.sh decide --by person --check "<command>" <id>-checks "<question>" APPROVE "<baseline evidence>"'
+    fi
+    core decide --by "$by" --check "$check" -- "$@"
     ;;
   decisions)
     # The decision log for a person: open questions first, then each requirement's decisions with where to undo it.
@@ -1823,12 +1948,12 @@ EOF
       esac
     done
     name=${1:?$u}; shift; [ $# -gt 0 ] || die "$u"
-    for x in "$n" "${max:-1}" "${quiet:-1}"; do case $x in ''|0|*[!0-9]*) die "$u" ;; esac; done
+    for x in "$n" "${max:-1}" "${quiet:-1}"; do case $x in ''|0*|??????????*|*[!0-9]*) die "$u" ;; esac; done
     s=$(state); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); i=1; rc=0
     name=$(printf %s "$name" | tr -c 'A-Za-z0-9._-' '_'); [ -z "$fid" ] || name=${name#"$fid"-}
     # The change is in a worktree: a check called from another folder, such as the main checkout, would test other code.
     dir=$(exec_folder "$s" "$fid"); [ -z "$dir" ] || { echo "exec: running in $dir, not in $(pwd -P)"; cd "$dir"; }
-    cmd=$*; key=$(printf %s "$cmd" | cksum | cut -d' ' -f1); here=$(pwd -P); m=${LBO_MIN_S:-60}   # seconds per "minute" (tests shorten it)
+    cmd=$*; key=$(printf %s "$cmd" | cksum | cut -d' ' -f1); here=$(pwd -P); prefix=$(git rev-parse --show-prefix 2>/dev/null || true); m=${LBO_MIN_S:-60}   # seconds per "minute" (tests shorten it)
     hist=$s/logs/durations.json; runs=$s/logs/runs.jsonl; mkdir -p "$s/logs"; [ -f "$hist" ] || echo '{}' > "$hist"
     usual=$(jq -r --arg k "$key" '.[$k] // empty' "$hist")
     [ -n "$quiet" ] || quiet=$(jq -r '.check_quiet_min // 5' "$CFG")
@@ -1855,7 +1980,7 @@ EOT
     case $cmd in *'$(mktemp'*|*'`mktemp'*)
       echo "note: this command makes a new temporary folder on every run; if it is a build folder (-derivedDataPath, a target dir), every run is a full build. Reuse one folder per worktree." ;;
     esac
-    pg=""; rf=""
+    invocation=$$-$RANDOM-$RANDOM; pg=""; rf=""
     stop_group() { kill -TERM -- "-$1" 2>/dev/null || true; sleep 3; kill -KILL -- "-$1" 2>/dev/null || true; }
     trap '[ -z "$pg" ] || stop_group "$pg"; [ -z "$rf" ] || rm -f "$rf"; exit 143' TERM INT HUP
     while [ "$i" -le "$n" ]; do
@@ -1864,7 +1989,7 @@ EOT
       # what it tests, for `land`: the files as they are now, before the check itself writes any
       at=$(git rev-parse -q --verify HEAD 2>/dev/null) || at=""; tree=$(content "$here"); was=$(loose "$here")
       unsaved=$(git -c core.quotePath=false --no-optional-locks status --porcelain 2>/dev/null | head -20 | jq -Rn '[inputs]') || unsaved='[]'
-      set -m; bash -o pipefail -c "$cmd" > "$log" 2>&1 < /dev/null & pg=$!; set +m
+      set -m; bash -e -o pipefail -c "$cmd" > "$log" 2>&1 < /dev/null & pg=$!; set +m
       jq -n --argjson pid $$ --argjson pg "$pg" --arg name "${fid:+$fid-}$name$([ "$n" -gt 1 ] && echo "-$i")" --arg cmd "$cmd" \
         --arg cwd "$here" --arg log "$log" --argjson start "$start" --argjson max "$max" --argjson quiet "$quiet" \
         --arg usual "$usual" '{pid: $pid, pg: $pg, name: $name, cmd: $cmd, cwd: $cwd, log: $log, start: $start,
@@ -1883,7 +2008,8 @@ EOT
       # The list can have thousands of files: too long for an argument.
       jq -cn --rawfile made <(printf %s "$did") --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
         --arg req "$fid" --arg cmd "$cmd" --arg log "$log" --arg at "$at" --arg tree "$tree" --argjson unsaved "$unsaved" \
-        '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
+        --arg invocation "$invocation" --argjson repeat "$n" --arg prefix "$prefix" \
+        '{cwd: $c, prefix: $prefix, name: $name, invocation: $invocation, repeat: $repeat, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
       if [ "$rc" -eq 0 ]; then jq --arg k "$key" --argjson v "$secs" '.[$k] = $v' "$hist" > "$hist.tmp.$$" && mv "$hist.tmp.$$" "$hist"; fi
       echo "RUN $i/$n EXIT $rc  $(mins "$secs")  log: $log"
       [ "$rc" -eq 0 ] || break; i=$((i + 1))
@@ -1935,7 +2061,7 @@ EOT
       case $1 in
         TESTS)  echo "  do: lbo.sh brief $fid validator; lbo.sh start $fid validator; dispatch lbo-validator; lbo.sh finish $fid validator <status>"
                 echo "      show the person the add, rewrite and remove entries of findings/tests-$fid.json; what they approve is one Worker task (not a fix round)" ;;
-        VERIFY) echo "  do: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>"
+        VERIFY) echo "  do: lbo.sh verify"
                 [ "$(needed_checks | grep -c .)" -lt 2 ] || echo "      a slow check that is not about this change may wait for the full run of the batch, when the risk allows it: lbo.sh feature defer <n> \"<why>\" (lbo.sh ref closing, \"Tests by risk\")"
                 echo "      a failing check: Diagnostician first, then a fix task (\"fix\": n) whose check is the command that failed (references/closing.md)" ;;
         REVIEW) echo "  do, one step per reviewer ($(echo $rev)): lbo.sh diff; lbo.sh brief $fid <reviewer>; lbo.sh start $fid <reviewer>; dispatch; lbo.sh finish $fid <reviewer> <status>"
@@ -1943,7 +2069,7 @@ EOT
         DOCS)   echo "  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)" ;;
         LAND)   echo "  do: what is listed as missing, if anything; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
                 echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\""
-                x=""; ! must_prove || x=$(unproven); [ -z "$x" ] || printf '  missing before it can land:\n%s\n' "$x" ;;
+                x=""; ! must_prove || x=$(proof_tip=$(landing_tip) unproven); [ -z "$x" ] || printf '  missing before it can land:\n%s\n' "$x" ;;
         CLOSED) [ "$(jq -r '.tasks | length' "$b")" -gt 0 ] || { echo "  closed: nothing left to do here; lbo.sh status shows what is next"; return 0; }
                 echo "  do: lbo.sh close '{\"quota_pct\": <n>, \"blocked\": <n>, \"human_stops\": <n>, \"sessions\": <n>}'   (archives the tasks, marks the item DONE)"
                 echo "      then show lbo.sh status, which lists requests waiting for add"
@@ -1958,15 +2084,15 @@ EOT
           recipe "$cur"; [ -z "$next" ] || echo "  when $cur is done: lbo.sh gate next   (moves to $next)" ;;
       next)
         [ -n "$next" ] || die "the requirement is already CLOSED"
+        at=""
         if [ "$cur" = LAND ]; then
           finish_landing_first "$fid"
-          if must_prove; then   # `manual` landing, or `land` had nothing to do; without a branch there is nothing to prove
-            prove "$fid cannot leave LAND"
-            at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)   # merged, and its branch deleted
+          at=$(landing_tip)
+          if must_prove; then
+            proof_tip=$at prove "$fid cannot leave LAND"
             record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
         fi
-        at=""; [ "$cur" != LAND ] || at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)
         core gate --proved "$at" -- to "$next"; recipe "$next"
         ;;
       skip)
@@ -2064,7 +2190,7 @@ EOT
     if [ -n "$after" ]; then after_landing "$fid" "$after"; all_landed; echo "$fid has landed already, at $after; go on with: lbo.sh gate next"; exit 0; fi
     landing "$fid" || rc=$?
     case $rc in
-      0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; after_landing "$fid" "$after"
+      0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; reconcile_checks; after_landing "$fid" "$after"
          echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
       2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
   If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
@@ -2112,6 +2238,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     stop_at moved
     record_deferred "$after"; stop_at deferred
     core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
+    reconcile_checks
     after_landing "$fid" "$after"; stop_at cleaned
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
     proof_note "$after"; agent_note
@@ -2255,7 +2382,13 @@ EOT
     ;;
   clean)
     s=$(state); r=$(root)
-    for d in "$s"/wt/*; do [ -d "$d" ] && git -C "$r" worktree remove --force "$d" && echo "removed $d"; done
+    jq -e 'all(.tasks[]; .status != "IN_PROGRESS") and all((.steps // [])[]; .id == "full")' "$s/board.json" >/dev/null ||
+      die "finish running tasks and steps before cleaning"
+    for d in "$s"/wt/*; do
+      [ -d "$d" ] || continue
+      if put_away "$d"; then echo "removed $d"
+      else set_aside "$d" || die "could not preserve $d; inspect it before cleaning"; fi
+    done
     [ ! -d "$s/full" ] || jq -e 'any((.steps // [])[]; .id == "full")' "$s/board.json" >/dev/null || { git -C "$r" worktree remove --force "$s/full" && echo "removed $s/full"; }
     rm -rf "$s/graph-int"
     git -C "$r" worktree prune

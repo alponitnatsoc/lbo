@@ -16,15 +16,15 @@ PATH; the scripts are in the skill's `scripts/` folder.
 |---|---|---|
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
 | `jq` | All state is JSON, and the scripts read it with `jq` | `jq --version` |
-| `graphify` | Local code graph, so agents look code up instead of reading files | `graphify --help` |
+| `perl` | Unattended loop and test runner | `perl -v` |
+| `graphify` (optional) | Local code graph, so agents look code up instead of reading files | `graphify --help` |
 | Rust 1.101+ (optional) | Only to build [lbo's Rust program](#the-rust-program) from a clone; ready-made files need no Rust | `cargo --version` |
 | Claude Code and/or Codex | The runtimes | `claude --version`, `codex --version` |
 
 graphify is used **in code-only mode**. The skill only ever runs `graphify update`, graphify's git
 hook, `graphify extract --code-only`, and read-only lookups. All of these parse code locally and
 make no model call, so they cost no quota. The `/graphify` skill, `graphify label`, and semantic
-extraction are for documents and images; this workflow never runs them. Install graphify with
-`lbo setup` if it is missing: it installs it with `uv` (Homebrew brings `uv`) or `pipx`.
+extraction are for documents and images; this workflow never runs them. To opt in, install it separately with `uv tool install graphifyy` or `pipx install graphifyy`. Code graphs built by LBO live in the external project state. Empty results do not exclude dependencies.
 
 ## Install
 
@@ -154,10 +154,9 @@ lbo init      # set the project up
 lbo doctor    # see whether it is ready, any time
 ```
 
-`init` installs graphify's git hook, builds the code graph if there is code, and ignores
-`graphify-out/` through `.git/info/exclude`. It does not touch `.gitignore`, `.gitattributes`, or
-any tracked file. The skill also runs `doctor` and `init` itself on first use, so this step is
-optional; running it yourself just shows you the result first.
+`init` creates external project state. `doctor`, `report` and `status` do not
+onboard a new repository. To opt into a graph use `lbo graph update`. Only `lbo graph hook`
+requests automatic rebuilds. Existing hooks survive upgrades.
 
 ### A new project
 

@@ -34,8 +34,8 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | Command | What it does |
 |---|---|
 | `help` | The commands grouped by purpose, with the banner; `lbo help <command>` for one command's arguments |
-| `setup`, `check` | Install or refresh the role agents, skill links and graphify; say whether they are current |
-| `init`, `doctor` | Set a repository up (graph, hook, local ignore); report whether it is ready, with the command that fixes each problem |
+| `setup`, `check` | Install or refresh the role agents and skill links; say whether they are current |
+| `init`, `doctor` | Initialize external state without hooks; report whether it is ready, with the command that fixes each problem |
 | `dash` | A live view: the active requirement and gate, tasks, running checks with test counts, quota, questions waiting for you, recent decisions (`q` quits; `--once` for one snapshot) |
 | `graph` | Is the code graph fresh and the hook installed; `graph update` refreshes it (code only), `graph hook` installs the hook |
 | `path`, `projects`, `status`, `report` | This repository's state folder; every project; the board and backlog; finished requirements compared |
@@ -58,6 +58,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now. While a requirement is active, `exec` called outside its worktrees, for instance in your checkout, runs in the worktree in use and says so; it refuses when there is none yet or several are in use. It also refuses a command with a `$NAME` that nothing sets |
 | `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git`. `--executable <file> ...` at the end makes those files executable, in the commit and in the worktree, also when nothing else changed |
 | `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed or removed assertions and tests that existed before (waits and setup are listed apart, and need no yes; a renamed test file counts as removed); write the requirement's diff for a reviewer |
+| `flow [task]`, `verify`, `batch` | Start work or advance closing, verify outstanding integration checks, run deferred checks on a detached copy of HEAD |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE`, or [`PARTIAL`](#partial) |
 | `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land. `land` refuses until its tasks, checks and changed files are proven, and lists what is missing with the commands that solve it; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
@@ -109,9 +110,33 @@ This shows that a proof exists, not that it is a good one.
 
 ## Step by step or unattended
 
-In the desktop apps or an interactive terminal, the skill runs one batch of tasks per turn,
-then prints a checklist (status, file-lock check, test result, quota used, what is next) and
-waits for `next`, `auto`, or `stop`.
+A session continues through related work. To stop after individual steps, ask for that explicitly.
+
+- `lbo.sh flow [task]` starts one ready task and prints its brief, or drives closing until it needs judgment.
+  When it prints Dispatch, send the brief to the role and call `finish` after the work is reviewed.
+- `lbo.sh verify` runs the outstanding listed checks without a model. It stops on the first failure.
+- `lbo.sh batch` checks deferred work against a disposable copy of HEAD. A failed batch keeps
+  its worktree and leaves the affected requirements incomplete.
+
+### Choosing scope
+
+Use **fast** for a clear, reversible change, **standard** for ordinary feature work and
+**high risk** for privacy, production, destructive changes or uncertainty. Start with the
+smallest behavioral check. Do not omit it because the graph reports no tests. Use fake data
+or disposable copies for destructive operations. A user-facing release needs a full regression.
+Mark expensive checks for deferral only when a fast check covers the change. Run the batch
+before dependent work, when risk grows, and at the end of the run.
+
+Use `lbo feature defer <check> "<why>"` before verification. Keep a focused check on
+the change. A check that protects data, proves an acceptance line, or has failed on
+this content runs before landing. Record what data could be lost in `data_risk` and
+name the checks that exercise it on fake data in `data_checks`.
+
+An acceptance entry has `text`, `proof` (an exact listed check or `person`), and
+`control` (where it starts, or `none`). For personal confirmation use
+`lbo decide --by person <id>-line-<number> "<question>" APPROVE "<why>"`.
+A missing acceptance proof or deferred check keeps the requirement `PARTIAL`.
+Batch clears the deferred checks it proves. Other criteria remain open.
 
 To leave it running without you, see [Unattended runs](unattended.md).
 
@@ -142,4 +167,4 @@ To leave it running without you, see [Unattended runs](unattended.md).
 - When a requirement finishes, the result is on `lbo/<requirement>/integration`. By default merging it is
   your decision. Merge it and run `lbo clean` before you start the next one, which begins from what is checked out. If you choose `ff` or `squash` landing for a project, the skill merges it
   locally into your checked-out branch, removes its worktrees and branches, and never pushes. What did not land is kept and named.
-  graphify's hook then refreshes the graph.
+  an optional graph hook can refresh the graph.

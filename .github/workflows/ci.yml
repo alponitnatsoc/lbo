@@ -19,11 +19,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0   # the docs check lists files changed since the last docs review
-      - run: rustup toolchain install 1.101.0 --profile minimal
-      - run: cargo build --release --locked --manifest-path core/Cargo.toml
-      - name: Scripts, documentation and diagrams
-        run: tests/smoke.sh
+          fetch-depth: 0
+      - name: Scripts and documentation
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && tests/text-only.sh "$BASE" "$GITHUB_SHA"; then
+            tests/smoke.sh --docs-only
+          else
+            rustup toolchain install 1.101.0 --profile minimal
+            cargo build --release --locked --manifest-path core/Cargo.toml
+            tests/smoke.sh
+          fi
 
   lint:
     name: ShellCheck
@@ -70,6 +77,12 @@ jobs:
       - name: The commands that change state do what 0.8.1 did
         if: steps.scope.outputs.full != 'false'
         run: tests/writers.sh
+      - name: Controller and deferred checks
+        if: steps.scope.outputs.full != 'false'
+        run: tests/controller.sh
+      - name: Unattended loop driver
+        if: steps.scope.outputs.full != 'false'
+        run: tests/driver.sh
       - name: State files stay whole, also when commands overlap or are killed
         if: steps.scope.outputs.full != 'false'
         run: tests/state.sh

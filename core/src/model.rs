@@ -1,6 +1,7 @@
 //! One type per state file. A field lbo knows must have the right type, or the file is refused by name; a field it does
 //! not know is kept in `other` and written back. A missing field and `null` mean the same.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
 use std::path::Path;
@@ -319,6 +320,14 @@ pub struct Missing {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<DeferredProof>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct DeferredProof {
+    pub check: String,
+    pub landing: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -330,6 +339,7 @@ pub struct Delegated {
 }
 
 /// One line of an item's `accept` list. Up to 0.9.0 it was only a text, and named no proof.
+#[derive(Serialize)]
 pub struct AcceptLine {
     pub text: String,
     /// One of the item's checks, or "person".
@@ -346,6 +356,32 @@ pub struct Parked {
     pub other: Other,
 }
 
+/// An iterative search accepts unresolved names but refuses a dependency loop.
+pub fn check_dependencies<'a>(rows: impl IntoIterator<Item = (&'a str, &'a [String])>) -> Result<(), Failure> {
+    let graph: BTreeMap<_, _> = rows.into_iter().collect();
+    let mut finished = BTreeSet::new();
+    let mut active = BTreeSet::new();
+    let mut stack = Vec::new();
+    for &id in graph.keys() {
+        stack.push((id, false));
+        while let Some((id, returning)) = stack.pop() {
+            if returning {
+                active.remove(id);
+                finished.insert(id);
+                continue;
+            }
+            if finished.contains(id) { continue; }
+            let Some(deps) = graph.get(id) else { continue };
+            if !active.insert(id) {
+                return Err(Failure::new(1, format!("dependency cycle through {id}; nothing was saved")));
+            }
+            stack.push((id, true));
+            stack.extend(deps.iter().map(|dep| (dep.as_str(), false)));
+        }
+    }
+    Ok(())
+}
+
 impl Backlog {
     /// The backlog, or None when the project has none yet.
     pub fn read(folders: &Folders) -> Result<Option<Backlog>, Failure> {
@@ -358,6 +394,18 @@ impl Backlog {
 
     pub fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|item| item.id == id)
+    }
+
+    /// Retain the predecessor's gaps for rollback. Its own deferred proof still has to pass.
+    pub fn complete_predecessor(&mut self, id: &str) -> Option<String> {
+        let target = self.item(id)?.completes.clone()?;
+        let target = self.item_mut(&target)?;
+        if target.status != Some(ItemStatus::Partial) || target.missing.iter().any(|line| line.deferred.is_some()) {
+            return None;
+        }
+        target.status = Some(ItemStatus::Done);
+        target.completed_by = Some(id.to_string());
+        Some(target.id.clone())
     }
 
     /// The deps of an item that are not DONE, each with its status.

@@ -5,11 +5,11 @@ How each closing step runs is in `references/closing.md`.
 
 ## The roles
 
-Full contracts are in the installed agent files and are copied into every brief.
+Native agents read their installed contract. Only standalone copied briefs include the full contract.
 
 | Role | Tier | Does | Never |
 |---|---|---|---|
-| Orchestrator (you) | Standard | Board, quota gate, dispatch, records | Reads source, writes code, runs tests, designs |
+| Orchestrator (you) | Standard | Board, quota gate, dispatch, records | Overrides failed checks |
 | Worker | Standard | One task inside its `writes`, its new test alone, its own check once, one commit | Other files, the main checkout, the full suite, more than `check_runs_max` check runs, reading a log while its check runs, refactors, weakening a test or a guard |
 | Verifier | Fast | Runs given commands through `lbo.sh exec`, reports pass, fail or timeout and each duration | Edits, fixes, re-runs of passing checks or of a timeout |
 | Architect | High | Bounded preparation or spec chunks; conflict rulings; conformance verdict; review of a last-round fix | Code, shell, tests, debugging, re-opening decisions |
@@ -21,9 +21,8 @@ Full contracts are in the installed agent files and are copied into every brief.
 | Docs | Fast | Changelog and user notes for one finished requirement | Code or test changes |
 | Decider | Standard, high effort | Unattended runs only: one question for the person, answered from the project's goals, logged | Crossing a hard limit (`references/unattended.md`); code, checks, questions |
 
-Every role is one dispatch with one responsibility and a reply of 10 lines or fewer. Its real
-output goes to a file under `findings/`. Never combine roles in a dispatch, and never give a
-role another role's output unless `references/closing.md` says so.
+Dispatch only specialists whose judgment is needed. Keep replies concise. Detailed
+output goes to a file under `findings/`. Routine testing runs directly through `lbo.sh verify`.
 
 ## Which roles run
 
@@ -32,10 +31,10 @@ setting, the global config, the default.
 
 | Role | Default rule | Meaning |
 |---|---|---|
-| Analyst | `always` | Every `add` |
+| Analyst | `always` | Ambiguous or risky requests |
 | Architect | `large` | `L` items, and conflicts found by `add` |
-| Test Validator | `medium` | `M` and `L` items |
-| Diagnostician | `on_fail` | When a check fails or is intermittent |
+| Test Validator | `large` | `L` items or explicit override |
+| Diagnostician | `on_fail` | Unexplained or intermittent failures |
 | Security, Performance | `tagged` | Items tagged with that concern |
 | Docs | `off` | Until the project switches it on |
 | Decider | `unattended` | Only when `loop.sh --unattended` set `loop.autonomy` to `decide` |

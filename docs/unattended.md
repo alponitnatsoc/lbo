@@ -11,7 +11,7 @@ From a terminal inside the repository:
 lbo-loop claude     # or: codex
 ```
 
-It runs one fresh session per step, stops before the usage window runs out, waits for the reset
+It lets a session work through a requirement, stops before the usage window runs out, waits for the reset
 and goes on. A session that hangs is stopped: when
 its task shows no activity for `stale_minutes`, or when it passes `iteration_timeout_min`. A
 check that hangs inside it is stopped sooner by `exec` itself. The
@@ -104,7 +104,7 @@ lbo-loop claude 200 --unattended
   is kept on its branches), and the run moves to the next one that does not depend on it.
 - **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo.sh report` names the
   command. Agents never try it in another form. Only a refused write to git or to lbo's own state halts the run.
-- **Only proven work lands:** a requirement whose checks, tasks or changed files are [not proven](how-it-works.md) is not landed.
+- **Local integration:** a requirement whose checks, tasks or changed files are [not proven](how-it-works.md) is not landed.
   When that cannot be solved, it is parked.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with

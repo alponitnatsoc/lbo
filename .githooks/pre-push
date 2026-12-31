@@ -1,32 +1,33 @@
 #!/bin/sh
-# Before every push: ShellCheck (when it is installed) and the smoke test, which covers scripts and documentation. When the push changes
-# more than texts (tests/text-only.sh decides), every check of tests/all.sh. Nothing runs again for content that has passed all
-# of them on this machine. The checks look at the checkout, so only what is checked out can be pushed. On macOS, install coreutils (brew install coreutils) so that the smoke test also checks the scripts
-# with GNU stat, as CI on Linux does.
-# Turn on once per clone: git config core.hooksPath .githooks
-top=$(git rev-parse --show-toplevel) && cd "$top" || exit 1
-PATH=$PATH:$HOME/.cargo/bin
-need=""
-if [ -t 0 ]; then tests/all.sh --passed || need=all   # run by hand: check everything
+# Check the submitted objects for whitespace errors and the matching clean
+# checkout for script syntax and documentation. CI and release run the suite.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+head=$(git rev-parse 'HEAD^{tree}')
+checked=no
+while read -r local_ref new remote_ref old; do
+  case $new in *[!0]*) ;; *) continue ;; esac   # deletions
+  tree=$(git rev-parse --verify "$new^{tree}")
+  if [ "$tree" != "$head" ]; then
+    echo "pre-push: $local_ref -> $remote_ref is not what is checked out. Check out what you push, then push again." >&2
+    exit 1
+  fi
+  if git cat-file -e "$old^{commit}" 2>/dev/null; then
+    base=$old
+  else
+    base=$(git merge-base "$new" origin/main 2>/dev/null || true)
+  fi
+  if [ -n "$base" ]; then
+    git diff --no-ext-diff --check "$base" "$new" --
+  else
+    git show --format= --check "$new^{commit}" --
+  fi
+  checked=yes
+done
+[ "$checked" = yes ] || exit 0
+if tests/all.sh --unchanged "$head"; then
+  tests/smoke.sh --docs-only </dev/null
+  tests/all.sh --unchanged "$head" || { echo "pre-push: the checkout changed during the documentation check." >&2; exit 1; }
 else
-  while read -r _ new _ old; do     # one line per pushed branch or tag, from git
-    case $new in *[!0]*) ;; *) continue ;; esac   # a deletion pushes no code
-    if [ "$(git rev-parse -q --verify "$new^{tree}")" != "$(git rev-parse 'HEAD^{tree}')" ]; then
-      echo "pre-push: $(git log -1 --format='%h (%s)' "$new") is not what is checked out here, so its content was not checked. Check out what you push, then push again" >&2; exit 1
-    fi
-    if tests/all.sh --passed "$new" < /dev/null; then echo "pre-push: every check has passed here on exactly this content"; continue; fi
-    base=$old; git cat-file -e "$old^{commit}" 2>/dev/null || base=$(git merge-base "$new" origin/main 2>/dev/null)
-    if tests/text-only.sh "$base" "$new" < /dev/null; then need=${need:-smoke}; else need=all; fi
-  done
+  echo "pre-push: checked submitted content for whitespace. CI checks scripts and docs on pull requests and release refs." >&2
 fi
-[ -n "$need" ] || exit 0
-if ! command -v cargo >/dev/null; then
-  echo "pre-push: Rust is not installed, so the Rust program was not checked here; CI checks it" >&2
-  need=smoke
-fi
-[ "$need" = smoke ] || exec tests/all.sh < /dev/null
-if command -v shellcheck >/dev/null; then
-  shellcheck -S warning scripts/*.sh tools/*.sh tests/*.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push || exit 1
-fi
-if command -v cargo >/dev/null; then cargo build --release --locked --manifest-path core/Cargo.toml || exit 1; fi   # the smoke test needs the program
-exec tests/smoke.sh

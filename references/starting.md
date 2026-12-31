@@ -24,8 +24,8 @@ roles run for it and on which tier. Do not decide that yourself.
 
 | Size | Typical work | What runs |
 |---|---|---|
-| `S` | Day-to-day change: 3 files or fewer, clear outcome | One Worker task, Verifier. No optional roles unless switched on for the item |
-| `M` | A normal requirement | Serial tasks, Test Validator, Verifier, reviewers the item is tagged for |
+| `S` | Day-to-day change: 3 files or fewer, clear outcome | One Worker, automated checks. No optional roles unless switched on for the item |
+| `M` | A normal requirement | Serial tasks, automated checks, reviewers the item is tagged for |
 | `L` | Cross-cutting or risky; needs preparation | One bounded Architect preparation call first, higher Worker effort, Test Validator, tagged reviewers, conformance review |
 
 A person can override any of it per project or per item (`references/roles.md`).
@@ -41,19 +41,19 @@ Then decide two things.
 ## Is a spec already given?
 
 If the requirement states its scope, the files it may change, and how to validate it, that text
-is the spec. Do not call the Architect. Only when the goal is open ("build X") is one bounded
+is the spec. Skip additional design calls after any required preparation. Only when the goal is open ("build X") is one bounded
 Architect call justified: see `references/team.md`.
 
 ## Serial or parallel?
 
 Slice the feature into tasks of about 5 written files or fewer, each with one targeted check.
 A task that adds or changes a test has that test as its check, so no test is committed without
-having run. Use `lbo.sh g importers <file>` to see coupling.
+having run. Inspect imports with search or optional `lbo.sh g importers <file>`.
 
 - **`serial` (the default).** Tasks share files, or there are 3 or fewer of them. They run one
   after another, each by a fresh Worker, all in the single `_int` worktree on the integration
   branch (`"wt": "_int"` in the task row). No per-task branches, no Merger.
-- **`parallel`.** Two or more tasks have fully disjoint `writes` and the runtime's
+- **`parallel`.** More than three tasks and at least two have fully disjoint `writes` and the runtime's
   `max_parallel` is above 1. Run `lbo.sh feature path parallel` (`next` sets `serial`) and follow
   `references/team.md` for worktrees, locks, and the Merger.
 

@@ -8,7 +8,7 @@ class Lbo < Formula
   license "PolyForm-Noncommercial-1.0.0"
 
   depends_on "jq"
-  depends_on "uv" # `lbo setup` installs graphify (a Python tool) with it
+  uses_from_macos "perl"
 
   # The Rust part of lbo, built by the Release workflow, so installing needs no Rust
   on_macos do
@@ -55,7 +55,7 @@ class Lbo < Formula
   def caveats
     <<~EOS
       Run `lbo setup` now and after every `brew upgrade lbo`, so Claude Code and Codex use this version.
-      `lbo setup` also installs graphify, the local code graph, with uv.
+      Graphify is optional. Normal search works without it.
     EOS
   end
 
@@ -63,6 +63,6 @@ class Lbo < Formula
     assert_match "Get started", shell_output("#{bin}/lbo help")
     assert_path_exists libexec/"bin/lbo-core"
     system "git", "init", "-q", "repo" # not in the test's home folder: lbo keeps its state there, outside any repo
-    cd("repo") { assert_match "loop: RUN", shell_output("#{bin}/lbo status") }
+    cd("repo") { assert_match "not initialized", shell_output("#{bin}/lbo status") }
   end
 end

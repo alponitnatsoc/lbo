@@ -1,3 +1,6 @@
+# verification is an executable step
+<   do: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>
+>   do: lbo.sh verify
 # land itself says what is missing now, the changed tests included
 <   do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode 'ff':
 >   do: what is listed as missing, if anything; then land mode 'ff':

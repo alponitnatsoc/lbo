@@ -2,7 +2,7 @@
 # Tests of the state files that tests/writers.sh cannot make by comparing with 0.8.1: commands at the same time, killed
 # commands, damaged and unknown content, two folders, several loops on one account, and the commands added since 0.9.0.
 #   tests/state.sh          all of them, several at once; JOBS=<n> sets how many (1: one after another); ONLY=<name> runs one
-# Each test runs in a process of its own, with its own home, state and temporary folders.
+# Each case runs in its own process with a temporary home. The suite stops a case after LBO_CASE_TIMEOUT seconds (default 300).
 # Build the Rust program first: cargo build --release --locked --manifest-path core/Cargo.toml
 set -eu
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null LBO_NO_UPDATE_CHECK=1
@@ -1306,7 +1306,7 @@ proving() {   # R01 has one commit in _int and its task is done; its check, $1 o
 }
 way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
 lands() {   # the command in LAND succeeds, and the requirement can be closed
-  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"${1:-DONE}\""
 }
 in_int() { cd "$I"; "$@"; cd "$T/repo"; }
 printed() { sed -n "s|^    \\($L exec .*\\)|\\1|p" "$T/out"; }   # the commands that the last refusal printed
@@ -1557,6 +1557,24 @@ t_proof_listed_forms() {   # checks that go through lbo by themselves
   bash -c "$(jq -r '.feature.checks[0]' "$S/board.json")" > "$T/out" 2>&1 || fail "the first check should pass"; no "exec three" land ff; no_says "R01-two"
   bash -c "$(jq -r '.feature.checks[1]' "$S/board.json")" > "$T/out" 2>&1 || fail "the second check should pass"; way ff; lands
 }
+t_proof_exact_exec() {   # a label or two partial runs are never the proof of a repeated command
+  local cmd runs
+  cmd='test "$(cat src/a.x)" = a && test ! -f '"$T/marks/red"
+  proving "$L exec --quiet 1 -n 2 --max 1 R01-two '$cmd'"; runs=$S/logs/runs.jsonl
+  ok exec -n 2 two true; no "never ran" land ff
+  ok exec -n 2 two "${cmd//\"/}"; no "never ran" land ff   # same words, different quotes
+  ok exec two "$cmd"; ok exec two "$cmd"; no "never ran" land ff
+  ok exec -n 2 two "$cmd"; tail -2 "$runs" > "$T/pair"
+  is <(jq -s . "$T/pair") '.[0].repeat == 2 and .[0].invocation != null and .[0].invocation == .[1].invocation'
+  head -1 "$T/pair" > "$runs"; no "never ran" land ff
+  jq -c 'if .i == 2 then .invocation = "another" else . end' "$T/pair" > "$runs"; no "never ran" land ff
+  jq -c 'if .i == 1 then .tree = "another" else . end' "$T/pair" > "$runs"; no "never ran" land ff
+  cp "$T/pair" "$runs"; : > "$T/marks/red"; no "EXIT 1" exec other "$cmd"; no "it FAILED" land ff
+  rm "$T/marks/red"; ok exec two "$cmd"; no "it FAILED" land ff; ok exec -n 2 two "$cmd"; way ff; lands
+  proving "$L exec x \"true \$(touch '$T/marks/write')\""; ok exec x true; no "Unsupported exec wrapper" land ff; gone_from "$T/marks/write"
+  proving "false; echo masked"; no "EXIT 1" exec x "false; echo masked"; no "it FAILED" land ff
+  no "EXIT 1" exec x "false | cat; echo masked"
+}
 t_proof_deferred() {   # a check that waits for the full run of a batch stops no landing, is no pass, and is recorded once with the landing
   local how at runs
   for how in $LAND_WAYS; do
@@ -1564,7 +1582,7 @@ t_proof_deferred() {   # a check that waits for the full run of a batch stops no
     grep -A1 "^Deferred to a full run later" "$("$L" brief gate verifier)" | grep -qF "check-2 'slow suite'" || fail "the brief should say that it is deferred"
     no "check-1" "${LAND[@]}"; no_says "slow suite"; ok exec check-1 "$CHECK"
     case $how in manual) at=$(git rev-parse lbo/R01/integration) ;; squash) stops moved "${LAND[@]}"; at=$(git rev-parse HEAD) ;; ff) stops deferred "${LAND[@]}"; at=$(git rev-parse HEAD) ;; esac
-    lands; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
+    lands PARTIAL; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
     is <(grep '"deferred":true' "$runs") ".req == \"R01\" and .check == \"slow suite\" and .cmd == \"slow suite\" and .commit == \"$at\" and (.tree | length == 40) and (has(\"rc\") | not)"
   done
   proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
@@ -1672,7 +1690,7 @@ t_relay_failing() {   # a CLI that fails three times gives way; when both do, th
 }
 t_relay_stays() {   # a runtime with room keeps the work, also when the preferred one has room again
   relay_up; use claude 95 3600; local n
-  for n in 1 2 3; do printf '%s\n' "\"\$L\" loop note $n; echo $((NOW + n * 3000)) > \"\$R/clock\"; echo \"0 $((NOW + 18000 + n * 3000)) 20 $((NOW + 259200))\" > \"\$R/claude.usage\"" > "$R/do.$n"; done
+  for n in 1 2 3; do printf '%s\n' "git commit -qm progress-$n --allow-empty && git branch -f lbo/test/integration HEAD; echo $((NOW + n * 3000)) > \"\$R/clock\"; echo \"0 $((NOW + 18000 + n * 3000)) 20 $((NOW + 259200))\" > \"\$R/claude.usage\"" > "$R/do.$n"; done
   echo "echo \"93 $((NOW + 14400)) 20 $((NOW + 259200))\" > \"\$R/codex.usage\"" >> "$R/do.3"
   relay claude codex 9 0; ran "codex codex codex claude"; same 2 "$(grep -c 'works now' "$T/out")" "lines about a change"
   # shellcheck disable=SC2016
@@ -1698,7 +1716,7 @@ SLOW='test ! -e slow-fault && echo slow suite'
 no_alone() { local -x LBO_LOOP_SESSION=1; no "$@"; }   # in a session that lbo-loop started
 ok_alone() { local -x LBO_LOOP_SESSION=1; ok "$@"; }
 risky() { proving; ok feature check "$SLOW"; ok backlog set R01 '{"data_risk":"none"}'; }   # R01 with a second, slow check that may wait
-landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands; }   # R01 has landed without it
+landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands PARTIAL; }   # R01 has landed without it
 listed() {   # $1 = yes or no, $2 = text: do status and report have it, in the Rust and in the shell version?
   local x c has
   for x in "$LBO_CORE" ""; do for c in status report; do
@@ -1748,6 +1766,10 @@ t_deferred_by_later() {   # the same check passing in a later requirement counts
 t_deferred_ends() {   # undone with its landing, or dropped by the person, and by nobody else
   local how; for how in "" --reset; do landed_early ff; ok rollback R01 $how; listed no "$SLOW"; done
   landed_early ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
+  no "still decides acceptance" deferred drop 1 "the script is gone"
+  is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and (.missing[0].deferred != null)'
+  # An older item that was already DONE still has the explicit drop option.
+  edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
   ok deferred drop 1 "the script is gone"; listed no "$SLOW"; is <(tail -1 "$S/decisions.jsonl") '.by == "person" and .why == "the script is gone"'
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass
@@ -1961,12 +1983,41 @@ if [ -n "${ONLY:-}" ]; then
   echo "1 test with $checks checks, $bad failed"; [ "$bad" -eq 0 ]; exit
 fi
 
-JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+if [ -z "${JOBS:-}" ]; then
+  JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+  [ "$JOBS" -le 8 ] || JOBS=8
+fi
+case ${LBO_CASE_TIMEOUT:-300} in *[!0-9]*|0*) echo "LBO_CASE_TIMEOUT is a number from 1" >&2; exit 2 ;; esac
 case $JOBS in ''|*[!0-9]*|0*) echo "JOBS is a number from 1" >&2; exit 2 ;; esac
 mkdir "$T/log"; mkfifo "$T/ended"; exec 8<> "$T/ended"; running=0; ran=0; begun=""; done_ones=""; failed=""; started=$(date +%s)
 trap 'trap - EXIT; kill $(jobs -p) 2>/dev/null || true; wait; rm -rf "$T"; exit 143' INT TERM HUP
-begin() {   # a small process waits for the test and says that it has ended, also when the test was killed
-  ( trap 'kill "$p" 2>/dev/null || true; exit 143' TERM; rc=0; at=$(date +%s); ONLY=$1 "$BASH" "$0" > "$T/log/$1" 2>&1 8>&- < /dev/null & p=$!; wait "$p" || rc=$?; echo "$1 $rc $(($(date +%s) - at))" >&8 ) &
+begin() {   # report every exit to the collector, including a timed-out or killed test
+  (
+    trap 'kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; exit 143' TERM
+    rc=0; at=$(date +%s)
+    TMPDIR="$T" ONLY=$1 perl -MPOSIX -e '
+      my ($timeout, @cmd) = @ARGV;
+      my $pid = fork();
+      die "fork: $!" unless defined $pid;
+      if (!$pid) {
+        POSIX::setpgid(0, 0) or die "setpgid: $!";
+        exec @cmd or die "$cmd[0]: $!";
+      }
+      POSIX::setpgid($pid, $pid);
+      my $stop = sub {
+        warn "state: $ENV{ONLY} " . ($_[0] eq "ALRM" ? "timed out after ${timeout}s" : "interrupted") . "\n";
+        kill "KILL", -$pid;
+        waitpid($pid, 0);
+        exit 124;
+      };
+      local $SIG{ALRM} = local $SIG{TERM} = $stop;
+      alarm($timeout);
+      waitpid($pid, 0) == $pid or die "waitpid: $!";
+      exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+    ' "${LBO_CASE_TIMEOUT:-300}" "$BASH" "$0" > "$T/log/$1" 2>&1 8>&- < /dev/null &
+    p=$!; wait "$p" || rc=$?
+    echo "$1 $rc $(($(date +%s) - at))" >&8
+  ) &
   running=$((running + 1))
 }
 collect() {   # wait for one test to end and print its output in one piece. It passed only when its own last line says so

@@ -50,7 +50,7 @@ wait_checks() {   # $1 repo, $2 commit, then the names of the checks that must b
 
 # ---- can it start? ---------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || die "run it on a Mac: the macOS files are built and tested here"
-for c in gh cargo brew jq; do command -v "$c" >/dev/null || die "$c is not installed"; done
+for c in gh cargo brew jq perl; do command -v "$c" >/dev/null || die "$c is not installed"; done
 [ "$(sed -n 's/^  version: "\(.*\)"/\1/p' SKILL.md)" = "$v" ] || die "SKILL.md does not say version $v"
 grep -q "^## \[$v\]" CHANGELOG.md || die "CHANGELOG.md has no entry for $v"
 [ -z "$(git status --porcelain)" ] || die "this checkout has uncommitted changes"
@@ -76,6 +76,7 @@ if [ -z "$tagged" ]; then
   linux=("Smoke test" "ShellCheck" "Rust program" "Release consistency"); pr=$(same_content "$head")
   if [ -n "$pr" ] && all_green "$repo" "$pr" "$head" "${linux[@]}"; then echo "green on $pr, the merged pull request, which has exactly the same content"
   else wait_checks "$repo" "$head" "${linux[@]}"; fi
+  tests/all.sh --unchanged "$head" || die "this checkout no longer has exactly the checked content; nothing was published"
   step "tag v$v"
   git tag "v$v" "$head" 2>/dev/null || [ "$(git rev-parse "v$v^{commit}")" = "$head" ] || die "a local tag v$v is on another commit"
   git push -q origin "refs/tags/v$v"

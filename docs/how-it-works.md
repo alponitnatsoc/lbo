@@ -34,7 +34,7 @@ flowchart TD
     W -->|"reply, nothing left running:<br/>file-lock check, test-change check,<br/>finish, agent closed"| S
     W -.->|"check fails and then passes<br/>unchanged, or hangs (exit 124)"| D
     S -->|"all tasks done: gate"| T["TESTS: Test Validator<br/>proposes test changes, you approve"]
-    T --> V["VERIFY: Verifier<br/>the listed checks, once;<br/>a slow one may wait if the risk allows"]
+    T --> V["VERIFY: local checks<br/>the listed checks, once;<br/>a slow one may wait if the risk allows"]
     V -->|fails| D["Diagnostician<br/>cause confirmed where it failed:<br/>product, test or both"]
     D -->|"caused here: fix task<br/>round 3 at high effort,<br/>round 4 after an Architect review,<br/>run twice only if it came and went"| W
     D -->|"already there, not blocking"| RQ["Saved as a request<br/>for add"]
@@ -43,7 +43,7 @@ flowchart TD
     R --> DOC["DOCS"]
     DOC --> L["LAND: only when each check passed<br/>on exactly this content; manual, fast-forward<br/>or squash, never pushed;<br/>checkpoint tag lbo/id"]
     L --> CL["CLOSED: close archives the tasks,<br/>records the result, marks it DONE,<br/>or PARTIAL when a line has no proof;<br/>waiting requests listed"]
-    CL -.->|"checks left for later"| FR["Full run, once for a batch;<br/>listed until each has passed"]
+    CL -.->|"checks left for later"| FR["Batch: deferred checks;<br/>each pass clears its own gap"]
     FR -.->|"a fault"| RQ
     S -.->|"unattended: a choice the orchestrator<br/>cannot settle from the reply"| DC["Decider<br/>decides from the goals, logged;<br/>a hard limit or a question only<br/>you can answer parks the requirement"]
     DC -.-> S
@@ -55,9 +55,9 @@ flowchart TD
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
-A small item is one Worker task and the Verifier.
+A small item normally needs one Worker and automated verification.
 
-- **Proof at landing.** A requirement lands only when its tasks are done and their work is merged and committed, each listed check has passed
+- **Proof at landing.** A requirement lands only when its tasks are done and their work is merged and committed, each required immediate check has passed
   on exactly the content that lands, only allowed files changed, and you said yes to changed assertions. lbo records the content with every check run,
   so nothing runs twice: a check that passed is asked for again only when a file changed that is not under the project's `docs` paths.
 - **Tests by risk.** A small change can land on its own tests, and a slow suite runs once for several landings. The orchestrator weighs what could be
@@ -68,7 +68,7 @@ A small item is one Worker task and the Verifier.
   worktree on the requirement's integration branch.
 - **Team path.** Added only when it pays: one bounded Architect call before the first task when
   the goal is open or the item is large; parallel Workers, each in its own worktree, when tasks
-  write fully separate files; and a Merger to integrate them before the Verifier.
+  write fully separate files; and a Merger only for exceptional integration work.
 
 The closing steps run in a fixed order that the script keeps (`lbo.sh gate`), so none is passed
 by silently. Every check runs through `lbo.sh exec`, which records the command's real exit
@@ -90,17 +90,16 @@ lbo's own state stops the loop, because nothing can go on without it. One requir
 
 ## Roles
 
-Each role is one small step with one responsibility and its own fresh context. The first three
-always run, the Decider only in unattended runs; the rest are switched on by the size of the requirement, by its tags, or by you.
+Use a Worker for implementation. The controller handles routine checks and local landing. Specialist roles depend on risk, tags and explicit settings.
 
 | Role | Tier | Runs | Does | Never |
 |---|---|---|---|---|
-| Orchestrator | Standard | Always | Board, quota gate, dispatch | Reads source, writes code, runs tests |
+| Orchestrator | Standard | Always | Board, quota gate, dispatch | Overrides failed checks |
 | Worker | Standard | Always | One task inside its allowed files; its new test alone, then its check once | Other files, full test suite, more than six check runs, refactors, weakening a test or a guard |
-| Verifier | Fast | Always | Runs the validations with their real exit codes and durations, saves logs; a hung check is stopped | Edits or fixes anything; re-running a timeout |
-| Analyst | Standard, high effort | Every `add` | Turns a plain-language request into a requirement; checks it against the project map | Code; changing an existing requirement on its own |
-| Test Validator | Standard | Medium and large items | Proposes which tests to add, keep, rewrite or remove; lists tests over 60 s | Running or editing tests; removing without your yes |
-| Diagnostician | Standard, high effort | When a check fails or passes only sometimes | Root cause of one failure, confirmed where it failed | Fixing; weakening tests; a test-only fix for a product cause |
+| Verifier | Fast | On request | Runs the validations with their real exit codes and durations, saves logs; a hung check is stopped | Edits or fixes anything; re-running a timeout |
+| Analyst | Standard, high effort | Ambiguous or risky requests | Turns a plain-language request into a requirement; checks it against the project map | Code; changing an existing requirement on its own |
+| Test Validator | Standard | Large items or explicit override | Proposes which tests to add, keep, rewrite or remove; lists tests over 60 s | Running or editing tests; removing without your yes |
+| Diagnostician | Standard, high effort | Unexplained or intermittent failures | Root cause of one failure, confirmed where it failed | Fixing; weakening tests; a test-only fix for a product cause |
 | Security reviewer | Standard, high effort | Items tagged security | Findings on one requirement's diff | Edits; other concerns |
 | Performance reviewer | Standard, high effort | Items tagged performance | Findings on one requirement's diff | Edits; other concerns |
 | Docs | Fast | Off until enabled | Changelog and user notes | Code or test changes |
@@ -137,8 +136,8 @@ requests still waiting, so nothing depends on someone remembering a chat message
 
 | Size | For | What runs |
 |---|---|---|
-| S | Day-to-day changes | One Worker task and the Verifier |
-| M | A normal requirement | Serial tasks, Test Validator, Verifier, tagged reviewers |
+| S | Day-to-day changes | One Worker and automated checks |
+| M | A normal requirement | Serial tasks, automated checks, tagged reviewers |
 | L | Cross-cutting or risky work | An Architect preparation call first, then the M steps plus a conformance review |
 
 Model names are defaults in `templates/config.json` and can be changed in one place.
@@ -173,7 +172,7 @@ default branch; a slow suite may wait and run once for several features when the
 ```mermaid
 flowchart LR
     CC["Claude Code or Codex<br/>/lbo"] --> O["Orchestrator<br/>SKILL.md, standard tier"]
-    LP["lbo-loop<br/>scripts/loop.sh<br/>one fresh session per step,<br/>on Claude Code or Codex"] --> O
+    LP["lbo-loop<br/>scripts/loop.sh<br/>one session per requirement or boundary,<br/>on Claude Code or Codex"] --> O
     O -->|"lbo: next, tasks, start,<br/>finish, gate, close, decide"| CO["lbo-core (Rust)<br/>checks the change,<br/>one writer at a time"]
     LP -->|"lbo loop: waits, halts"| CO
     CO --> ST[("~/.agent-orchestrator<br/>board, backlog, map,<br/>decisions, quota ledger,<br/>logs, briefs")]
@@ -188,7 +187,7 @@ flowchart LR
 - **Nothing lives in your repository** except the requirement's branch and the locally ignored
   graph. Boards, logs, briefs and decisions are in `~/.agent-orchestrator/`, one folder per
   repository, shared by every session and both runtimes.
-- **The orchestrator routes and records; it does not code.** Each role agent gets a brief of a
+- **The orchestrator coordinates judgment and delegates routine transitions to the controller.** Each role agent gets a brief of a
   few dozen lines, does one step, writes its result to the state folder, and stops.
 - **`lbo` is the only way state changes:** the board, the backlog, the map, the quota ledger,
   checkpoints and decisions all go through it, so a fresh session can resume from disk. No agent edits a state file.

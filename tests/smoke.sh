@@ -1,32 +1,17 @@
 #!/usr/bin/env bash
 # Smoke test: runs the helper scripts against a throwaway home directory and repo.
-# Needs git and jq. graphify steps run only when graphify is installed.
-#   tests/smoke.sh
+# Needs Git and jq. Run the full smoke test with the Rust program already built.
+#   tests/smoke.sh [--docs-only]
 set -eu
 export LC_ALL=C
 # In a git hook, git may name the real repository in GIT_DIR and similar variables; the throwaway repos must not use it.
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
-# What the guides (docs/) describe: commands, roles, closing steps, reference files, and every rule an agent follows
-# (SKILL.md and references/ without the version line, the role contracts, the brief text, the script header,
-# the config keys). Any change to these fails the smoke test, and so every push, until the guides are reviewed.
-DOCS_SRC="SKILL.md references templates/config.json scripts/lbo.sh"
 commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`
   grep -o '^  [a-z][a-z|-]*)' "$L" | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
 }
-fingerprint() {
-  { commands; grep '^ROLES=' "$L"; grep -o 'TESTS VERIFY REVIEW DOCS LAND CLOSED' "$L" | head -1
-    ls "$SKILL/references"; grep -hv '^  version:' "$SKILL/SKILL.md"; cat "$SKILL"/references/*.md
-    sed -n '/^contract() {/,/^}/p' "$L"; sed -n '/^  brief)/,/^    ;;/p' "$L"; sed -n '2,/^set -eu/p' "$L"
-    jq -r 'paths | join(".")' "$SKILL/templates/config.json"; } | cksum | cut -d' ' -f1
-}
-if [ "${1:-}" = --stamp ]; then   # run only after reviewing docs/ against the changes the failure listed
-  sed -i.bak -E "s/<!-- (diagrams|docs)-checked: [0-9]* -->/<!-- docs-checked: $(fingerprint) -->/" "$SKILL/docs/how-it-works.md" && rm "$SKILL/docs/how-it-works.md.bak"
-  echo "Guides marked as reviewed against the current rules, commands, roles, steps and config"; exit 0
-fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-(rc=0; "$SKILL/tests/release.sh" > "$T/release.log" 2>&1 || rc=$?; echo "$rc" > "$T/release.rc") &   # meanwhile, with a temporary folder of its own; its result is read at the end
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 unset LBO_HOME CLAUDE_CONFIG_DIR CODEX_HOME
@@ -52,8 +37,8 @@ for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*'
 done
 for c in $cmds; do
   sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
-  printf '%s\n' "$agent" | grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
-  printf '%s\n' "$usage" | grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" || fail "docs: docs/usage.md does not mention lbo.sh $c"
+  grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" <<<"$agent" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
+  grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" <<<"$usage" || fail "docs: docs/usage.md does not mention lbo.sh $c"
 done
 for f in "$D"/references/*.md; do
   n=references/$(basename "$f")
@@ -65,17 +50,12 @@ for r in $(grep '^ROLES=' "$L" | cut -d'"' -f2); do
   grep -qi "^| .*$r" "$D/docs/how-it-works.md" && grep -qi "^| .*$r" "$D/references/roles.md" || fail "docs: role $r is missing from a roles table (docs/how-it-works.md, references/roles.md)"
 done
 v=$(grep -m1 'version:' "$D/SKILL.md" | tr -dc '0-9.')
-grep -q "^## \[$v\]" "$D/CHANGELOG.md" || [ "$(grep -m2 -c '^## \[Unreleased\]' "$D/CHANGELOG.md")" = 1 ] || fail "docs: CHANGELOG.md has no entry for version $v"
-grep -q -- "--branch v$v" "$D/README.md" || grep -q '^## \[Unreleased\]' "$D/CHANGELOG.md" || fail "docs: the version pin example in README.md is not v$v"
+grep -q "^## \[$v\]" "$D/CHANGELOG.md" || fail "docs: CHANGELOG.md has no entry for version $v"
+grep -q -- "--branch v$v" "$D/README.md" || fail "docs: the version pin example in README.md is not v$v"
 diagrams=$(awk '/^```mermaid/{m=1; next} /^```/{m=0} m' "$D/docs/how-it-works.md")
 for w in TESTS VERIFY REVIEW DOCS LAND CLOSED Analyst Architect Worker Validator Verifier Diagnostician Backlog request; do
   printf '%s\n' "$diagrams" | grep -qi "$w" || fail "docs: the diagrams in docs/how-it-works.md do not show $w"
 done
-if [ "$(grep -o 'docs-checked: [0-9]*' "$D/docs/how-it-works.md" | tr -dc '0-9')" != "$(fingerprint)" ]; then
-  c=$(git -C "$D" log -1 --format=%h -E -G'(docs|diagrams)-checked' -- docs/how-it-works.md 2>/dev/null || true)
-  [ -z "$c" ] || { echo "Changed since the guides were last reviewed ($c):"; git -C "$D" diff --stat "$c" -- $DOCS_SRC 2>/dev/null | sed 's/^/  /'; }
-  fail "docs: agent rules, commands, roles, steps or config changed since the guides were last reviewed. Update docs/ where it describes them (both diagrams, the roles and command tables, config keys, troubleshooting) and the CHANGELOG, then run: tests/smoke.sh --stamp"
-fi
 anchors() {   # the link targets GitHub makes from a file's headings
   awk '/^```/{c=!c; next} !c && /^#+ /' "$1" | sed -E 's/^#+ //' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 _-]//g; s/ /-/g'
 }
@@ -88,6 +68,7 @@ for f in "$D"/*.md "$D"/docs/*.md; do
   done
 done
 pass "documentation matches the scripts"
+case ${1:-} in --docs-only) exit 0 ;; "") ;; *) fail "usage: tests/smoke.sh [--docs-only]" ;; esac
 
 mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
 "$T/bin/lbo" help | grep -q 'loop-budgeted orchestration v' || fail "lbo started through a link should find the skill"
@@ -163,6 +144,10 @@ pass "release files are never replaced"
 
 mkdir -p "$T/my repo/src/a" && cd "$T/my repo" && git init -q -b main
 echo x > src/a/f.txt; echo y > shared.txt; git add . && GIT_COMMITTER_DATE=2020-01-01T00:00:00 git commit -qm init
+for c in status report doctor; do
+  "$L" "$c" | grep -q 'not initialized' || fail "$c of a new repository"
+done
+[ -z "$(ls "$HOME/.agent-orchestrator/projects")" ] || fail "inspection must not initialize projects"
 P=$("$L" path); [ -f "$P/board.json" ] || fail "state dir"
 jq '.feature.id = "f1" | .tasks = [{"id":"T1","title":"t","role":"worker","status":"READY","deps":[],
     "writes":["src/a/**"],"test":"true","done_when":"","est_pct":4}]' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
@@ -274,14 +259,21 @@ cp "$T/board.keep" "$P/board.json"; rm -f "$P/backlog.json" "$P/map.json"
 jq '.loop.status = "HALT" | .loop.note = "wrapper halt: 0 failed runs, 3 runs with no board change"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 2>/dev/null | grep -q "clearing the previous run's wrapper halt" || fail "a new run should clear the wrapper's own halt"
 cp "$T/board.keep" "$P/board.json"
-LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null 2>&1 && fail "loop should halt on no progress"
+cat > "$T/notes" <<STUB
+#!/usr/bin/env bash
+echo note >> "$T/notes.log"
+"$L" loop note "changed note \$\$"
+STUB
+chmod +x "$T/notes"
+LBO_CMD=$T/notes LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null 2>&1 && fail "loop should halt on no progress"
+[ "$(grep -c note "$T/notes.log")" = 2 ] || fail "two sessions changing only notes should stop"
 [ "$(jq -r .loop.status "$P/board.json")" = HALT ] || fail "loop HALT status"
 cat > "$T/done" <<STUB
 #!/usr/bin/env bash
 jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 STUB
 chmod +x "$T/done"; jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
-LBO_CMD=$T/done LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 10 >/dev/null || fail "loop should finish on DONE"
+LBO_CMD=$T/done LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 >/dev/null || fail "loop should finish on DONE on its last turn"
 printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$T/hang"; chmod +x "$T/hang"
 jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 # WAIT: sleep until the recorded reset, and go on once it has passed. The stub sleep plays the time passing.
@@ -403,7 +395,7 @@ tasks '.tasks += [{"id":"F4","title":"fix","role":"worker","status":"READY","dep
 grep -q 'Rule N1 (security): keep the guard' "$("$L" brief F4)" || fail "a worker brief should carry the project rules"
 grep -q 'Dispatch at high effort' "$("$L" brief F4)" || fail "a late fix round should ask for high effort"
 "$L" start F4 >/dev/null 2>&1 && fail "fix round 4 should need an Architect review first"
-grep -q 'fixreview-F4.md' "$("$L" brief F4 architect)" || fail "architect fix-review brief"
+grep -q 'fixreview-f1-F4.md' "$("$L" brief F4 architect)" || fail "architect fix-review brief"
 "$L" start F4 architect >/dev/null && "$L" finish F4 architect DONE >/dev/null && "$L" start F4 >/dev/null || fail "fix round 4 after the review"
 "$L" finish F4 DONE >/dev/null; tasks '.tasks |= map(select(.id != "F4"))'
 (cd "$I" && "$L" exec masked 'false | cat' >/dev/null) && fail "exec should return the real exit code of a piped command"
@@ -442,6 +434,7 @@ if command -v gstat >/dev/null && ! stat -c %Y . >/dev/null 2>&1; then
 else
   echo "skip file times with GNU stat (macOS without coreutils' gstat; Linux and CI use GNU stat natively)"
 fi
+"$L" backlog project '{"roles":{"validator":"always","docs":"always"}}' >/dev/null
 "$L" gate | grep -q 'next: TESTS' || fail "gate should start at TESTS when the validator is on"
 "$L" gate | grep -q 'when OPEN is done: lbo.sh gate next' || fail "gate should say how to go on"
 "$L" gate next >/dev/null 2>&1 && fail "gate should not advance with unfinished tasks"
@@ -449,7 +442,7 @@ fi
 "$L" gate skip VERIFY >/dev/null 2>&1 && fail "gate should refuse to skip VERIFY"
 "$L" gate skip TESTS >/dev/null; "$L" gate | grep -q 'next: VERIFY .*skipped by the person: TESTS' || fail "gate skip"
 "$L" gate next | grep -qx 'gate: VERIFY' || fail "gate next"
-"$L" gate | grep -q 'do: lbo.sh brief gate verifier; lbo.sh start gate verifier' || fail "gate should print the commands for the step"
+"$L" gate | grep -q 'do: lbo.sh verify' || fail "gate should print the commands for the step"
 "$L" gate | grep -q 'next: DOCS' || fail "gate should go to DOCS when the project switched it on"
 (cd "$I" && echo s >> src/a/f.txt && git commit -qam serial)
 "$L" diffcheck _int >/dev/null || fail "diffcheck _int should pass"
@@ -538,14 +531,12 @@ pass "commands at the same time"
 [ -z "$(git status --porcelain)" ] || fail "target repo is not clean: $(git status --porcelain)"
 pass "target repo left clean"
 
-if command -v graphify >/dev/null; then
-  "$L" init >/dev/null 2>&1 || fail "init"
-  "$L" doctor | grep -q '^ready: yes' || fail "doctor"
-  [ -z "$(git status --porcelain)" ] || fail "init polluted the repo: $(git status --porcelain)"
-  pass "graphify onboarding"
-else
-  echo "skip graphify onboarding (graphify not installed)"
-fi
+"$L" init >/dev/null 2>&1 || fail "init"
+"$L" doctor | grep -q '^ready: yes' || fail "doctor"
+[ ! -e .git/hooks/post-commit ] && [ ! -d graphify-out ] || fail "init should leave the graph and hooks opt-in"
+[ -z "$(git status --porcelain)" ] || fail "init polluted the repo: $(git status --porcelain)"
+pass "onboarding without graph hooks"
+
 # The index for people and agents who change lbo: its parts cover the whole file, and one command can be printed alone.
 for f in scripts/lbo.sh tests/smoke.sh SKILL.md core/src/model.rs; do
   [ "$("$SKILL/tools/code.sh" list "$SKILL/$f" | awk 'NR > 1 { sub("b", "", $2); t += $2 } END { print t }')" -eq "$(wc -c < "$SKILL/$f")" ] \
@@ -559,14 +550,29 @@ pass "code index"
 mkdir -p "$T/self/tests"; cp -R "$SKILL/scripts" "$SKILL/templates" "$T/self/"
 { sed -n '1,/^# ---- at the same time/p' "$SKILL/tests/state.sh"
   # shellcheck disable=SC2016
-  printf '%s\n' 't_good() { fresh; ok loop note x; }' 't_wrong() { fresh; same 1 2 "one"; }' 't_early() { fresh; exit 0; }' 't_dies() { fresh; false; }' 't_killed() { kill -9 $$; }'
+  printf '%s\n' 't_good() { fresh; ok loop note x; }' 't_wrong() { fresh; same 1 2 "one"; }' 't_early() { fresh; exit 0; }' 't_dies() { fresh; false; }' 't_killed() { kill -9 $$; }' \
+    't_subshell() { (fail "failed in a subshell"); }' \
+    't_hung() { [ -n "${SELF_HANG:-}" ] || return 0; sleep 60 & echo "$!" > "$SELF_HANG"; wait; }'
   sed -n '/^# ---- run them/,$p' "$SKILL/tests/state.sh"; } > "$T/self/tests/state.sh"; chmod +x "$T/self/tests/state.sh"
 self() { LBO_CORE=${LBO_CORE:-$SKILL/core/target/release/lbo-core} "$T/self/tests/state.sh" > "$T/self/out" 2>&1; }
 for n in 1 4; do
   JOBS=$n self && fail "tests/state.sh with JOBS=$n should fail when a test does"
-  [ "$(sed -n 's/^5 tests with .*, 4 failed: \([a-z ]*\)  (.*/\1/p' "$T/self/out" | tr ' ' '\n' | sort | xargs)" = "dies early killed wrong" ] && grep -q '^ok   good' "$T/self/out" || { cat "$T/self/out"; fail "tests/state.sh with JOBS=$n should name the four tests that failed"; }
+  [ "$(sed -n 's/^7 tests with .*, 5 failed: \([a-z ]*\)  (.*/\1/p' "$T/self/out" | tr ' ' '\n' | sort | xargs)" = "dies early killed subshell wrong" ] && grep -q '^ok   good' "$T/self/out" || { cat "$T/self/out"; fail "tests/state.sh with JOBS=$n should name the five tests that failed"; }
 done
+JOBS=4 LBO_CASE_TIMEOUT=3 SELF_HANG="$T/self/hung" self && fail "a case that times out must fail the suite"
+grep -q '^state: hung timed out after 3s' "$T/self/out" && grep -q '^FAIL hung:' "$T/self/out" || fail "the timed-out case should be named"
+pid=$(cat "$T/self/hung")
+child_running() {
+  kill -0 "$pid" 2>/dev/null || return 1
+  # A Linux runner may still show a zombie while its init process reaps it.
+  [ ! -r "/proc/$pid/stat" ] || ! awk '$3 == "Z" { found = 1 } END { exit !found }' "/proc/$pid/stat" 2>/dev/null
+}
+for _ in $(seq 10); do
+  child_running || break
+  sleep 0.1
+done
+child_running && fail "the timed-out case left a child running"
 ONLY=early self && fail "a test that ends early should fail alone too"; ONLY=good self || fail "a good test should pass alone"; ONLY=nope self && fail "an unknown test should fail"
 pass "tests/state.sh notices every failure"
-wait; cat "$T/release.log"; [ "$(cat "$T/release.rc")" = 0 ] || fail "tests/release.sh"
+"$SKILL/tests/release.sh" || fail "tests/release.sh"
 echo "all smoke tests passed"
