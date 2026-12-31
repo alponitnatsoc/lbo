@@ -19,6 +19,7 @@ mod locate;
 mod model;
 mod paths;
 mod process;
+mod quota;
 mod report;
 mod requirement;
 mod stale;
@@ -67,6 +68,7 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         "report" => return report::run(folders, out),
         "stale" => return stale::run(folders, args.words.first().map(String::as_str), out),
         "runtime" => driver::runtime(folders, out)?,
+        "used" => driver::used(folders, &args, out)?,
         "start" => work::start(folders, &args, out)?,
         "finish" => work::finish(folders, &args, out)?,
         "handoff" => work::handoff(folders, &args, out)?,

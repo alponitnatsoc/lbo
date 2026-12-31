@@ -287,7 +287,7 @@ for at in $(( $(date +%s) + 600 )) null; do
   rm -f "$T/slept"; jq -n --argjson t "$at" '{window_start: 1, ledger_pct: 90, t3_calls: 2, resume_at: $t}' > "$A"
   jq '.loop.status = "WAIT"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
   out=$(LBO_CMD=$T/done LBO_SLEEP_CMD=$T/nap "$SKILL/scripts/loop.sh" claude 3) || fail "loop should go on after the reset: $out"
-  echo "$out" | grep -q 'the claude usage window has reset' && [ "$(jq -c '[.ledger_pct, .resume_at]' "$A")" = '[0,null]' ] || fail "a passed reset should start a new window: $out"
+  echo "$out" | grep -q 'the claude usage window has reset' && [ "$(jq -c '[.ledger_pct, .resume_at]' "$A")" = '[4,null]' ] || fail "a passed reset should start a new window, with only the 4% of T1, which still runs: $out"
   s=$(cat "$T/slept"); if [ "$at" = null ]; then [ "$s" = 960 ]; else [ "$s" -ge 655 ] && [ "$s" -le 660 ]; fi || fail "loop slept ${s}s for a reset at $at"
 done
 rm -f "$A"; [ ! -f "$T/a.keep" ] || mv "$T/a.keep" "$A"
@@ -520,13 +520,14 @@ pass "checkpoints, rollback, park, decisions, recover"
 
 # Commands at the same time: every one is recorded, and a lock left by a dead command does not stop the next.
 cp "$P/board.json" "$T/board.keep"
+cp "$C" "$T/c.keep"; jq '.runtimes.claude.max_parallel = 8' "$T/c.keep" > "$C"; "$L" usage 1 >/dev/null   # this is about the lock, not the limits
 for i in 1 2 3 4 5 6 7 8; do "$L" start "C$i" analyst >/dev/null 2>"$T/c$i" & done; wait
 [ "$(jq '.steps | length' "$P/board.json")" = 8 ] || fail "eight starts at once should all be on the board: $(cat "$T"/c?)"
 sleep 0 & dp=$!; wait "$dp"; ln -s "$dp" "$HOME/.agent-orchestrator/.lock"
 for i in 1 2 3 4 5 6 7 8; do "$L" finish "C$i" analyst DONE >/dev/null 2>"$T/c$i" & done; wait
 [ "$(jq '.steps | length' "$P/board.json")" = 0 ] || fail "eight finishes at once, after a dead command's lock: $(cat "$T"/c?)"
 [ ! -L "$HOME/.agent-orchestrator/.lock" ] && [ -z "$(find "$HOME/.agent-orchestrator" -name '*.tmp*')" ] || fail "the lock or a temp file was left behind"
-mv "$T/board.keep" "$P/board.json"
+mv "$T/board.keep" "$P/board.json"; mv "$T/c.keep" "$C"
 pass "commands at the same time"
 
 "$L" clean >/dev/null

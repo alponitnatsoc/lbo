@@ -8,6 +8,7 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 - `rollback <id> --done` records that you undid a landing yourself, for when lbo cannot prove it: later work can have a line in
   common with it, such as an import. lbo names this command when it applies, and refuses it while the landing is still there.
+- `lbo.sh usage <pct> [reset]` takes the time the 5-hour window resets, and prints until when the figure counts.
 
 ### Changed
 
@@ -17,6 +18,15 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   empty checkpoint. It refuses when work is not committed or not merged, or no branch is checked out.
 - `next` and `wt` no longer reuse a worktree of an earlier requirement: they remove it when nothing can be lost, else move it to
   `kept/`, also when it has submodules. `clean` does not delete `kept/`; `doctor` lists it.
+- A usage figure counts until the window resets, not for 10 minutes. lbo adds the estimates of the work that ran then and what
+  its ledger gained since, in all projects. A real rate limit counts as 100% until the reset.
+- The quota ledger follows the real window. A measured or given reset ends it, also when lbo had guessed another time or missed a
+  reset; before, the loop could wait for hours in a fresh window, or go on past the limit. Work that runs across a reset counts
+  in the new window.
+- After a real rate limit, the estimates are raised by the figure `start` used, not by the ledger alone, which could make them
+  four times too high.
+- `loop runtime` refuses another runtime while work runs, because that work was then counted on the wrong account.
+- `lbo dash` shows the percentage that `start` uses.
 
 ### Fixed
 
@@ -28,6 +38,11 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `rollback` can be repeated after it was stopped, records what was already undone, refuses when later work moved the code
   elsewhere, and never touches a revert, merge or rebase that you started. `doctor` names a requirement that was undone but is
   still `DONE`.
+- `start` enforces the quota and `max_parallel`; before, both were only text, and with a limit of 2 five agents were started and
+  the ledger went to 102%. It refuses with exit code 75, changes nothing, and shows the figures and the ways on. From `VERIFY` to
+  `LAND` the requirement's own work may use the reserve. Work larger than an empty window is refused with "split it", not "wait".
+- `start` refuses work on the integration branch while the Decider reads changed tests there. Its approval covered test changes
+  made meanwhile, which nobody had looked at.
 
 ## [0.9.0] - 2026-12-30
 

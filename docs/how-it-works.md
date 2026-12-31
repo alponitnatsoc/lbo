@@ -203,7 +203,8 @@ flowchart LR
 
 - **One lock.** One command at a time changes the state, in all projects together, because they share the quota ledger. The
   lock is `~/.agent-orchestrator/.lock` and names the process that holds it. Others wait up to a minute, then stop with
-  nothing changed and exit code 75; a waiting `loop.sh` tries again instead. The lock of a killed command is cleared by the next
+  nothing changed and exit code 75; a waiting `loop.sh` tries again instead. `start` ends with 75 too when the quota or
+  `max_parallel` has no room now: nothing is wrong, and it can succeed later. The lock of a killed command is cleared by the next
   one. A process counts as ended only when the system says so: what a sandbox does not let lbo ask about counts as running. Commands that only read do not wait, except for
   a change of several files that is being saved.
 - **Whole files.** A file is written under another name and then moved into place, so a kill never leaves half a file.

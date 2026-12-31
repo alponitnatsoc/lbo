@@ -87,7 +87,8 @@ to record the review.
 | `core/src/work.rs`, `checks.rs`, `paths.rs` | `start`, `finish`, `handoff`, `tasks`; checks that are running; whether two tasks may write the same files, and whether a check names the main checkout |
 | `core/src/requirement.rs` | `next`, `feature`, `gate`, `close`, `park`, and what `land` and `rollback` record |
 | `core/src/intake.rs`, `decisions.rs` | `request`, `accept`, `backlog`, `map-seed`, `map-set`; `decide` |
-| `core/src/driver.rs`, `ledger.rs`, `calibration.rs` | `loop` and usage readings; runtimes and their quota ledgers; the estimates and what corrects them |
+| `core/src/driver.rs`, `ledger.rs`, `quota.rs`, `calibration.rs` | `loop` and usage readings; runtimes, their quota ledgers and usage windows; what is used and whether more work fits; the estimates and what corrects them |
+| `core/tests/quota_sequences.rs` | Random sequences of quota commands against a model of the real usage; `cargo test` runs it, `SEEDS=600` runs more |
 | `core/src/status.rs`, `report.rs`, `stale.rs`, `time.rs` | The three commands that also have a shell version; minutes and seconds |
 | [`templates/config.json`](templates/config.json) | Global config: plan size, model names, caps |
 | [`templates/board.json`](templates/board.json) | Per-project task board: loop status, active tasks, calibration, telemetry |

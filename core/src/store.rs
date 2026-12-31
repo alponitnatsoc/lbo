@@ -19,8 +19,9 @@ use crate::folders::Folders;
 use crate::model;
 use crate::process::is_gone;
 
-/// The exit code when another command holds the lock: nothing is wrong, and loop.sh tries again.
-const BUSY: u8 = 75;
+/// The exit code for "not now": nothing is wrong and nothing was changed, and the same command can succeed later. Another
+/// command holds the lock (loop.sh tries again), or `start` has no room for one more agent.
+pub const BUSY: u8 = 75;
 
 /// How long to wait for the lock. Tests shorten it.
 pub fn patience() -> Duration {

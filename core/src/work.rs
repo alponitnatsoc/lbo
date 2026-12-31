@@ -13,6 +13,7 @@ use crate::folders::{Folders, is_plain_name};
 use crate::ledger::{Config, Ledger, Runtime};
 use crate::model::{self, Board, Gate, Step, Task, TaskStatus, amount, name, number};
 use crate::paths;
+use crate::quota::{self, Quota};
 use crate::store::{Change, Store};
 use crate::time::{Minutes, Seconds};
 
@@ -25,16 +26,22 @@ struct Books {
 }
 
 impl Books {
-    fn read(folders: &Folders) -> Result<Books, Failure> {
+    fn read(folders: &Folders, now: Seconds) -> Result<Books, Failure> {
         let board = Board::read(folders)?;
         let config: Config = model::read(&folders.config())?;
         let runtime = Runtime::find(folders, &config, None, &board)?;
-        let ledger = Ledger::read(folders, &runtime)?;
+        let ledger = Ledger::read(folders, &runtime, now)?;
         Ok(Books { board, config, runtime, ledger })
     }
 
     fn plan_scale(&self) -> f64 {
         self.runtime.plan.plan_scale.unwrap_or(1.0)
+    }
+
+    /// Refuses work that would pass the runtime's limits. It decides on what is running, so call it before the work is added.
+    fn refuse_without_room(&self, folders: &Folders, label: &str, est: f64, is_closing: bool, now: Seconds) -> Result<(), Failure> {
+        quota::refuse_past_max_parallel(&self.board, &self.runtime, label)?;
+        Quota::read(folders, &self.board, &self.config, &self.runtime, &self.ledger, now)?.refuse_past_limit(label, est, is_closing)
     }
 
     fn change(&self, folders: &Folders) -> Result<Change, Failure> {
@@ -51,16 +58,16 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     };
     let owner = args.option("owner").map(String::from);
     let store = Store::open(folders)?;
-    let mut books = Books::read(folders)?;
     let now = Seconds::now();
+    let mut books = Books::read(folders, now)?;
     match role {
         // Naming the role a task row has anyway means the task.
         Some(role) if books.board.task(id).is_none_or(|task| task.role() != role) => {
-            start_step(&mut books, id, role, args.tier(role)?, owner, now)?;
+            start_step(folders, &mut books, id, role, args.tier(role)?, owner, now)?;
             let _ = writeln!(out, "{id}/{role} IN_PROGRESS");
         }
         _ => {
-            start_task(&mut books, id, owner, now)?;
+            start_task(folders, &mut books, id, owner, now)?;
             let _ = writeln!(out, "{id} IN_PROGRESS");
         }
     }
@@ -69,18 +76,22 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
 
 /// A role step (gate verifier, validator, reviewer, analyst, architect, merger, docs) is not a task row. It is kept in
 /// board.steps while it runs, so status, stale and the ledger see it.
-fn start_step(books: &mut Books, id: &str, role: &str, tier: &str, owner: Option<String>, now: Seconds) -> Result<(), Failure> {
+fn start_step(folders: &Folders, books: &mut Books, id: &str, role: &str, tier: &str, owner: Option<String>, now: Seconds) -> Result<(), Failure> {
     if books.board.steps.iter().any(|step| step.id == id && step.role == role) {
         return Err(Failure::new(1, format!("{id}/{role} is already IN_PROGRESS; do not dispatch it again. If its agent is gone: lbo.sh finish {id} {role} READY")));
     }
     let top_tier = u64::from(tier == "t3");
-    books.ledger.add(0.0, 0, now);
     let cap = books.runtime.plan.t3_calls_per_window.unwrap_or(2);
-    if top_tier > 0 && books.ledger.t3_calls >= cap {
-        let used = books.ledger.t3_calls;
+    let used = books.ledger.t3_calls();
+    if top_tier > 0 && used >= cap {
         return Err(Failure::new(1, format!("top-tier call limit for this window reached ({used} of {cap}); wait for the reset or ask the person")));
     }
+    if role == "merger" {
+        refuse_while_judged(&books.board, &format!("{id}/{role}"))?;
+    }
     let est = calibration::estimate(&books.board, tier, 1, books.plan_scale());
+    let is_closing = quota::is_closing_step(folders, &books.board, id, role)?;
+    books.refuse_without_room(folders, &format!("{id}/{role}"), est, is_closing, now)?;
     let mut other = Map::new();
     other.insert("status".to_string(), Value::from("IN_PROGRESS"));
     books.board.steps.push(Step {
@@ -95,7 +106,17 @@ fn start_step(books: &mut Books, id: &str, role: &str, tier: &str, owner: Option
     Ok(())
 }
 
-fn start_task(books: &mut Books, id: &str, owner: Option<String>, now: Seconds) -> Result<(), Failure> {
+/// While the Decider reads changed tests, nothing else may commit to the integration branch: its yes covers the branch as
+/// it is when the step is finished.
+fn refuse_while_judged(board: &Board, label: &str) -> Result<(), Failure> {
+    let judged = format!("{}-testdiff", board.active().unwrap_or_default());
+    if board.steps.iter().any(|step| step.role == "decider" && step.id == judged) {
+        return Err(Failure::new(1, format!("{label} was not started: the Decider reads the changed tests on the integration branch, and its yes would cover this work too. Start it after lbo.sh finish {judged} decider <status>")));
+    }
+    Ok(())
+}
+
+fn start_task(folders: &Folders, books: &mut Books, id: &str, owner: Option<String>, now: Seconds) -> Result<(), Failure> {
     let board = &books.board;
     let task = board.task(id).ok_or_else(|| {
         Failure::new(1, format!("no task {id} on the board (for a role step: lbo.sh start {id} <role>)"))
@@ -124,10 +145,14 @@ fn start_task(books: &mut Books, id: &str, owner: Option<String>, now: Seconds) 
     if !clash.is_empty() {
         return Err(Failure::new(1, format!("{id} shares a worktree or write path with running tasks: {}", clash.join(" "))));
     }
+    if task.worktree() == "_int" {
+        refuse_while_judged(board, id)?;
+    }
     if task.fix.unwrap_or(0) >= 4 && task.arch_review != Some(true) {
         return Err(Failure::new(1, format!("{id} is fix round 4, the last one. It needs one bounded Architect review of the finding and the fix plan first: lbo.sh brief {id} architect, lbo.sh start {id} architect, dispatch, lbo.sh finish {id} architect DONE")));
     }
     let est = amount(&task.est_pct).unwrap_or(0.0);
+    books.refuse_without_room(folders, id, est, quota::is_closing(&books.board), now)?;
     if let Some(task) = books.board.task_mut(id) {
         task.status = TaskStatus::InProgress;
         task.started_at = Some(number(now.0.floor()));
@@ -166,8 +191,8 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         _ => return Err(usage()),
     };
     let store = Store::open(folders)?;
-    let mut books = Books::read(folders)?;
     let now = Seconds::now();
+    let mut books = Books::read(folders, now)?;
     refuse_running_checks(folders, &books.board, id, role, &status, now)?;
     let mut decision = None;
     let est = match role {
@@ -187,9 +212,10 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         }
         None => finish_task(&mut books.board, id, &status, actual, args)?,
     };
-    // start added the estimate to the ledger; replace it with the measured figure when there is one
-    let mut change = if let Some(actual) = actual {
-        books.ledger.add(actual - est, 0, now);
+    // the ledger has the estimate; replace it with the measured figure when there is one. Work that ran across a reset
+    // opens the next window, also without a figure
+    let mut change = if actual.is_some() || books.ledger.is_carried_over() {
+        books.ledger.add(actual.map_or(0.0, |actual| actual - est), 0, now);
         books.change(folders)?
     } else {
         Change::default().json(folders.board(), &books.board)?
@@ -266,7 +292,7 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         _ => return Err(Failure::new(1, "usage: lbo.sh tasks <file | JSON | ->  |  lbo.sh tasks drop <id>")),
     };
     let store = Store::open(folders)?;
-    let mut books = Books::read(folders)?;
+    let mut books = Books::read(folders, Seconds::now())?;
     if books.board.active().is_none() {
         return Err(Failure::new(1, "no active requirement; start one first: lbo.sh next"));
     }

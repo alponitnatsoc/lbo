@@ -57,8 +57,8 @@ removes it. When the user asks to enable, disable, or change a role, do that and
 `lbo.sh brief <id> <role>`, `lbo.sh start <id> <role>`, dispatch,
 `lbo.sh finish <id> <role> <status> [actual_pct]`, with the same id throughout. `start` adds
 the step's estimate to the ledger (one task of its tier touching one file), shows it in
-`lbo.sh status`, and lets `lbo.sh stale` watch it. Check that estimate against the quota gate
-first. What the role produces and what you do with it is in `references/closing.md`.
+`lbo.sh status`, and lets `lbo.sh stale` watch it. It refuses
+a step that does not fit the quota or passes `max_parallel`. What the role produces and what you do with it is in `references/closing.md`.
 
 `run validator` with no item audits the whole suite: one dispatch per test file, largest first,
 each as its own step and quota check. Stop when the user says so.

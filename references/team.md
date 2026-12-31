@@ -45,7 +45,8 @@ question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
 - `lbo.sh diffcheck <id>` fails if the task branch changed anything outside its `writes`, or does
   not exist. A failing task is not merged.
 - Dispatch up to `max_parallel` tasks whose estimates together fit the quota headroom, each
-  after its own `lbo.sh start <id>`. A task `start` refuses overlaps a running one: run it later.
+  after its own `lbo.sh start <id>`. `start` refuses a task that overlaps a running one, does not fit, or
+  passes `max_parallel`: run it later.
 
 ## Merger
 

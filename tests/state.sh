@@ -224,7 +224,7 @@ t_windows() {   # a reset that has passed starts a new window once; what was rec
   working; local now; now=$(date +%s)
   echo "{\"window_start\":$((now - 10)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 24 and .resume_at == null'
   working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'
-  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok loop wait; is "$S/board.json" ".loop.wait_until == $((now + 17000))"   # not the reset that has passed
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok loop wait; is "$S/board.json" '.loop.status == "WAIT" and .loop.wait_until == null'; ok loop wake; says "wait 960"   # neither the reset that has passed nor the end of the window it closed
 }
 t_runtimes() {   # a runtime is a name in config.json, with its own ledger
   working; no "unknown runtime 'made-up'" loop runtime made-up
@@ -977,6 +977,201 @@ t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without 
     grep -A1 -x -e --add-dir "$T/args" 2>/dev/null | grep -qxF "$LBO_HOME" || fail "codex started in $d may not write the state"
   done
   git worktree remove --force "$T/linked"
+}
+FREE='[{"id":"A","title":"a","role":"worker","writes":["a"],"est_pct":4},{"id":"B","title":"b","role":"worker","writes":["b"],"est_pct":4},{"id":"C","title":"c","role":"worker","writes":["c"],"est_pct":4}]'
+apart() { fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; }   # three tasks that can run at the same time
+setting() { jq "$1" "$LBO_HOME/config.json" > "$T/edit"; cp "$T/edit" "$LBO_HOME/config.json"; }
+ledger() { echo "{\"window_start\":$(($(date +%s) - ${2:-1000})),\"ledger_pct\":$1,\"resume_at\":${3:-null}}" > "$LEDGER"; }   # $1 = used, $2 = age of the window in seconds
+reading() { echo "{\"used_pct\":$1,\"at\":$(($(date +%s) - ${2:-60})),\"resets_at\":${3:-null}}" > "$LBO_HOME/accounts/claude-0.reading.json"; }   # $1 = used, $2 = its age
+later() { no "was not started" start "$@"; local rc=0; "$L" start "$@" > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "the exit code of start without room"; "$L" start "$@" > "$T/out" 2>&1 || true; }
+t_start_limit() {   # max_parallel counts tasks and role steps together; what ended makes room
+  apart; ok start A; ok start gate verifier; later B; says "2 of 2 agents run already (A gate/verifier)"; says "lbo.sh recover"; later R03 analyst
+  ok finish gate verifier DONE; ok start B; later C; ok finish A READY; ok start C
+  setting 'del(.runtimes.claude.max_parallel)'; ok start A; ok start gate verifier; ok start R03 analyst
+  local i; for i in 1 2 3 4 5; do   # two at the same moment with room for one, by the limit and by the quota
+    apart; if [ "$i" -gt 2 ]; then ledger 85; else ok start C; fi; rm -f "$T/won"
+    for n in A B; do ("$L" start "$n" > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
+    same 1 "$(grep -c won "$T/won")" "starts at once with room for one"; is "$S/board.json" "[.tasks[] | select(.status == \"IN_PROGRESS\")] | length == $((i > 2 ? 1 : 2))"
+  done
+}
+t_start_quota() {   # used + running work that is not in that figure + this estimate stays within 100 - reserve_pct
+  apart; ledger 86; ok start A; is "$LEDGER" '.ledger_pct == 90'; later B; says "needs 4% and 0% is free"; says "90% (ledger"; says "lbo.sh usage <pct>"; says "lbo.sh loop wait"
+  ok usage 80; ok start B   # a figure of the person counts, plus A: 80 + 4 + 4
+  apart; ledger 20; ok start A; reading 83; later B; says "Used: 87% (measured 83% 1m"; says "Running here: A."; reading 82; ok start B
+  apart; ledger 20; reading 95 700; ok start A; ledger 95; reading 5 700; later B   # over 10 minutes old: the ledger counts
+  ledger 95; reading 5; ok start B
+  apart; echo '{"at":1700000000,"ctx_pct":5}' > "$LBO_HOME/accounts/claude-0.reading.json"; ledger 95; later A
+  apart; setting 'del(.reserve_pct)'; ledger 86.1; later A; ledger 86; ok start A   # the documented default
+  apart; setting '.reserve_pct = 0'; ledger 96; ok start A; later gate verifier
+}
+t_start_new_window() {   # a window or reset that has passed never refuses, and work that runs on counts in the new one
+  local now; now=$(date +%s)
+  apart; ledger 99 18001; ok start A; is "$LEDGER" '.ledger_pct == 4'
+  apart; ledger 99 1000 $((now - 100)); ok start A; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'
+  apart; reading 99 60 $((now - 10)); ok start A
+  apart; reading 99 200; ledger 99 1000 $((now - 100)); ok start A   # the person gave it before the reset
+  apart; reading 99 50; ledger 99 1000 $((now - 100)); later A       # and here after it
+  apart; ledger 3 17990; edit board.json '.tasks[0].est_pct = 87'; ok start A; export LBO_NOW=$((now + 20)); later B; says "Used: 87% (ledger"; ok finish A DONE; later B; says "Used: 87% (ledger"   # also when it ends without a figure
+  apart; ledger 3 17990; ok start A; LBO_NOW=$((now + 20)); ok finish A DONE 9; is "$LEDGER" '.ledger_pct == 9'
+  apart; ledger 3 17990; ok start A; LBO_NOW=$((now + 20)) ok finish A DONE; LBO_NOW=$((now + 86400)) ok start B; is "$LEDGER" '.ledger_pct == 4'   # it does not count for ever
+  unset LBO_NOW
+}
+t_start_closing() {   # from VERIFY to LAND the reserve may be used, by what the requirement needs to land and nothing else
+  local g; apart; ledger 92; later gate verifier
+  for g in VERIFY REVIEW DOCS LAND; do
+    apart; edit board.json ".feature.gate = \"$g\""; ledger 92
+    ok start A; ok start R01 security; ok finish R01 security DONE; later B; says "the reserve included"; ledger 92; later R03 analyst; later R01 validator
+  done
+  for g in WORK TESTS CLOSED; do apart; edit board.json ".feature.gate = \"$g\""; ledger 92; later A; later gate verifier; done
+}
+t_start_again() {   # a second run adds its estimate to that of the first in the ledger, but the first is not counted as running work too
+  local how; for how in READY BLOCKED PAUSED; do
+    apart; ledger 82; ok start A; ok finish A "$how"; is "$LEDGER" '.ledger_pct == 86'; ok start A; is "$LEDGER" '.ledger_pct == 90'
+    apart; ledger 50; reading 86; ok start A; ok finish A "$how"; [ "$how" != PAUSED ] || ok handoff A '{"next":"x"}'; ok start A
+  done
+}
+big() { no "split it" start "$@"; local rc=0; "$L" start "$@" > "$T/out" 2>&1 || rc=$?; same 1 "$rc" "the exit code for work that never fits"; checks=$((checks + 1)); ! grep -q "loop wait" "$T/out" || fail "waiting does not help here"; }
+t_start_too_big() {   # what an empty window cannot hold is not "later": split it
+  apart; edit board.json '.tasks[0].est_pct = 92'; big A; ledger 50; big A
+  apart; edit board.json '.tasks[0].est_pct = 90'; ok start A; apart; edit board.json '.tasks[0].est_pct = 101 | .feature.gate = "VERIFY"'; big A
+}
+t_start_after_reset() {   # a figure from before a reset does not count after it, however the reset was noticed
+  local now; now=$(date +%s)
+  apart; ledger 99 1000 $((now - 100)); reading 99 200; ok start gate verifier
+  apart; ledger 99 1000 $((now - 100)); reading 99 200; ok start A; ok start B; is "$LEDGER" ".last_reset == $((now - 100))"
+  apart; ledger 99 18100; reading 99 200; ok start A; ok start B
+  apart; echo "{\"window_start\":$((now - 50)),\"ledger_pct\":4,\"resume_at\":$((now - 100))}" > "$LEDGER"; reading 99 200; ok start A; ok start B
+  apart; ledger 50; ok usage 95; later A; ok loop wait $((now + 100)); LBO_NOW=$((now + 101)) ok loop wake; says "has reset"; LBO_NOW=$((now + 102)) ok start A
+  apart; ledger 50; ok usage 95; ok loop wait $((now + 100)); ok loop run; LBO_NOW=$((now + 102)) ok start A; LBO_NOW=$((now + 103)) ok start gate verifier
+}
+t_start_measured_reset() {   # a measured reset that has passed ends the ledger's window, which began later than the real one
+  local now; now=$(date +%s)
+  apart; ledger 88 3600; reading 40 900 $((now - 60)); ok start A; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  apart; ledger 88 3600; reading 40 9000 $((now - 7200)); later A   # that reset was before the ledger's window
+  apart; ledger 88 3600 $((now + 86400)); reading 40 900 $((now - 60)); later A; is "$LEDGER" ".resume_at == $((now + 86400))"   # a longer limit is still waited for
+}
+t_start_waits() {   # refused, waited, woken, started
+  local now; now=$(date +%s); apart; ledger 88; later A; ok loop wait; is "$S/board.json" '.loop.status == "WAIT"'
+  LBO_NOW=$((now + 17100)) ok loop wake; says "has reset"; LBO_NOW=$((now + 17101)) ok start A; is "$LEDGER" '.ledger_pct == 4'
+}
+t_start_message() {   # what a refusal tells the session to do can be done
+  apart; ok start A; ok start B; no "lbo.sh finish <id> <status>" start R01 decider; ok finish A PAUSED; ok start R01 decider
+  apart; ledger 88; later A; says "only a figure the person read"
+}
+t_start_reserve_other() {   # the reserve is for the active requirement, not for another backlog item
+  apart; edit board.json '.feature.gate = "VERIFY"'; ledger 91; later R03 architect; ok start R01 architect; ok start F9 diagnostician
+}
+
+# ---- the person's figure: at <seconds> moves the clock, shows <pct> asks what start counts as used ------------------
+at() { export LBO_NOW=$((NOW + $1)); }
+used() { apart; NOW=$(date +%s); at 0; setting 'del(.runtimes.claude.max_parallel)'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
+shows() { no "Used: $1% (" start PROBE; }
+t_usage_keeps() {   # it corrects a wrong ledger, too high or too low, until the window ends
+  used; ledger 88; ok usage 30; ok start A; at 660; shows 34; ok start B; shows 38; is "$LEDGER" '.ledger_pct == 96'
+  at 17100; ok start C; is "$LEDGER" '.ledger_pct == 12'   # the ledger's window has ended, and the figure with it; A and B still run
+  used; ledger 20; ok usage 93; at 660; later A
+  used; ledger 100; ok usage 20; ok start A; at 660; shows 24; ok start B   # a real limit made it 100
+  unset LBO_NOW
+}
+t_usage_finish() {   # work that ran when the figure was given counts in full, whatever it is finished with
+  local how want
+  while read -r want how; do
+    used; ledger 10; ok start A; ok usage 50; at 660; shows 54
+    # shellcheck disable=SC2086
+    ok finish A $how; shows "$want"; ok start B; shows $((want + 4)); ok finish B DONE 7; shows $((want + 7))
+  done <<'P'
+59 DONE 9
+54 DONE
+50 READY 0
+50 DONE 0
+54 READY
+P
+  used; ledger 10; ok start A; ok usage 50; at 700; ok usage 20; at 1400; shows 24; ok finish A DONE 6; shows 26   # the second figure replaces the first
+  used; ledger 30 17990; ok start A; at 20; ok usage 50; at 660; shows 54; ok finish A DONE 9; shows 59; is "$LEDGER" '.ledger_pct == 9'   # begun in an earlier window
+  unset LBO_NOW
+}
+t_usage_projects() {   # what other projects run on the account counts too
+  used; ledger 10; local a=$S b; ok start A
+  git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; b=$("$L" path); S=$b; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; ok start A
+  cd "$T/repo"; S=$a; ok usage 50; is "$LBO_HOME/accounts/claude-0.reading.json" '.ledger_pct == 18 and .running_pct == 8'; at 660; shows 58
+  cd two; S=$b; ok finish A DONE 1; ok start B; cd ..; S=$a; shows 59   # 50 + A here 4 + 1 + B there 4
+  used; ledger 80; ok start A; a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; ok start A; later B   # by the ledger, without a figure
+  cd "$T/repo"; unset LBO_NOW
+}
+t_usage_newer() {   # the newest reading wins, and keeps counting like the person's figure
+  used; ledger 88; ok usage 30; at 60; echo "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":70,\"resets_at\":$((NOW + 9000))}},\"context_window\":{\"used_percentage\":5}}" > "$T/in"; ok statusline < "$T/in"; shows 70
+  at 100; echo '{"context_window":{"used_percentage":6}}' > "$T/in"; ok statusline < "$T/in"; at 800; shows 70; ok start A; shows 74; at 9001; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  used; ledger 20; edit board.json '.loop.runtime = "codex"'; ok usage 30 codex; at 60; mkdir -p "$T/cx/sessions/1/1/1"
+  echo "{\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"primary\":{\"used_percent\":60,\"resets_at\":$((NOW + 9000))}}}}" > "$T/cx/sessions/1/1/1/rollout-1.jsonl"; CODEX_HOME=$T/cx ok usage codex; at 800; shows 60
+  unset LBO_NOW
+}
+t_usage_reset() {   # the reset time is optional, must be ahead, and ends the figure and the ledger's window
+  used; local wrong; ledger 20; ok usage 50; for wrong in 300 $((NOW - 5)) $((NOW + 5 * 3600 + 301)) $((NOW + 9 * 86400)); do no "seconds since 1970" usage 40 "$wrong"; done   # a weekly reset is not one either
+  no "usage: lbo.sh usage" usage 40 codex $((NOW + 3600)); no "usage: lbo.sh usage" usage 40 $((NOW + 3600)) codex x
+  no "unknown runtime 'nobody'" usage 40 nobody; ok usage 40 $((NOW + 3600)) codex; is "$LBO_HOME/accounts/codex-0.reading.json" ".used_pct == 40 and .resets_at == $((NOW + 3600))"
+  ok usage 89 $((NOW + 3600)); later A; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 3600))"; ok loop run; at 3599; later A; at 3601; ok start A; is "$LEDGER" '.ledger_pct == 4'
+  used; ledger 20 17000; ok usage 60 $((NOW + 7200)); at 3000; ok start A; shows 64; at 7300; shows 4; says "Running here: A."   # the ledger's window ends first: the figure goes on to its own reset
+  unset LBO_NOW
+}
+t_usage_no_window() {   # with no window in the ledger the figure ends 5 hours after it was given at the latest
+  used; ok usage 86; at 660; ok start A; shows 90; at 17999; later B; at 18000; shows 4; ok start B
+  unset LBO_NOW
+}
+t_usage_limit() {   # a real limit after a figure wins until the reset, and a figure after the limit wins over it
+  used; ledger 40; ok usage 30; at 60; ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; later A; at 1000; later A; at 3601; ok start A
+  used; ledger 40; ok usage 30; at 1000; ok loop wait --rate-limit; ok loop run; later A; at 2000; later A; ok usage 20; ok start A; at 3000; shows "$(jq '20 + ([.tasks[] | select(.id == "A") | .est_pct] | add)' "$S/board.json")"
+  used; ok loop wait $((NOW + 3600)) --rate-limit; later A   # with no figure and an empty ledger
+  unset LBO_NOW
+}
+t_usage_after_reset() {   # the first figure after a reset closes the old window for good
+  used; ledger 88 3600; reading 40 900 $((NOW - 60)); ok usage 3; is "$LEDGER" ".ledger_pct == 0 and .last_reset == $((NOW - 60))"; ok start A; shows 7; at 700; shows 7; ok start B
+  used; ok usage 40 $((NOW + 60)); ok start A; at 61; ok usage 3; ok finish A DONE 6; at 800; shows 9   # A ran across the reset
+  used; ledger 88 1000; ok loop wait; at 3000; ok usage 5 $((NOW + 20000)); is "$LEDGER" '.ledger_pct == 0 and .resume_at == null'; ok loop wake; says "run "; ok start A; shows 9   # nobody noticed the reset; the figure shows it, and waiting is over
+  unset LBO_NOW
+}
+t_usage_guessed_reset() {   # a reset that is given replaces one that was guessed, but not a longer limit
+  used; ledger 88 1000; ok loop wait; ok usage 70 $((NOW + 2400)); ok loop run; ok start A; at 2500; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  used; ledger 88 1000; ok loop wait; ok usage 95 $((NOW + 2400)); ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 2400))"
+  used; ledger 88 17000; ok loop wait; ok usage 95 $((NOW + 2400)); ok loop wake; says "run "; later A; ok loop wait; at 1100; ok loop wake; says "wait 1360"; at 2401; ok loop wake; says "has reset"; ok start A   # the window waited for is over, and the new one is full until its own reset
+  used; ledger 88 1000; ok loop wait $((NOW + 86400)); ok usage 95 $((NOW + 2400)); is "$LEDGER" ".resume_at == $((NOW + 86400))"; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 86400))"
+  unset LBO_NOW
+}
+t_usage_early_end() {   # the figure's own reset ends the window, not the 5 hours the ledger counted
+  used; ledger 40 17000; ok usage 40 $((NOW + 9000)); ok start A; ok finish A DONE 30; at 900; shows 70; at 1100; shows 70; at 8999; shows 70; at 9001; ok start B
+  used; ledger 40 17000; ok start A; ok usage 40 $((NOW + 9000)); at 1100; shows 44
+  used; ledger 40 1000; ok usage 40 $((NOW + 17200)); ok start A; ok finish A DONE 30; at 17100; shows 70   # the ledger's window began a little before the real one
+  unset LBO_NOW
+}
+t_usage_high_no_reset() {   # with nothing else known, a high figure is waited for, not tried again every 15 minutes
+  used; ok usage 95; later A; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 18000))"; ok loop wake; at 961; ok loop wake; says "wait "; at 962; later A; at 18000; ok loop wake; says "has reset"; ok start A
+  used; ok loop wait --rate-limit; says "unknown"; ok loop wake; says "wait 960"; at 961; ok loop wake; says "has reset"; ok start A   # a real limit without a time is tried again
+  used; ok loop wait --rate-limit; ok loop wake; ok usage 95; at 961; ok loop wake; says "wait "; later A
+  unset LBO_NOW
+}
+t_usage_first_minutes() {   # what ended since the figure counts at once, also in other projects
+  used; ledger 20; ok usage 82; ok start A; ok finish A DONE 8; shows 90; later B
+  used; ledger 20; local a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"
+  ok usage 80; ok start A; ok start B; cd "$T/repo"; S=$a; shows 88; later A
+  unset LBO_NOW
+}
+t_usage_rescale() {   # a real limit raises the estimates by what `start` counted, not by the ledger alone
+  used; ledger 20; ok usage 93; ok loop wait $((NOW + 3600)) --rate-limit; says "still counted 93% used"; is "$S/board.json" '.calib.t2 == 1.075'; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '.calib.t2 == 1.075'
+  used; ledger 20; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '.calib.t2 == 4'; unset LBO_NOW
+}
+t_usage_runtime() {   # work is counted where it began, so the runtime changes only when nothing runs
+  apart; ok start A; no "work runs on claude" loop runtime codex; says "lbo.sh recover"; ok loop runtime claude; ok finish A DONE 6; is "$LEDGER" '.ledger_pct == 6'; ok loop runtime codex; ok start B; is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 4'; is "$LEDGER" '.ledger_pct == 6'
+}
+t_usage_shown() {   # `usage` says until when a figure counts, and dash shows what `start` counts
+  local at; used; ledger 88; at=$(jq -rn "$((NOW + 17000)) | localtime | strftime(\"%H:%M\")"); ok usage 30; says "30% used, counts until $at"; says "resets earlier"
+  at=$(jq -rn "$((NOW + 3600)) | localtime | strftime(\"%H:%M\")"); ok usage 30 $((NOW + 3600)); says "counts until $at"; ok start A; ok dash --once; says "quota     34% of the 5-hour window"; unset LBO_NOW
+}
+t_decider_alone() {   # an approval covers the branch as it is when the Decider ends, so nothing may be added while it reads
+  fresh; mkdir tests; printf 'one\ntwo\n' > tests/a; git add .; git commit -qm t; ok backlog import "$ITEMS"; ok next R01; ok wt _int; local w=$S/wt/_int
+  ok tasks '[{"id":"A","title":"a","role":"worker","wt":"_int","writes":["tests/a"],"est_pct":1},{"id":"B","title":"b","role":"worker","wt":"_int","writes":["tests/a"],"est_pct":1},{"id":"C","title":"c","role":"worker","writes":["c"],"est_pct":1}]'
+  ok start A; printf 'ONE\ntwo\n' > "$w/tests/a"; git -C "$w" commit -qam A; no "TEST CHANGES: 1" testdiff; ok finish A DONE; ok start R01-testdiff decider
+  no "the Decider reads" start B; no "the Decider reads" start R01 merger; ok start C
+  mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"; ok finish R01-testdiff decider DONE; ok testdiff all; says "none new"
+  ok start B; printf 'ONE\nTWO\n' > "$w/tests/a"; git -C "$w" commit -qam B; no "tests/a: two" testdiff all
 }
 
 ran=0

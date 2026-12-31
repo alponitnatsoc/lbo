@@ -134,8 +134,8 @@ Five things are never yours to decide, on any path:
    quota gate. If work remains but nothing fits: `lbo.sh loop wait` (it finds the reset time),
    and stop. That is the clean window boundary.
 6. `lbo.sh wt _int` (serial) or `lbo.sh wt <id>` (parallel), `lbo.sh brief <id>`,
-   `lbo.sh start <id>`, then dispatch. If `start` refuses (the task is running, or shares a
-   worktree or write path with a running one), do not dispatch.
+   `lbo.sh start <id>`, then dispatch. If `start` refuses (running already, or a shared
+   worktree or write path; exit 75: section 4), do not dispatch.
 7. When the agent replies: `lbo.sh diffcheck` and `lbo.sh testdiff` (`_int` serial, `<id>`
    parallel), then `lbo.sh finish <id> <status> [actual_pct]`, and
    `lbo.sh handoff <id> '<json>'` if it returned one (section 6). Then close the agent: if it still shows as running (Claude Code: stop it with
@@ -143,7 +143,7 @@ Five things are never yours to decide, on any path:
    `finish` refuses `DONE` while a check it started is still running there. Then `lbo.sh status`
    must list no `ORPHAN`. Files outside the allowed paths: finish it `READY` and send it back once with
    the list. Lines listed by `testdiff`, or `TEST CHANGED` in the reply: show them to the user
-   and continue only on a yes (auto mode: `HALT`). A reply saying `INTERMITTENT` (a check that
+   and continue only on a yes (auto mode: `HALT`). No room for the Decider: finish the task `DONE` first; a no becomes a new task. A reply saying `INTERMITTENT` (a check that
    failed, then passed unchanged) or `TIMEOUT` (`exec` stopped a hung check) is a failure: finish it `BLOCKED` and read
    `references/closing.md` for the Diagnostician before any other task.
 8. All tasks `DONE`: run `lbo.sh gate`. It prints the closing step you are on, the commands for
@@ -167,15 +167,14 @@ step     = (fast 1, standard 4, high 5) × calib[tier] ÷ plan_scale
 headroom = 100 − used_pct − reserve_pct
 ```
 
-Dispatch only what fits in the headroom. A task over `task_cap_pct` is split, not dispatched.
-The reserve (10) covers handoffs and closing, so a window never ends mid-task. Read `used_pct`
-from the first available of: `accounts/<runtime>-0.reading.json` with a `used_pct` under 10
-minutes old (Codex: run `lbo.sh usage codex` first, it reads the session log; Claude Code: the
-status line writes it on Pro and Max plans only); a figure the user gives from `/usage` or
-`/status`, saved with `lbo.sh usage <pct>`; the ledger (`ledger_pct`
-in the account file: estimates for running tasks plus actuals for finished ones, shared by every
-project on the account). On a real rate-limit error run `lbo.sh loop wait --rate-limit`, which
-also raises the estimates when the ledger still showed room, and stop.
+`lbo.sh start` refuses what does not fit, and more than `max_parallel` agents: exit 75, nothing
+changed. Follow its message. A task over `task_cap_pct` is split.
+The reserve (10) is for handoffs and closing: the requirement's own work from `VERIFY`
+to `LAND`. `used_pct` is the last measured figure plus the estimates of work since, until the
+window resets. Figures come from `lbo.sh usage codex` (run it first), Claude Code's status line (Pro, Max), or the user's `/usage` or `/status`:
+`lbo.sh usage <pct> [reset]` (seconds since 1970). With none, the ledger counts (`ledger_pct`:
+estimates for running tasks, actuals for finished ones, for every project on the account). On a real rate-limit error run `lbo.sh loop wait --rate-limit`, which
+also raises the estimates when lbo still saw room, and stop.
 
 `actual_pct` for `finish` is the change in measured `used_pct` across the task. It corrects later
 estimates; with no reading, leave it out.
