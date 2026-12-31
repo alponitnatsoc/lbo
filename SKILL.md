@@ -114,7 +114,7 @@ Five things are never yours to decide, on any path:
    out, and never covered by a change to the test.
 4. Work you leave out of a requirement is saved with `lbo.sh request "<what and why>"`, so it
    reaches the backlog through `add`. Mentioning it in a reply is not enough.
-5. A refused write is reported (`BLOCKED: sandbox`), never worked around.
+5. A refused command is reported, never worked around: no retry in another form, no wrapper script.
 
 ## 3. One loop iteration
 
@@ -195,7 +195,8 @@ written. Agents check their work once; a second pass over a passing result is ro
 | Overrun | Actual quota over 2× the estimate | Stop at the next step boundary, hand off, re-slice |
 | Fix rounds | 4 fix tasks in one feature (tasks made from a failing check, `"fix": n`), or the same check failing twice after a fix | `HALT`. Rounds 3 and 4 escalate first: `references/closing.md` |
 | No progress | Two iterations leave the board unchanged | `HALT` |
-| Sandbox | A git or state write is refused | `BLOCKED: sandbox`; do not retry. No other `LBO_HOME`, no copy of the state, no wrapper script or ignore rule in the repo |
+| Sandbox | `lbo.sh` is refused a git or state write | `HALT` with `BLOCKED: sandbox`. No other `LBO_HOME`, state copy, or ignore rule in the repo |
+| Refused command | Any other, and the task needs it | Finish it `BLOCKED`, no Re-brief; ask the user (auto mode: `HALT`, unattended: park) |
 
 A new, different failure is not a reason to stop and ask the user. It becomes a fix task with
 the failing names and the log path, until a breaker trips.

@@ -73,11 +73,22 @@ state loads as it is, and no file moves.
   requirement is active, `exec` called from outside its worktrees now runs in the worktree in use (the running task's, else `_int`)
   and prints which. With several in use, or none yet, it refuses and runs nothing.
 - **`diffcheck` answered `OK: 0 files` for a branch that does not exist.** In the same run `diffcheck R22`, with the requirement's
-  id, passed that way after a git error. An unknown branch or base, or a comparison git cannot make, is now an error, and for a
-  serial task the message names `diffcheck _int`. Briefs now give each role the exact form to use.
+  id, passed that way after a git error. That id now means the whole requirement, as `_int` does. An unknown branch or base, or a
+  comparison git cannot make, is now an error, and for a serial task the message names `diffcheck _int`. Briefs now give each role
+  the exact form to use.
 - **A check longer than 10 minutes could not finish in `lbo-loop claude`**, because `claude -p` stops background work 10 minutes after
   its last turn. In the same run the interface tests, about 11 minutes, were cut off and the next session began `VERIFY` again. The
   loop now sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to the session's own time limit, unless you have set it.
+- **A Worker could not make a file executable in an unattended run.** In the same run `chmod +x` was refused, and a test script that git
+  had as not executable could not be fixed. `lbo.sh commit <task> "<message>" --executable <file> ...` does it, in the commit and in
+  the worktree, only for regular files inside the task's Allowed Write Paths.
+- **That refused `chmod` halted the whole run**, although the next requirement could start. Only a refused write to git or to
+  lbo's state halts now. For any other refused command the agent uses a way its contract allows or reports it, never another form of
+  it; when the task needs it, lbo asks the person, and an unattended run parks the requirement with the command as the reason.
+- **A listed check with a variable was not run.** In the same run the Verifier skipped `xcodebuild ... id=$UDID`, because its brief
+  forbade variables, and the run halted. The ban is now for an agent's own commands, and briefs print every listed check as a
+  complete `exec` command in single quotes. `exec` refuses a plain `$NAME` or `${NAME}` that neither the environment nor the
+  command sets, and names it: before, the check was once started with `id=` and nothing after it.
 - `lbo-loop codex` could not make a worktree or commit, because Codex's sandbox keeps `.git` read-only. It now gives the
   session the repository's git folder. That includes `.git/hooks` and `.git/config`; see `docs/unattended.md`.
 - Two loops waiting on one account: the second to wake waited again and then cleared what the first had recorded in the quota

@@ -51,6 +51,8 @@ lbo-loop claude 200 --unattended
   passes, deleting data, pushing, changing the skill, replacing or removing your requirements,
   changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
   is kept on its branches), and the run moves to the next one that does not depend on it.
+- **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo.sh report` names the
+  command. Agents never try it in another form. Only a refused write to git or to lbo's own state halts the run.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
   `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
@@ -76,9 +78,12 @@ Headless sessions cannot answer permission prompts. For Claude
 Code, add rules for `lbo.sh` to `permissions.allow` in your settings first. Rules match the path
 as typed, so `lbo.sh` needs two: one for the skill link (`~/.claude/skills/lbo/scripts/lbo.sh`)
 and one for where the skill is installed. Every check runs through `lbo.sh exec` and every commit
-through `lbo.sh commit`, so neither needs a rule of its own. `loop.sh` checks for both `lbo.sh`
+through `lbo.sh commit`, which can also make a file executable, so none of these needs a rule of its own. `loop.sh` checks for both `lbo.sh`
 rules before starting and prints the exact lines to add. Claude Code loop sessions cannot edit
 the skill's own folder, even when your settings allow the directory it is in.
+
+A check that uses a variable, such as `$UDID`, needs it in the environment: set it (`export UDID=...`) before you start the
+loop. `lbo.sh exec` runs nothing when it is not set, and the requirement is parked.
 
 ### Codex
 
@@ -88,5 +93,6 @@ writable folder. This has a risk: the session can then also change `.git/hooks` 
 git runs those hooks later outside the sandbox, when you use the repository yourself. After an
 unattended run on work you do not trust, look at both.
 
-Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators.
+Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators; a requirement
+that needs one is parked.
 `LBO_CODEX_FLAGS` replaces the default `--sandbox workspace-write`.

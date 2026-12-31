@@ -49,7 +49,7 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 1924455406 -->
+<!-- docs-checked: 380853146 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -75,7 +75,9 @@ of the diagnosis and the fix plan first.
 
 Circuit breakers stop a loop that is not getting anywhere: a task blocked again after a new Worker,
 four fix rounds, a task over twice its estimate, two iterations with no change, or a task running
-with no commit, file change or running check (stale). One requirement is active per project at a time.
+with no commit, file change or running check (stale). A command the runtime refuses is never tried in another form:
+when a task needs it, lbo asks you, and an unattended run parks the requirement. A refused write to git or to
+lbo's own state stops the loop, because nothing can go on without it. One requirement is active per project at a time.
 
 ## Roles
 

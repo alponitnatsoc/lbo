@@ -491,7 +491,7 @@ t_exec_folder() {   # a check tests the change: called in the main checkout, `ex
 }
 t_diffcheck_unknown() {   # a comparison that git cannot make is an error, not "OK: 0 files"
   two_tasks; put "$S/wt/T1" src/a.x more t1; ok diffcheck T1; says "OK: 1 files"; ok diffcheck _int; says "OK: 2 files"
-  no "no branch or commit lbo/R01/R01;" diffcheck R01; no "no branch or commit lbo/R01/T9;" diffcheck T9
+  ok diffcheck R01; says "OK: 2 files"; no "no branch or commit lbo/R01/T9;" diffcheck T9
   edit board.json '.tasks[0].wt = "_int"'; no "Use: lbo.sh diffcheck _int" diffcheck T1; says "serial task"
   edit board.json '.feature.base = "0123456789012345678901234567890123456789"'; no "no branch or commit 0123" diffcheck _int
   edit board.json '.feature.base = ""'; no "no base commit" diffcheck _int
@@ -504,6 +504,73 @@ t_diffcheck_brief() {   # a brief gives the form that works for its role and tas
     # shellcheck disable=SC2086
     checks=$((checks + 1)); grep -q "^Diffcheck command: .* diffcheck ${x#*:}   (run from" "$("$L" brief ${x%:*})" || fail "the brief of ${x%:*} should say diffcheck ${x#*:}"
   done
+}
+t_commit_executable() {   # an unattended Worker may not run chmod: `commit --executable` sets the mode in git and in the worktree
+  working; edit board.json '.tasks[0].writes = ["src/a.x","bin/**"]'; "$L" wt T1 > /dev/null; ok start T1; local w=$S/wt/T1 at x; git -C "$w" config core.fileMode true
+  mode() { same "$2" "$(git -C "$w" ls-tree HEAD -- "$1" | cut -c1-6)" "the mode of $1 in git"; same "$2" "100$([ -x "$w/$1" ] && echo 755 || echo 644)" "the mode of $1 in the worktree"; }
+  mkdir -p "$w/bin/sub"; echo 1 > "$w/bin/one"; echo 2 > "$w/bin/a b"; echo 3 > "$w/bin/sub/-x"; echo 4 > "$w/bin/plain"; ok commit T1 plain; says "committed 4 files"; mode bin/one 100644
+  # the mode alone, by a relative and a full path; then with other changes; then where git does not look at modes
+  ok commit T1 modes --executable bin/one "$w/bin/a b"; says "committed 2 files"; mode bin/one 100755; mode "bin/a b" 100755; mode bin/plain 100644; same "" "$(git -C "$w" status --porcelain)" "left over"
+  echo 5 >> "$w/bin/plain"; echo 6 > "$w/bin/new"; ok commit T1 more --executable bin/new; says "committed 2 files"; mode bin/new 100755; mode bin/plain 100644
+  git -C "$w" config core.fileMode false; ok commit T1 quiet --executable bin/sub/-x; mode bin/sub/-x 100755; git -C "$w" config core.fileMode true
+  no "nothing to commit" commit T1 again --executable bin/one
+  # refused: nothing is committed and no mode changes, also not of the good file named first
+  echo 7 > "$w/src.x"; echo 8 > "$T/outside"; ln -s plain "$w/bin/link"; ln -s "$T" "$w/bin/out"; ln -s sub "$w/bin/in"; echo 9 > "$w/bin/sub/y"; ok commit T1 links; at=$(git -C "$w" rev-parse HEAD); echo 10 >> "$w/bin/plain"
+  for x in src.x:outside bin/link:regular bin/out/outside:regular bin/in/y:regular bin/sub:regular bin/none:regular bin/../src.x:"not the path" "$T/outside:not the path"; do
+    no "${x##*:}" commit T1 bad --executable bin/plain "${x%:*}"; says "nothing was committed"; [ ! -x "$w/bin/plain" ] && [ ! -x "$T/outside" ] && [ ! -x "$w/bin/sub/y" ] || fail "a refused commit made a file executable (${x%:*})"
+  done
+  no "usage: lbo.sh commit" commit T1 bad --executable; no "usage: lbo.sh commit" commit T1 bad --other bin/plain; same "$at" "$(git -C "$w" rev-parse HEAD)" "the last commit"
+}
+t_exec_unset() {   # a check with a variable nothing sets does not run half empty; one that is valid is never refused
+  fresh; unset NOT_SET X_SET; local c
+  refuses() { no "no check was run: nothing sets $1," exec unset "$2"; gone_from "$S/logs/unset.log"; gone_from "$S/logs/runs.jsonl"; }
+  # shellcheck disable=SC2016
+  {
+  refuses NOT_SET 'echo id=$NOT_SET'; refuses NOT_SET 'echo "a b,id=${NOT_SET}"'; refuses NOT_SET '! NOT_SET=$NOT_SET true'; refuses NOT_SET 'NOT_SET="${NOT_SET}" true'
+  refuses NOT_SET "echo \"it's \$NOT_SET\""; refuses "NOT_SET X_SET" 'echo $(echo "$NOT_SET" `echo $X_SET`)'; refuses NOT_SET "true # it's
+echo \$NOT_SET"
+  export X_SET=there; ok exec given 'echo "id=$X_SET ${X_SET}"'; same "id=there there" "$(cat "$S/logs/given.log")" "the variable in a check"; unset X_SET
+  while IFS= read -r c; do ok exec valid "$c"; done <<'EOF'
+echo $? $# $@ $$ $1 "$*"
+f() { echo "$1"; }; f a
+echo ${X_SET:-default} ${X_SET:-$NOT_SET} "${X_SET:-'}'}" ${#X_SET}
+echo a b | awk '{print $NF}'
+test "$(echo a b | awk '{print $NF}')" = b
+echo "don't"; echo a | awk '{print $NF}'; echo "won't"
+echo a | awk "{print \$NF}"; echo \$NOT_SET '$NOT_SET'
+for i in 1 2; do echo "$i"; done
+echo a b | while read -r one two; do echo $one $two; done
+X_SET=1; echo $X_SET
+X_SET=$(echo 1) && echo "$X_SET"
+X_SET=${X_SET:-1}; echo $X_SET
+[ -z "${X_SET:-}" ] || echo $X_SET
+eval 'X_SET=1'; echo $X_SET
+echo X_SET=1 > env.sh; . ./env.sh; echo $X_SET
+case a in a) echo ok;; esac
+true | true; echo $PIPESTATUS $RANDOM $PWD $HOME $((1 + 2))
+[[ ab =~ a(b) ]] && echo $BASH_REMATCH
+EOF
+  }
+}
+t_brief_checks() {   # a brief prints each listed check as a complete exec command, and running that line runs the check as written
+  fresh; local c brief; export UDID=phone
+  # shellcheck disable=SC2016
+  c='printf "%s|" "id=$UDID" '\''it is $UDID'\'' && pwd -P'
+  jq -n --arg c "$c" '{items: [{id: "R01", title: "one", writes: ["src/**"], checks: [$c, "true", "/x/lbo.sh exec a '\''b c'\''", "/x/lbo.sh diffcheck R01", "diffcheck R01: only src"]}]}' > "$T/items"; ok backlog import "$T/items"; ok next R01
+  jq -n --arg c "$c" '[{id: "T1", title: "a", role: "worker", writes: ["src/a.x"], test: $c}, {id: "T2", title: "b", role: "worker", writes: ["src/b.x"], deps: ["T1"]}]' > "$T/rows"; ok tasks "$T/rows"; ok wt _int; ok wt T1
+  runs_as_printed() {   # $1 = the line of the brief, $2 = its log, $3 = the folder
+    checks=$((checks + 1)); bash -c "$1" > "$T/out" 2>&1 || fail "the printed check should pass: $1"
+    # shellcheck disable=SC2016
+    same 'id=phone|it is $UDID|'"$3" "$(cat "$S/logs/R01-$2.log" 2>/dev/null)" "what $2 printed"
+  }
+  ok start gate verifier; brief=$("$L" brief gate verifier); runs_as_printed "$(sed -n '/^Commands to run/{n;p;}' "$brief")" check-1 "$S/wt/_int"; ok finish gate verifier DONE
+  checks=$((checks + 1)); grep -qxF "  $L exec check-2 'true'" "$brief" || fail "the second check should have its own line"
+  checks=$((checks + 1)); grep -qxF "  /x/lbo.sh exec a 'b c'" "$brief" || fail "a check that already uses exec should stay as it is"
+  same 2 "$(grep -cxF "  $L diffcheck _int" "$brief")" "diffchecks listed with the id of the requirement"
+  ok start T1; brief=$("$L" brief T1); runs_as_printed "$(sed -n 's/^Check command: //p' "$brief")" T1-worker "$S/wt/T1"; unset UDID
+  # what the Worker is told about modes, listed checks and refused commands
+  for c in "commit T1 '<message>'" "--executable <file>" "A listed check is not your own" "When a command is refused"; do checks=$((checks + 1)); grep -qF -- "$c" "$brief" || fail "the Worker's brief should say: $c"; done
+  checks=$((checks + 1)); grep -qx "Check command: none" "$("$L" brief T2)" || fail "a task without a check should say so"
 }
 t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x

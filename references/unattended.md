@@ -48,12 +48,14 @@ goal, objectives or rules), comes back as `PARK`.
 
 ## A HALT becomes a park
 
-The Fix rounds and No progress breakers, a task that ends `FAILED`, and every `PARK` decision:
-run `lbo.sh park "<reason>"`. It commits unfinished work as WIP to the branch of each worktree (new files only inside the `writes` of its tasks),
-keeps those branches and a copy of the board in `parked/`, marks the item `PARKED`, and frees the
+The Fix rounds, No progress and Refused command breakers, a task that ends `FAILED`, and every `PARK` decision:
+run `lbo.sh park "<reason>"`; for a refused command, the reason names it. No decision can allow a
+refused command. `park` commits unfinished work as WIP to the branch of each worktree (new files
+only inside the `writes` of its tasks), keeps those branches and a copy of the board in `parked/`, marks the item `PARKED`, and frees the
 board. It refuses a requirement that is `DONE` or has landed: finish its closing steps, or `lbo.sh rollback <id>`. When it
 cannot commit the work, it removes nothing and names the folder. Then start the next item (`references/starting.md`); items that depend on a parked one do
-not start. Only a refused write (`BLOCKED: sandbox`) still halts the run.
+not start. Only when `lbo.sh` is refused a git or state write (`BLOCKED: sandbox`), so lbo cannot
+work at all, does the run still halt.
 
 ## Closing a requirement
 
