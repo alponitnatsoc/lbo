@@ -1110,7 +1110,13 @@ EOT
       def|callers|callees|chain|importers|tests|outline|affected|query|path|explain|god-nodes|cycles) ;;
       *) die "g allows only: def callers callees chain importers tests outline affected query path explain god-nodes cycles" ;;
     esac
-    exec graphify "$@" --graph "$gp"
+    case ${1:-} in tests|affected) ;; *) exec graphify "$@" --graph "$gp" ;; esac
+    rc=0; out=$(graphify "$@" --graph "$gp") || rc=$?; [ -z "$out" ] || printf '%s\n' "$out"
+    # the graph misses some calls between modules
+    if [ -z "$out" ] || [ "$rc" != 0 ] || grep -qiE '^ *(no|0) .*(found|tests?|affected|match)' <<<"$out"; then
+      echo "lbo: an empty result proves nothing: the graph does not see every call. Search for the name in the code and the tests too (grep) before you decide what to test" >&2
+    fi
+    exit "$rc"
     ;;
   graph-int)
     s=$(state); [ -d "$s/wt/_int" ] || die "no integration worktree; run: $0 wt _int"
@@ -1389,7 +1395,7 @@ EOT
         echo "Done when: $(jq -r '.done_when' <<<"$row")"
         echo "Task row: $row"
       fi
-      echo "Graph lookups (cheaper than grep or reading files): $SKILL_DIR/scripts/lbo.sh g def NAME | callers NAME | importers FILE | outline FILE | tests NAME | affected NAME"
+      echo "Graph lookups (local; an empty tests or affected result proves nothing, so grep for the name too): $SKILL_DIR/scripts/lbo.sh g def NAME | callers NAME | importers FILE | outline FILE | tests NAME | affected NAME"
       dc=_int; case $role in merger) dc="<task-id>" ;; worker) [ "$wtn" = _int ] || dc=$id ;; esac
       echo "Diffcheck command: $SKILL_DIR/scripts/lbo.sh diffcheck $dc   (run from $r)"
       echo "Call commands by the exact paths in this brief: never through ~ or a variable. A headless run can approve nothing else, git included."
