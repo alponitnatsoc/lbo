@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Test of packaging/release.sh with local stand-ins for GitHub, cargo and Homebrew: nothing real is published.
 # Each failure must stop the release before the next thing is published, and a new run must finish it.
+# Also of what decides which checks may be left out: tests/all.sh, tests/text-only.sh and .githooks/pre-push.
 set -euo pipefail
 cd "$(dirname "$0")/.."; top=$PWD
 unset "${!GIT_@}"
@@ -8,13 +9,14 @@ T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL release: $1" >&2; cat "$T/out" >&2; exit 1; }
 export GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1 LOG=$T/log FAKE=$T RELEASE_WAIT_S=0 RELEASE_TRIES=3
 git config --global user.name t; git config --global user.email t@example.com; git config --global init.defaultBranch main
-mkdir -p "$T/bin" "$T/r/packaging/homebrew" "$T/r/tests"; : > "$LOG"; : > "$T/out"
+mkdir -p "$T/bin" "$T/r/packaging/homebrew" "$T/r/tests" "$T/r/scripts" "$T/r/docs" "$T/r/tools" "$T/r/.githooks"; : > "$LOG"; : > "$T/out"
 
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "gh $1 $2" >> "$LOG"
 case "$1 $2" in
-  "api "*) for n in "Smoke test" ShellCheck "Rust program" "Release consistency" "Style, audit, install, test"; do echo "$n=${CHECKS:-success}"; done ;;
+  "api "*) c=${2#*commits/}; c=${c%%/*}; [ ! -e "$FAKE/on-$c" ] || CHECKS=$(cat "$FAKE/on-$c")   # what is known of one commit
+    for n in "Smoke test" ShellCheck "Rust program" "Release consistency" "Style, audit, install, test"; do [ "$n" = "${MISSING:-}" ] || echo "$n=${CHECKS:-success}"; done ;;
   "repo clone") git clone -q "$FAKE/tap.git" "$4" ;;
   "pr merge") git -C "$FAKE/tap.git" update-ref refs/heads/main "refs/heads/$3" ;;
 esac
@@ -24,14 +26,15 @@ cat > "$T/bin/brew" <<'BREW'
 echo "brew $1" >> "$LOG"
 case $1 in --repository) echo "$FAKE/brewtap" ;; test) [ -z "${BREW_FAIL:-}" ] ;; esac
 BREW
-printf '#!/bin/sh\necho Darwin\n' > "$T/bin/uname"
-printf '#!/bin/sh\necho "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
+printf '#!/bin/sh\necho Darwin; [ "$1" = -s ] || echo "${SYSTEM:-1}"\n' > "$T/bin/uname"; printf '#!/bin/sh\n' > "$T/bin/shellcheck"
+printf '#!/bin/sh\n[ "$1" != --version ] || exit 0; echo "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
 printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [ "${TEST_FAIL:-}" != "$n" ]\n' |
   tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/writers.sh" > "$T/r/tests/state.sh"
 printf '#!/bin/sh\n' > "$T/r/packaging/build-core.sh"
 printf '#!/bin/sh\necho "files $1" >> "$LOG"\n' > "$T/r/packaging/release-files.sh"
 printf '#!/bin/sh\necho "version $1" > "$2/Formula/lbo.rb"\n' > "$T/r/packaging/homebrew/bump.sh"
-cp "$top/packaging/release.sh" "$T/r/packaging/"
+cp "$top/packaging/release.sh" "$T/r/packaging/"; cp "$top/tests/all.sh" "$top/tests/text-only.sh" "$T/r/tests/"; cp "$top/.githooks/pre-push" "$T/r/.githooks/"
+echo ':' | tee "$T/r/scripts/a.sh" > "$T/r/tools/a.sh"; echo text > "$T/r/docs/a.md"
 chmod +x "$T"/bin/* "$T"/r/tests/* "$T"/r/packaging/*.sh "$T"/r/packaging/homebrew/*
 printf 'metadata:\n  version: "1.2.3"\n' > "$T/r/SKILL.md"; printf '## [1.2.3] - today\n' > "$T/r/CHANGELOG.md"
 publish() { git init -q --bare "$T/$2.git"; (cd "$T/$1" && git init -q && git add . && git commit -qm init && git remote add origin "$T/$2.git" && git push -q origin main); }
@@ -44,18 +47,80 @@ served() { git -C "$T/tap.git" show main:Formula/lbo.rb; }
 run 9.9.9 && fail "a version SKILL.md does not name should be refused"
 echo x > new; run 1.2.3 && fail "uncommitted changes should be refused"; rm new
 run 1.2.3 --check || fail "--check should pass"
-CHECKS=failure run 1.2.3 && fail "a red check on GitHub should stop it"
-CHECKS=running run 1.2.3 && fail "checks that never finish should stop it"
+export PATH=$T/bin:$PATH
 CARGO_FAIL=build run 1.2.3 && fail "a build that fails on the Mac should stop it"
 grep -q '^check smoke' "$LOG" && fail "the smoke test ran before the program was built"
 for n in smoke core writers state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
 for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers state; do   # the last run got to the last check
   grep -qx "check $n" "$LOG" || fail "the release does not run: $n"
 done
-[ -z "$(tag)" ] || fail "a tag was pushed before every check passed"
+
+# ---- a pass on this Mac counts only for the same content, system and tools, in a checkout with no changes --------------------------
+ran() { grep -q "^check state" "$LOG"; }
+passed() { tests/all.sh --passed "$@" > "$T/out" 2>&1; }
+passed && fail "checks that failed count as passed"
+CHECKS=failure run 1.2.3 && fail "a red check on GitHub should stop it"
+ran || fail "the checks should have run on this Mac"; passed || fail "the pass should be written down"
+CHECKS=running run 1.2.3 && fail "checks that never finish should stop it"
+ran && fail "the same content was checked twice"
+SYSTEM=2 passed && fail "a pass on another version of the system counts"
+echo x > new; passed && fail "a pass counts in a checkout with a new file"; rm new
+echo x >> scripts/a.sh; passed && fail "a pass counts in a checkout with a change"
+git update-index --assume-unchanged scripts/a.sh; passed && fail "a pass counts with a change that git overlooks"; git update-index --no-assume-unchanged scripts/a.sh; git checkout -q scripts/a.sh
+echo hidden.sh > .git/info/exclude; echo x > scripts/hidden.sh; passed && fail "a pass counts with an ignored file among the scripts"; rm scripts/hidden.sh; passed || fail "nothing is different any more"
+book=.git/lbo-checks-passed; cp "$book" "$T/book"
+awk '{ $3 -= 604801; print }' "$T/book" > "$book"; passed && fail "a pass of more than 7 days ago counts"
+awk '{ $3 += 9999; print }' "$T/book" > "$book"; passed && fail "a pass from the future counts"
+awk '{ $3 = "x"; print }' "$T/book" > "$book"; passed && fail "a damaged line counts"; cp "$T/book" "$book"
+: > "$LOG"; tests/all.sh > "$T/out" 2>&1 && ! ran || fail "all.sh repeats a pass"
+ONLY=x tests/all.sh --again > "$T/out" 2>&1 && ran || fail "--again should run them"
+TEST_FAIL=state tests/all.sh --again > "$T/out" 2>&1 && fail "a failure should be one"; passed && fail "a failure should take back the pass before it"
+echo x > new; tests/all.sh > "$T/out" 2>&1 || fail "all.sh in a changed checkout"; rm new; passed && fail "a run in a changed checkout is no proof"
+tests/all.sh > "$T/out" 2>&1 && passed || fail "all.sh should pass"
+git commit -q --allow-empty -m "same content"; passed || fail "another commit with the same content should count"; first=$(git rev-parse HEAD)
+echo x >> scripts/a.sh; git commit -qam other; passed && fail "a pass on other content counts"; passed "$first" && fail "a pass counts although the checkout has other content"
+
+# ---- the hook: everything for a change, the smoke test for texts, nothing for what has passed ------------------------------------------------
+zero=0000000000000000000000000000000000000000; base=$(git rev-parse HEAD~1)
+hook() { : > "$LOG"; echo "refs/heads/x $1 refs/heads/x $2" | .githooks/pre-push > "$T/out" 2>&1; }
+hook HEAD "$base" && ran || fail "a changed script should run every check"
+hook HEAD "$base" && ! grep -q '^check' "$LOG" || fail "what has passed should not run again"
+echo more >> docs/a.md; git commit -qam text; hook "$(git rev-parse HEAD)" "$(git rev-parse HEAD~1)" && grep -q '^check smoke' "$LOG" && ! ran || fail "a change of texts needs only the smoke test"
+passed && fail "the smoke test alone is no full pass"
+TEST_FAIL=smoke hook HEAD "$(git rev-parse HEAD~1)" && fail "a failing smoke test should stop the push"
+hook HEAD "$base" && ran || fail "a script and a text need every check"
+git commit -q --allow-empty -m "same again"; echo y >> scripts/a.sh; git commit -qam code; hook HEAD "$zero" && ran || fail "a new branch is compared with main"
+hook "$zero" "$base" && ! grep -q '^check' "$LOG" || fail "a deletion needs no check"
+
+# ---- texts only? In doubt: no ------------------------------------------------------------------------------------------------------------
+texts() { tests/text-only.sh "$@" > "$T/out" 2>&1; }
+at() { git rev-parse HEAD; }; a=$(at)
+echo z >> README.md; mkdir references; echo z > references/b.md; git add .; git commit -qm texts; texts "$a" HEAD || fail "the README and a reference are texts"
+for b in "" "$zero" nope 1234567890123456789012345678901234567890 HEAD; do texts "$b" HEAD && fail "texts only, compared with '$b'"; done; texts "$a" && fail "texts only, without a second commit"
+b=$(at); git mv scripts/a.sh docs/b.md; git commit -qm moved; texts "$b" HEAD && fail "a script that became a text is a change of a script"
+b=$(at); echo ':' > docs/run.sh; git add .; git commit -qm "a script in docs"; texts "$b" HEAD && fail "a script under docs is no text"
+b=$(at); echo ':' > "docs/ñ.md"; git add .; git commit -qm "a name git quotes"; texts "$b" HEAD && fail "a name that git quotes is not certain"
+git reset -q --hard origin/main
+
+# ---- the checks of the merged pull request count for main when they looked at exactly its content ------------------------------------------
+merge_pr() { git switch -q main; git merge -q --no-ff -m "pull request" pr; git push -q -f origin main; pr=$(git rev-parse pr); echo success > "$T/on-$pr"; }
+start_pr() { rm -f "$T"/on-*; git switch -q main; git reset -q --hard "$a"; git switch -q -C pr; }
+not_taken() { CHECKS=${2:-running} run 1.2.3 && fail "$1"; grep -q "${3:-did not finish}" "$T/out" || fail "$1 (it stopped for another reason)"; [ -z "$(tag)" ] || fail "$1: a tag was pushed"; }
+a=$(at); start_pr; echo b >> scripts/a.sh; git commit -qam code; git switch -q main; echo m > other; git add .; git commit -qm "main went on"; merge_pr; not_taken "the pull request has other content than main"
+start_pr; echo b >> scripts/a.sh; git commit -qam code; merge_pr; echo more >> scripts/a.sh; git commit -qa --amend --no-edit; git push -q -f origin main; not_taken "the merge itself changed something"
+start_pr; echo same > c; git add .; git commit -qm c; echo d > d; git add .; git commit -qm d; git switch -q main; echo same > c; git add .; git commit -qm "c on main too"; merge_pr
+[ "$(git rev-parse 'pr^{tree}')" = "$(git rev-parse 'main^{tree}')" ] || fail "this case needs the same content"; not_taken "the pull request was tested before main had this content"
+start_pr; echo t >> docs/a.md; git commit -qam text; merge_pr; not_taken "the slow tests were left out for a change of texts"
+start_pr; echo b >> scripts/a.sh; git commit -qam code; merge_pr
+for x in running failure; do echo $x > "$T/on-$pr"; not_taken "the pull request is not green ($x)"; done; echo success > "$T/on-$pr"
+MISSING=ShellCheck not_taken "a check is missing on the pull request"
+not_taken "a check failed on main" failure "is not green"
+
+git fetch -q
 git commit -q --allow-empty -m ahead; run 1.2.3 --check && fail "a commit that is not on main should be refused"; git reset -q --hard origin/main
 
-BREW_FAIL=1 run 1.2.3 && fail "a formula that fails should stop it"
+CHECKS=running BREW_FAIL=1 run 1.2.3 && fail "a formula that fails should stop it"
+grep -q "green on $pr" "$T/out" || fail "the checks of the merged pull request should count"
 grep -q '^brew test' "$LOG" || fail "it should have got as far as testing the formula"
 [ "$(tag)" = v1.2.3 ] || fail "the tag should be there by now"
 [ "$(served)" = "version 1.2.2" ] && ! grep -q 'gh pr' "$LOG" || fail "a failing formula reached the tap"

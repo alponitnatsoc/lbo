@@ -4,7 +4,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ## [0.9.1] - not released
 
-Small faults from the review of 0.9.0.
+Small faults from the review of 0.9.0, and much shorter testing and releasing: one release of 0.9.0 tested the same content four
+times, and one of its tests ran for 12 minutes.
 
 ### Added
 
@@ -20,6 +21,19 @@ Small faults from the review of 0.9.0.
   worktree is now kept on the renamed branch.
 - A check that made thousands of new files ended with "Argument list too long" and was not recorded, so it could never count. `exec`,
   `commit` and `park` now take any number of files.
+
+### Changed
+
+- `exec` notices within a tenth of a second that a short check has ended. Before, every check took at least a second.
+- For work on lbo itself: `tests/state.sh` runs its tests at the same time, each in a process with its own home, state and temporary
+  folders (`JOBS=1`: one after another). A test that fails, ends early or is killed fails the run and is named.
+- `tests/all.sh` runs every check a release needs on one machine, and writes a full pass down in the git folder of the clone. The
+  pre-push hook and `packaging/release.sh` do not repeat it for exactly the same content, system and tools; for anything else they
+  run everything.
+- `packaging/release.sh` accepts the green Linux checks of the merged pull request when they looked at exactly the content of `main`,
+  and otherwise waits for those of `main` while the checks on the Mac have already run.
+- A pull request that changes only texts no longer runs the slow tests of the Rust program; its required check still reports. The
+  smoke test runs once on GitHub, no longer in two jobs.
 
 ## [0.9.0] - 2026-12-31
 

@@ -6,8 +6,9 @@ grants. Before opening a pull request:
 
 - Build the Rust program first, and again after a change to `core/`; the tests of commands that change the state need it:
   `cargo build --release --locked --manifest-path core/Cargo.toml`.
-- Run `tests/smoke.sh`; it needs `git`, `jq` and that build, and takes about a minute. Do not run two at once on one
-  machine: it looks at all processes, so one can fail because of the other.
+- Run `tests/smoke.sh`; it needs `git`, `jq` and that build, and takes about a minute.
+- `tests/all.sh` runs everything a release needs on this machine, several tests at once. When all of it passed on a commit's exact content,
+  the pre-push hook and `packaging/release.sh` do not run it again there; `--again` does.
 - Run the tests for what you changed:
 
   | Changed | Run |
@@ -16,9 +17,11 @@ grants. Before opening a pull request:
   | Anything in `core/` | `cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings`, `cargo test --release --locked --manifest-path core/Cargo.toml`, `tests/core.sh`, `tests/writers.sh`, `tests/state.sh` |
   | `status`, `report` or `stale` | Change the Rust and the shell version together; then also `tests/core.sh --shell` |
   | A command that changes the state, in `core/` or `scripts/`, or a file in `templates/` | `tests/writers.sh`, `tests/state.sh` |
-  | `packaging/release.sh` | `tests/release.sh` (the smoke test runs it too) |
+  | `packaging/release.sh`, `tests/all.sh`, `tests/text-only.sh`, the pre-push hook | `tests/release.sh` (the smoke test runs it too) |
 
-  `ONLY=<name>` limits `tests/writers.sh` and `tests/state.sh` to one case.
+  `ONLY=<name>` limits `tests/writers.sh` and `tests/state.sh` to one case. `tests/state.sh` runs as many tests at once as there are
+  processors; `JOBS=<n>` sets the number. A test there must not need what another one left. When it looks at fractions of a
+  second or starts many commands itself, add it to `ALONE` in that file.
 - `tests/writers.sh` compares with recordings of 0.8.1. When a command differs on purpose, put the lines and the reason in
   `tests/writers/<case>.meant`; do not record again. New behaviour gets a test in `tests/state.sh`.
 - State files are changed only by the Rust program, through `Store` in `core/src/store.rs`: never with `jq` in a script, and never by
@@ -33,12 +36,12 @@ grants. Before opening a pull request:
 - Keep graphify use code-only. Nothing in this skill should trigger a model call through it.
 - Add a line to `CHANGELOG.md`.
 - Turn on the pre-push check once after cloning: `git config core.hooksPath .githooks`. It runs
-  ShellCheck (when installed) and `tests/smoke.sh` before every push, after building the Rust program. When the push changes the Rust program, the
-  scripts, the templates or their tests, it also runs `clippy`, `cargo test`, `tests/core.sh`,
-  `tests/writers.sh` and `tests/state.sh`.
+  `tests/all.sh` before every push. For a push that changes only texts it runs just ShellCheck (when installed) and `tests/smoke.sh`, after
+  building the Rust program. `tests/text-only.sh` decides what counts as a text; when it is not certain, everything runs.
 - `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, after a Rust build; the Rust program
   with `clippy`, `cargo test`, `tests/core.sh`, `tests/writers.sh` and `tests/state.sh`; ShellCheck
   at warning level; and a check that the version in `SKILL.md`, the changelog, the README and the tag agree. It warns when the Homebrew tap still serves an older version.
+  In a pull request that changes only texts, the job of the Rust program leaves its steps out and reports success; on `main` it never does.
 - Changes reach `main` only through a pull request with those four `CI` jobs green. Direct and force pushes are refused.
 - **The macOS check that counts is the local one:** the pre-push hook, on a Mac. `CI macOS` repeats it on GitHub after a merge and
   nothing waits for it, because GitHub often has no Mac free ("The job was not acquired by Runner"). Fix a real failure
@@ -100,6 +103,7 @@ to record the review.
 | [`packaging/release.sh`](packaging/release.sh) | Publishes a version in one command: checks, tag, files, Homebrew; `tests/release.sh` tests it with stand-ins |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts, with stub commands on a throwaway home directory and repo, and of the documentation; also run by CI |
+| [`tests/all.sh`](tests/all.sh), [`tests/text-only.sh`](tests/text-only.sh) | Every check of this machine in one command, with a record of what has passed; whether a change is only of texts |
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions of `status`, `report` and `stale` with recorded output on sample projects |
 | [`tests/writers.sh`](tests/writers.sh), `tests/writers/` | Compares the commands that change the state with recordings of 0.8.1: output, exit code and every state file. `<case>.txt` is a recording, `<case>.meant` the lines that differ on purpose, with reasons |
 | [`tests/state.sh`](tests/state.sh) | What recordings cannot show: commands at the same time, killed commands, damaged and unknown content, loops sharing an account, and the commands added in 0.9.0 |

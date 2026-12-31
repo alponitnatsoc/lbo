@@ -13,17 +13,29 @@ wait_s=${RELEASE_WAIT_S:-20}; tries=${RELEASE_TRIES:-90}     # 30 minutes for ea
 step() { echo "== $*"; }
 die() { echo "release: $*" >&2; exit 1; }
 
-checks() {   # the required macOS check; the build comes first, because the smoke test needs the program too
-  cargo build --release --locked --manifest-path core/Cargo.toml &&
-  tests/smoke.sh && tests/core.sh --shell &&
-  cargo test --release --locked --manifest-path core/Cargo.toml &&
-  cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings && tests/core.sh &&
-  tests/writers.sh < /dev/null && tests/state.sh < /dev/null
+same_content() {   # the head of the pull request that $1 merged, when its checks looked at exactly the content of $1; else nothing
+  local first second more
+  read -r _ first second more <<<"$(git rev-list --parents -n 1 "$1")"
+  [ -n "$second" ] && [ -z "$more" ] && [ "$(git rev-parse "$1^{tree}")" = "$(git rev-parse "$second^{tree}")" ] || return 0
+  # GitHub tests a pull request merged with main. When all of main was in it already, that is its own content.
+  git merge-base --is-ancestor "$first" "$second" 2>/dev/null || return 0
+  # In a pull request that changes only texts, ci.yml leaves the slow tests out. Then the run on main counts, which has them all.
+  if tests/text-only.sh "$first" "$second" >/dev/null 2>&1; then return 0; fi
+  echo "$second"
+}
+runs_on() { gh api "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[] | "\(.name)=\(.conclusion // "running")"'; }
+all_green() {   # $1 repo, $2 pull request head, $3 its merge, then names: has each passed on $2, and has none failed on $3?
+  local on there name x; on=$(runs_on "$1" "$2") && there=$(runs_on "$1" "$3") || return 1; shift 3
+  for name in "$@"; do
+    grep -qxF "$name=success" <<<"$on" || return 1
+    while IFS= read -r x; do case $x in "$name=success") ;; "$name="*) return 1 ;; esac; done <<<"$on"
+    while IFS= read -r x; do case $x in "$name=success"|"$name=running") ;; "$name="*) return 1 ;; esac; done <<<"$there"   # the wait says which
+  done
 }
 wait_checks() {   # $1 repo, $2 commit, then the names of the checks that must be green there
   local r=$1 c=$2 i=0 all name state; shift 2
   while :; do
-    all=$(gh api "repos/$r/commits/$c/check-runs?per_page=100" --jq '.check_runs[] | "\(.name)=\(.conclusion // "running")"') || all=""
+    all=$(runs_on "$r" "$c") || all=""
     state="ok"
     for name in "$@"; do
       if grep -qxF "$name=success" <<<"$all"; then continue; fi
@@ -56,11 +68,14 @@ step "v$v can be released from $head$([ -z "$tagged" ] || echo ' (already tagged
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # ---- checks and tag --------------------------------------------------------------------------------
 if [ -z "$tagged" ]; then
-  step "checks on GitHub (Linux)"
-  wait_checks "$repo" "$head" "Smoke test" "ShellCheck" "Rust program" "Release consistency"
-  step "checks on this Mac"
-  checks > "$T/checks.log" 2>&1 || { tail -20 "$T/checks.log" >&2; die "a check failed; nothing was published"; }
+  step "checks on this Mac"   # first, because GitHub works on its own meanwhile
+  tests/all.sh > "$T/checks.log" 2>&1 || { tail -60 "$T/checks.log" >&2; die "a check failed; nothing was published"; }
+  tail -1 "$T/checks.log"
   [ -z "$(git status --porcelain)" ] || die "the checks changed files in this checkout"
+  step "checks on GitHub (Linux)"
+  linux=("Smoke test" "ShellCheck" "Rust program" "Release consistency"); pr=$(same_content "$head")
+  if [ -n "$pr" ] && all_green "$repo" "$pr" "$head" "${linux[@]}"; then echo "green on $pr, the merged pull request, which has exactly the same content"
+  else wait_checks "$repo" "$head" "${linux[@]}"; fi
   step "tag v$v"
   git tag "v$v" "$head" 2>/dev/null || [ "$(git rev-parse "v$v^{commit}")" = "$head" ] || die "a local tag v$v is on another commit"
   git push -q origin "refs/tags/v$v"
