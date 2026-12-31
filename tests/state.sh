@@ -596,7 +596,8 @@ t_small_impact() {   # impact sees overlapping paths, not only equal ones; equal
 }
 t_small_impact_big() {   # a backlog over 1.5 MB still gets an answer
   fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].writes = [range(0; 2000) | "gen/\(.)_" + ("p" * 800)] + ["src/**"] | .items[1].writes = ["src/**"] | .items[2].writes = ["src/**"]'
-  [ "$(wc -c < "$S/backlog.json")" -gt 1500000 ] || fail "the backlog should be over 1.5 MB"; ok impact --files $(for i in $(seq 1 9000); do echo src/generated/file_${i}_padding_padding.txt; done); [ "$(wc -c < "$T/out")" -gt 1000000 ] || fail "the answer should be over 1 MB"; says "R02"
+  [ "$(wc -c < "$S/backlog.json")" -gt 1500000 ] || fail "the backlog should be over 1.5 MB"; local i files=(); for i in $(seq 1 9000); do files+=("src/generated/file_${i}_padding_padding.txt"); done
+  ok impact --files "${files[@]}"; [ "$(wc -c < "$T/out")" -gt 1000000 ] || fail "the answer should be over 1 MB"; says "R02"
 }
 t_small_impact_edges() {   # no files is a usage error; braces in drafts and imports are compared safely
   fresh; ok backlog import "$ITEMS"; no "usage" impact --files; no "usage" impact --files ""; edit backlog.json '.items[1].writes = ["{{name}}/x"]'; ok impact --files docs/z; no_says "R02"; edit backlog.json '.items[1].writes = ["docs/z"]'; ok impact --files docs/z; says "R02"
