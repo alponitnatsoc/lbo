@@ -49,7 +49,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
 | `ref <name>` | Print one of the skill's reference files, or the draft format (`ref draft`): agents read their instructions this way, so they need no access to the skill's folder |
-| `recover` | Put work whose session ended or went silent back on the board: `PAUSED` with its commits to verify, or `READY`; runs at every start-up (`--check` only reports) |
+| `recover` | Put work whose session ended or went silent back on the board: `PAUSED` with its commits to verify or its uncommitted changes to go on from, or `READY`; runs at every start-up (`--check` only reports) |
 | `start`, `finish`, `stale` | Mark a task or role step running; record its outcome (refuses `DONE` while its check still runs) and correct the estimates when it is given the quota used; list running work with no activity |
 | `handoff <task> <JSON>` | Store what a stopped agent left for the next one |
 | `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now. While a requirement is active, `exec` called outside its worktrees, for instance in your checkout, runs in the worktree in use and says so; it refuses when there is none yet or several are in use. It also refuses a command with a `$NAME` that nothing sets |

@@ -9,7 +9,7 @@ use crate::calibration;
 use crate::folders::Folders;
 use crate::ledger::{Config, Ledger, RATE_LIMIT, RETRY, Reading, Runtime, is_within_window};
 use crate::model::{self, Backlog, Board, LoopStatus, number};
-use crate::quota::{self, Used};
+use crate::quota::{self, Quota, Used};
 use crate::status::waiting_requests;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
@@ -61,9 +61,10 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
             };
             return wait(folders, &store, board, moment, limited, out);
         }
-        // The next two are for loop.sh.
+        // The next three are for loop.sh.
         ["begin", runtime, autonomy @ ("halt" | "decide")] => begin(folders, &mut board, runtime, autonomy, out)?,
         ["wake"] => return wake(folders, &store, board, out),
+        ["relay", order @ ..] if !order.is_empty() => return relay(folders, &store, board, order, out),
         _ => return Err(usage()),
     }
     store.save(Change::default().json(folders.board(), &board)?)?;
@@ -162,6 +163,83 @@ fn wake(folders: &Folders, store: &Store, mut board: Board, out: &mut String) ->
     let seconds = moment.since(now).0.ceil() + 60.0;
     let _ = writeln!(out, "wait {}", seconds.min(18300.0));
     save(folders, store, &board, &runtime, &ledger)
+}
+
+/// Why a runtime cannot work now, and until when. Without a time, waiting does not help: it is not installed, for example.
+struct Out {
+    until: Option<Seconds>,
+    why: String,
+}
+
+/// Which of two runtimes works next. Each word is a name, or `<name>@<until>:<why>` for one that loop.sh knows cannot work
+/// before that moment. Prints `run <name> [<why>]`, `wait <seconds> <until> <why>`, or `none <why>` when no runtime can
+/// ever go on by itself. The one that works stays until it has no room, so two that both have room never alternate.
+fn relay(folders: &Folders, store: &Store, mut board: Board, order: &[&str], out: &mut String) -> Result<(), Failure> {
+    let now = Seconds::now();
+    let config: Config = model::read(&folders.config())?;
+    let current = Runtime::find(folders, &config, None, &board)?.name().to_string();
+    let mut change = Change::default();
+    let mut found = Vec::new();
+    for word in order {
+        let (name, known) = word.split_once('@').map_or((*word, None), |(name, rest)| (name, rest.split_once(':')));
+        let runtime = Runtime::named(folders, &config, name)?;
+        let mut ledger = Ledger::read(folders, &runtime, now)?;
+        // The session met a limit and nobody knew its reset: try again later, as `wake` does.
+        if name == current && board.run.status == Some(LoopStatus::Wait) && board.run.wait_until.is_none() && ledger.resume_at().is_none() {
+            ledger.retry_at(Seconds(now.0.floor() + RETRY));
+            change = change.json(folders.ledger(&runtime), &ledger)?;
+        }
+        let state = match known {
+            Some((until, why)) => Some(Out { until: until.parse().ok().map(Seconds), why: why.to_string() }),
+            None => out_of_room(&Quota::read(folders, &board, &config, &runtime, &ledger, now)?, &ledger, quota::is_closing(&board), now),
+        };
+        found.push((name, state));
+    }
+    let has_room = |name: &str| found.iter().any(|(known, state)| *known == name && state.is_none());
+    let next = if has_room(&current) { Some(current.as_str()) } else { found.iter().find(|(_, state)| state.is_none()).map(|(name, _)| *name) };
+    let why = |name: &str| found.iter().filter(|(known, _)| *known == name).find_map(|(_, state)| state.as_ref()).map_or(String::new(), |state| format!(" {name}: {}", state.why));
+    let (until, text) = match next {
+        // Work of a live session, one the person has open for example: it would be counted on the wrong account.
+        Some(next) if next != current && quota::is_any_running(&board) => {
+            (Seconds(now.0.floor() + RETRY), format!("{};{next} can take over when the work that another session runs here has ended", why(&current)).trim_start().to_string())
+        }
+        Some(next) => {
+            let was_waiting = board.run.status == Some(LoopStatus::Wait);
+            let why = if next != current { why(&current) } else if was_waiting { " it has room again".to_string() } else { String::new() };
+            let _ = writeln!(out, "run {next}{why}");
+            board.run.status = Some(LoopStatus::Run);
+            board.run.wait_until = None;
+            board.run.runtime = Some(next.to_string());
+            return store.save(change.json(folders.board(), &board)?);
+        }
+        None => {
+            let text = found.iter().map(|(name, _)| why(name).trim_start().to_string()).collect::<Vec<_>>().join("; ");
+            let first = found.iter().filter_map(|(_, state)| state.as_ref()?.until).reduce(|a, b| if b < a { b } else { a });
+            let Some(first) = first else {
+                let _ = writeln!(out, "none {text}");
+                return Ok(());
+            };
+            (first, text)
+        }
+    };
+    board.run.status = Some(LoopStatus::Wait);
+    board.run.wait_until = Some(number(until.0.floor()));
+    let seconds = until.since(now).0.max(0.0).ceil() + 60.0;
+    let _ = writeln!(out, "wait {} {} {text}", seconds.min(18300.0), until.0.floor());
+    store.save(change.json(folders.board(), &board)?)
+}
+
+/// None while new work may start. A loop that waits on this account said that nothing fits any more: that counts too, or the
+/// two runtimes would hand a task that fits neither to each other.
+fn out_of_room(quota: &Quota, ledger: &Ledger, is_closing: bool, now: Seconds) -> Option<Out> {
+    if let Some(until) = ledger.resume_at().filter(|moment| *moment > now) {
+        return Some(Out { until: Some(until), why: "its usage window has no room for the next step".to_string() });
+    }
+    if quota.free(is_closing) > 0.0 {
+        return None;
+    }
+    let until = quota.used().until.filter(|until| *until > now).unwrap_or(Seconds(now.0.floor() + RETRY));
+    Some(Out { until: Some(until), why: format!("{}% of its usage window is used", quota.used().pct) })
 }
 
 /// A new run of loop.sh. A halt it set itself (failed or unchanged sessions) belongs to its previous run.

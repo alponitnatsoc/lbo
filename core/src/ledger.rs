@@ -34,6 +34,8 @@ pub struct Plan {
     pub t3_calls_per_window: Option<u64>,
     /// How many agents may run at once; not given means no limit.
     pub max_parallel: Option<u64>,
+    /// Share of the window that is left for the person, on top of the common reserve; not given means none.
+    pub keep_pct: Option<f64>,
 }
 
 /// A runtime that config.json knows.

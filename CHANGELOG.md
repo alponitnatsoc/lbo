@@ -22,11 +22,22 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`. The Verifier's
   brief leaves out checks that have passed on exactly this content.
 
+- `loop.sh claude codex` uses two subscriptions in turn: when the 5-hour window or the week of one is used up, or its CLI does not
+  work, the other goes on from the board; when both are used up, the loop waits for the first reset. It reads the real usage of both CLIs
+  before each session, without a model call. Calls with one runtime work as before. Until now an unattended run slept for hours
+  beside a subscription that was not in use.
+- The setting `keep_pct`, per runtime, leaves a share of the usage window (in a relay also of the week) for your own work.
+
 ### Changed
 
 - `testdiff` asks only for changed or removed assertions and tests. Other changed lines, such as waits and setup, are listed and
   need no yes. In a file where it recognises no assertion, every line still does.
 - `diffcheck _int` allows the project's `docs` paths, and does not count files that came in with a merge of the main branch.
+- `recover` names the uncommitted changes that an ended session left in the worktree and marks the task `PAUSED`. It said `READY`, as
+  if nothing had been done.
+- `loop.sh` tells its session who owns the work it starts, so `recover` finds it at once when the session has ended, also where a sandbox
+  hides the processes.
+- `loop.sh` waits by the clock. After the Mac had slept, a wait ended too late by that time.
 - `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
   state folder, without what git ignores there (build output). It ends with an error when the integration branch has commits that did not land.
 - `land` says "nothing to land" and ends well when a requirement needed no commit or was merged by hand, instead of writing an

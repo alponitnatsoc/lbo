@@ -90,7 +90,7 @@ the requirement needs them.
 |---|---|
 | [Install and set up](docs/setup.md) | Installing, new and existing projects, settings |
 | [Daily use](docs/usage.md) | Every command, and where files are |
-| [Unattended runs](docs/unattended.md) | Leaving it to work through the backlog, and what it will never do |
+| [Unattended runs](docs/unattended.md) | Leaving it to work through the backlog, on one subscription or two in turn, and what it will never do |
 | [How it works](docs/how-it-works.md) | The full diagrams, roles and architecture |
 | [Troubleshooting](docs/troubleshooting.md) | When something is off |
 | [Changelog](CHANGELOG.md) | What changed. Before 1.0, a minor version may change file formats |
