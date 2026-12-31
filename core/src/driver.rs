@@ -7,7 +7,7 @@ use crate::Failure;
 use crate::args::Args;
 use crate::calibration;
 use crate::folders::Folders;
-use crate::ledger::{Config, Ledger, RETRY, Reading, Runtime, is_within_window};
+use crate::ledger::{Config, Ledger, RATE_LIMIT, RETRY, Reading, Runtime, is_within_window};
 use crate::model::{self, Backlog, Board, LoopStatus, number};
 use crate::quota::{self, Used};
 use crate::status::waiting_requests;
@@ -95,7 +95,8 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
     let moment = given.or(ledger.resume_at()).or(ledger.window_end());
     // The figure `start` uses; a damaged reading is replaced below.
     let used = Used::read(folders, &runtime, &ledger, now).map_or(ledger.used(), |used| used.pct);
-    if limited && used > 0.0 && used < 100.0 {
+    let last = Reading::read(folders, &runtime).unwrap_or_default().unwrap_or_default();
+    if limited && used > 0.0 && used < 100.0 && !last.is_limit_tried_again(now) {
         calibration::rescale(&mut board, used);
         let _ = writeln!(out, "lbo still counted {used}% used: estimates are raised to match");
     }
@@ -110,8 +111,8 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
     let mut change = Change::default().json(folders.board(), &board)?.json(folders.ledger(&runtime), &ledger)?;
     if limited {
         // A real limit is a measurement too: the window is full, whatever an earlier figure said.
-        let mut reading = Reading::read(folders, &runtime).unwrap_or_default().unwrap_or_default();
-        measure(&mut reading, Some(100.0), moment.map(|moment| moment.0), Some("rate-limit"), now);
+        let mut reading = last;
+        measure(&mut reading, Some(100.0), moment.map(|moment| moment.0), Some(RATE_LIMIT), now);
         note_ledger(&mut reading, &ledger, quota::running_pct(folders, &runtime));
         change = change.json(folders.reading(&runtime), &reading)?;
     }

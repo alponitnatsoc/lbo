@@ -353,10 +353,10 @@ t_checks_in_checkout() {   # a check that names the main checkout tests the code
   rm -rf "$T/my repo" "$T/my repo old" "$T/my" "$T/repo-old" "$T/repo old" "$T/link" "$HOME/linked"; fresh; ok backlog import "$ITEMS"
   local main=$T/repo c st
   try() { jq -n --arg c "$1" '{checks: ["true", $c]}' > "$T/fields"; }
-  refused() { while IFS= read -r c; do try "$c"; no "check 2 of R03 names the main checkout" backlog set R03 "$T/fields"; done; }
+  names_main() { while IFS= read -r c; do try "$c"; no "check 2 of R03 names the main checkout" backlog set R03 "$T/fields"; done; }
   taken() { while IFS= read -r c; do try "$c"; ok backlog set R03 "$T/fields"; done; }
   mkdir sub; ln -s "$T" "$T/link"; ln -s "$main" "$HOME/linked"
-  refused <<EOF
+  names_main <<EOF
 cd $main && make test
 cd $main
 cd "$main" && make test
@@ -380,7 +380,7 @@ cat $main/.claude-old
 $main/scripts/lbo.sh exec a 'cd $main && make test'
 $main/scripts/lbo.sh status
 EOF
-  case $main in /private/*) refused <<<"cd ${main#/private} && make test" ;; esac   # macOS: /var is a link to /private/var
+  case $main in /private/*) names_main <<<"cd ${main#/private} && make test" ;; esac   # macOS: /var is a link to /private/var
   mkdir "$T/repo-old" "$T/repo old"; git worktree add -q "$main/trees/w" -b below; git init -q "$main/other"; mkdir "$main/other/sub"
   taken <<EOF
 make test
@@ -414,7 +414,7 @@ EOF
   ok next R01; is "$S/board.json" ".feature.checks == [\"$c\"]"; ok park why; ok backlog requeue R01; ok backlog set R01 '{"checks":["make test"]}'
   # a checkout with a space in its path
   main="$T/my repo"; git init -q -b main "$main"; mkdir -p "$main/sub" "$main old" "$T/my"; cd "$main"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"
-  refused <<EOF
+  names_main <<EOF
 cd "$main" && make test
 cd $T/my\\ repo && make test
 bash -c 'cd "$main/sub" && make test'
@@ -1172,6 +1172,59 @@ t_decider_alone() {   # an approval covers the branch as it is when the Decider 
   no "the Decider reads" start B; no "the Decider reads" start R01 merger; ok start C
   mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"; ok finish R01-testdiff decider DONE; ok testdiff all; says "none new"
   ok start B; printf 'ONE\nTWO\n' > "$w/tests/a"; git -C "$w" commit -qam B; no "tests/a: two" testdiff all
+}
+
+# ---- changes that were built apart and meet ---------------------------------------------------------
+t_limit_once() {   # a real limit fills the ledger and is a measured 100%: the estimates rise once, and nothing counts twice
+  local once='.calib.t2 == 1.25'
+  used; ledger 80; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" "$once"; is "$LEDGER" '.ledger_pct == 100'; is "$LBO_HOME/accounts/claude-0.reading.json" '.used_pct == 100 and .ledger_pct == 100'
+  ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; ok loop wait --rate-limit; is "$S/board.json" "$once"; is "$S/board.json" ".loop.wait_until == $((NOW + 3600))"
+  ok loop run; later A; ok usage 20; shows 20; ok start A; shows 24; at 660; ok finish A DONE 6; shows 26; later PROBE; at 3601; ok start B; is "$LEDGER" '.ledger_pct == 4'; shows 4
+  # with work that runs since before the limit, and still runs at the reset
+  used; ledger 40; ok start A; ok usage 30; ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; later B; ok usage 20; shows 24; at 3601; shows 4; ok finish A DONE 6; shows 6
+  # another project on the account meets the same limit: its estimates were not the cause
+  used; ledger 80; ok loop wait $((NOW + 3600)) --rate-limit; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '(.calib.t2 // 1) == 1'; cd "$T/repo"
+  # a new limit after a reset is another one
+  used; ledger 80; ok loop wait $((NOW + 60)) --rate-limit; at 61; ok loop run; ledger 80; ok loop wait $((NOW + 9000)) --rate-limit; is "$S/board.json" '.calib.t2 == 1.563'
+  unset LBO_NOW
+}
+t_limit_no_reset() {   # nobody knows the reset: lbo tries again, and the limit it then meets is the same one; it does not stay full for ever
+  used; ledger 80; edit ../../accounts/claude-0.json 'del(.window_start)'; ok loop wait --rate-limit; says "unknown"; is "$S/board.json" '.calib.t2 == 1.25'
+  ok loop wake; says "wait 960"; at 961; ok loop wake; says "has reset"; ok start A; ok loop wait --rate-limit; is "$S/board.json" '.calib.t2 == 1.25'; ok finish A READY 0; ok loop run; later B
+  used; ok loop wait --rate-limit; ok loop run; later A; at 17999; later A; at 18001; ok start A; is "$LEDGER" '.ledger_pct == 4'   # a person went on without the loop
+  unset LBO_NOW
+}
+t_accept_both() {   # accept keeps both refusals, also for a revised draft, and with a check from either side nothing is saved
+  local bad_check="cd $T/repo && make test"; working; draft R09; edit drafts/R09.json ".effects = [{\"id\":\"R01\",\"action\":\"replace\",\"why\":\"w\"}] | .item.checks = [\"$bad_check\"]"
+  no "names the main checkout" accept R09 --confirmed-replace; edit drafts/R09.json '.item.checks = ["make test"]'; no "R01 is being built" accept R09 --confirmed-replace
+  ok park why; edit drafts/R09.json ".item.checks = [\"$bad_check\"]"; no "names the main checkout" accept R09 --confirmed-replace; edit drafts/R09.json '.item.checks = ["make test"]'; ok accept R09 --confirmed-replace; is "$S/backlog.json" '.items[0].status == "REPLACED"'
+  edit backlog.json '(.items[] | select(.id == "R03")).status = "NEEDS_UPDATE"'; draft R03; edit drafts/R03.json ".effects = [] | .item.checks = [\"$bad_check\"]"; no "names the main checkout" accept R03; edit drafts/R03.json '.item.checks = ["make test"]'; ok accept R03
+}
+t_reverify_landed() {   # the checks of a requirement count for a later one only while its code is there: landed, not undone, not set aside
+  local how third='.items[2] += {checks: ["own"], reverify: ["R01"]}'
+  takes() { ok next R03; is "$S/board.json" ".feature.checks == $1"; ok park why; ok backlog requeue R03; }
+  for how in ff squash; do
+    land_as $how; two_tasks; edit backlog.json "$third"; stops merged "${LAND[@]}"; no "is still on the board" next R03; ok "${LAND[@]}"; no "is still on the board" next R03
+    edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; takes '["own", "make test"]'
+    stops undone rollback R01; doctor; says "UNFINISHED: nothing of R01 is left"; ok rollback R01; takes '["own"]'
+    ok backlog requeue R01; ok next R01; ok park later; takes '["own"]'
+    two_tasks; edit backlog.json "$third"; ok "${LAND[@]}"; ok rollback R01; ok park undone; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; takes '["own"]'
+  done
+}
+t_close_lock() {   # close holds the lock while it looks at git: it waits for others, others wait for it, and it calls nothing that waits for itself
+  local i n rc=0 holder; closing; mkdir -p "$T/other"; : > "$T/other/hold"; (cd "$T/other" && exec sh -c ": lbo; $HOLD") & holder=$!
+  ln -s "$holder" "$LBO_HOME/.lock"; LBO_LOCK_WAIT_MS=50 "$L" close > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "close while another command writes"; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  "$L" close > "$T/closed" 2>&1 & i=$!; sleep 0.3; rm -f "$LBO_HOME/.lock" "$T/other/hold"; rc=0; wait "$i" || rc=$?; same 0 "$rc" "close after it waited"; wait "$holder" || true; is "$S/backlog.json" '.items[0].status == "DONE"'
+  for i in 1 2 3 4 5; do   # with a role step for the next requirement, a waiting loop and a status line at the same moment
+    closing; echo '{"rate_limits":{"five_hour":{"used_percentage":33}}}' > "$T/in"; rm -f "$T"/rc.*
+    for n in "close" "start R03 analyst" "loop wait $(($(date +%s) + 3600))" "loop wake" "usage 20" "status"; do
+      # shellcheck disable=SC2086
+      (rc=0; "$L" $n > /dev/null 2>&1 || rc=$?; echo "$rc $n" > "$T/rc.${n%% *}${n##* }") &
+    done
+    ("$L" statusline < "$T/in" > /dev/null 2>&1; echo "$? statusline" > "$T/rc.line") &
+    wait; same "" "$(cat "$T"/rc.* | grep -v '^0 ')" "commands at the same time as close"; same 7 "$(cat "$T"/rc.* | grep -c .)" "commands that ended"
+    is "$S/backlog.json" '.items[0].status == "DONE"'; is "$S/board.json" '(.tasks == []) and (.steps | length == 1)'; clean_up_left "close with others"
+  done
 }
 
 ran=0

@@ -17,6 +17,8 @@ pub const WINDOW: f64 = 18000.0; // 5 hours
 const ROUNDED: f64 = 300.0;
 /// When nobody knows the reset, a waiting loop looks again after this time.
 pub const RETRY: f64 = 900.0;
+/// The source of a reading that `loop wait --rate-limit` saved.
+pub const RATE_LIMIT: &str = "rate-limit";
 
 #[derive(Deserialize)]
 pub struct Config {
@@ -269,5 +271,11 @@ impl Reading {
     /// Whether its reset is further away than a window lasts: that of a week, for example.
     pub fn is_longer_limit(&self) -> bool {
         self.reset().zip(self.measured_at()).is_some_and(|(reset, at)| !is_within_window(reset, at))
+    }
+
+    /// Whether it is a real limit whose reset nobody knew: lbo tries again after a while, and a limit met then, within the
+    /// 5 hours a window lasts, can be the same one.
+    pub fn is_limit_tried_again(&self, now: Seconds) -> bool {
+        self.source.as_deref() == Some(RATE_LIMIT) && self.resets_at.is_none() && self.measured_at().is_some_and(|at| now.since(at) < Seconds(WINDOW))
     }
 }
