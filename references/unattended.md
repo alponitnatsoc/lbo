@@ -17,6 +17,7 @@ Wherever this skill says to ask the user, show them something for a yes, or `HAL
 decision, settle it in this order, and log every decision so the person can find it later:
 
 Every decision taken here is recorded as taken in the person's name, never as theirs: `lbo.sh` refuses `--by person` in an unattended session.
+What the person has answered stands: you and the Decider can only ask again (`ASK:`), also when they said no, or when something new needs a yes under the same id.
 
 1. **You decide** a choice an agent put to you (options a, b, c in a reply, a handoff, a
    finding) when the reply itself is enough to choose: pick what serves the map's objectives at
@@ -35,7 +36,7 @@ Every decision taken here is recorded as taken in the person's name, never as th
    recovered, production, privacy, users); and a requirement that was only spoken out as an idea. Log it as
    `"ASK: <question in plain language>"` (yours through `decide`, the Decider's in its file) as soon as you know it: the loop
    shows it in the terminal at once, in case they are there. Then set the item aside (`park`, or leave the request where it is) and
-   continue with other work. Only their own answer, recorded from their terminal, closes the question. When `lbo.sh decisions` shows it: a request whose
+   continue with other work. Only their own answer closes the question, recorded from a terminal of theirs, or in a session with them when the loop has ended. When `lbo.sh decisions` shows it: a request whose
    `<id>-accept` they approved can be accepted, a parked item goes back with `lbo.sh backlog requeue`.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,

@@ -118,7 +118,7 @@ need_core() {
 }
 core() {   # $1 = command, then options, --, and what the user typed. The project and the lane are one folder for now.
   local c=$1 alone=""; shift; need_core
-  case $c in decide|accept|backlog|finish) ! is_unattended || alone=yes ;; esac   # what only a person can say yes to
+  case $c in decide|accept|backlog|finish|feature) ! is_unattended || alone=$way_out ;; esac   # what only a person can say yes to
   "$CORE" "$c" --unattended "$alone" --home "$LBO_HOME" --project "$s" --lane "$s" --root "$r" "$@"
 }
 # One command at a time may change the state files. The Rust program has the rules (core/src/store.rs); a command here
@@ -244,15 +244,19 @@ owner_proc() {   # "pid|start time" of the claude or codex process this command 
 }
 # True only when the system says there is no such process: a sandbox may refuse to signal one that lives. The Rust program
 # has the same rule (core/src/process.rs).
-is_unattended() {   # is nobody there to say yes? ($s is set) True in a session of lbo-loop, and in one started by hand that goes on as an unattended run
-  local p=$PPID c loop='^[^ ]*bash [^ ]*/(loop\.sh|lbo-loop)( |$)'
+is_unattended() {   # is nobody there to say yes? ($s is set) True in a session of lbo-loop. Sets $way_out, for a refusal: what a person can do who is there after all
+  local p=$PPID c d loop='^[^ ]*bash [^ ]*/(loop\.sh|lbo-loop)( |$)'
+  way_out="If the person is here after all: the same command in a terminal of their own"
   [ -z "${LBO_LOOP_SESSION:-}" ] || return 0
   while [ "${p:-0}" -gt 1 ]; do   # also when the session does not pass the variable on
     c=$(ps -o command= -p "$p" 2>/dev/null) || break
     [[ ! $c =~ $loop ]] || return 0
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
   done
-  # The person can answer from a terminal while the run goes on.
+  # A sandbox can hide both. Then the board tells, but only while lbo-loop still runs: one that was killed leaves its board
+  # as it was, and must not speak for the sessions after it. The person can answer from a terminal while it runs.
+  d=$(cat "$s/logs/loop-driver" 2>/dev/null) && [ -n "$d" ] && ! owner_gone "$d" || return 1
+  way_out="$way_out. lbo-loop (process ${d%%|*}) works on this project now, so a session without a terminal counts as one of its own"
   [ ! -t 0 ] && jq -e '.loop.mode == "auto" and .loop.autonomy == "decide"' "$s/board.json" >/dev/null 2>&1
 }
 gone() {
@@ -505,15 +509,27 @@ same_content() {   # $1 = tree a check ran on, $2 = the commit there, $3 = tree 
 # Which checks must have passed on the content that lands. Only this function decides it: `land`, `gate next` and the
 # Verifier's brief ask here. One JSON line for each: check = as listed, run = the command to give an agent, cmd = what
 # `exec` then records, deferred = it waits for the full run of a batch: that stops no landing, and is no pass either.
+# A check that protects data (`data_checks` in the backlog) never waits, and those of $fid count also when the board does not have
+# them: they can be named after `next`, or after the check was deferred. data = it is one of those.
 needed_checks() {   # a listed `diffcheck` is not one: `unproven` always looks at the changed files itself
-  check_lines <"$b"
+  jq -c --slurpfile bl "$(backlog_file "$s")" 'def data: .data_checks | if type == "array" then .[] else empty end;
+    .feature.id as $id | [$bl[0].items[]? | select(.status != "REPLACED" and .status != "REMOVED") | data] as $data
+    | .feature.data = $data | .feature.deferred = ((.feature.deferred // []) - $data)
+    | .feature.checks = ((.feature.checks // []) as $has | $has + ([$bl[0].items[]? | select(.id == $id) | data] - $has))' "$b" | check_lines
 }
-check_lines() {   # standard input = a board, or anything with feature.checks and feature.deferred
-  jq -c --arg x "$SKILL_DIR/scripts/lbo.sh exec" '(.feature.deferred // []) as $later | (.feature.checks // []) | to_entries[] | .value as $check
-    | select($check | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") | not) | {check: $check, deferred: any($later[]; . == $check)}
+check_lines() {   # standard input = a board, or anything with feature.checks, feature.deferred and feature.data
+  jq -c --arg x "$SKILL_DIR/scripts/lbo.sh exec" '(.feature.deferred // []) as $later | (.feature.data // []) as $data | (.feature.checks // []) | to_entries[] | .value as $check
+    | select($check | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") | not) | {check: $check, deferred: any($later[]; . == $check), data: any($data[]; . == $check)}
       + (if $check | test("^[^ ]*lbo\\.sh exec ") then {run: $check, cmd: null} else {run: "\($x) check-\(.key + 1) \($check | @sh)", cmd: $check} end)'
 }
 deferred() { jq -e .deferred <<<"$1" >/dev/null; }   # $1 = a line of needed_checks
+waits() { deferred "$1" && [ -z "$failed" ]; }   # after `passed` said no: may it wait? Not when it has failed on this content
+failed_now() {   # the checks whose last run on the content of $fid as it is now failed, as a JSON list
+  local c t trees; trees="$(tree_of "lbo/$fid/integration" || true) $([ ! -e "$s/wt/_int/.git" ] || content "$s/wt/_int")"
+  while IFS= read -r c; do
+    for t in $trees; do [ -z "$c" ] || passed "$c" "$t" || [ -z "$failed" ] || { jq -c .check <<<"$c"; break; }; done
+  done <<<"$(needed_checks)" | jq -cs .
+}
 runs_of() {   # $1 = a line of needed_checks: every run of it, the last one first: result, commit, log, tree. $2 = made: the files they made
   [ -s "$s/logs/runs.jsonl" ] || return 0
   # One that already goes through exec is known by its words without quotes, or by its log name when the shell fills in a part.
@@ -536,14 +552,14 @@ passed() {   # $1 = a line of needed_checks, $2 = tree: did its last run on this
   return 1
 }
 unproven() {   # what is missing before $fid may land, with the way on; nothing when it may. One kind at a time: solving one can change the content
-  local int=lbo/$fid/integration tip tree now out c ok base="" list="" red="" w=$s/wt/_int
+  local int=lbo/$fid/integration tip tree now out c ok base="" list="" red="" only="" w=$s/wt/_int
   out=$(jq -r '[(.tasks[] | select(.status != "DONE") | "\(.id) (\(.status))"), ((.steps // [])[] | select(.role != "analyst" and .role != "decider") | "\(.id)/\(.role) (running)")] | join(", ")' "$b")   # those two never touch its files
   [ -z "$out" ] || { echo "  not finished: $out
   Finish them (lbo.sh recover, when nothing works on them any more). A task that is not needed: lbo.sh tasks drop <id>"; return; }
   tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}") || tip=""
   out=$(left_out "${tip:-HEAD}"); [ -z "$out" ] || { echo "$out"; return; }
-  [ -n "$tip" ] || return 0   # no branch: it needed no commit, or was merged by hand
-  base=$(start_of "$int")
+  # no branch: it needed no commit, or was merged by hand. Only what protects data must still be proven, on what is checked out
+  if [ -n "$tip" ]; then base=$(start_of "$int"); else tip=$(git -C "$r" rev-parse HEAD); only=data; fi
   if [ -n "$base" ] && git -C "$r" rev-parse -q --verify "$base^{commit}" >/dev/null; then
     if [ -n "$(writes_of)" ] && ! out=$("$0" diffcheck _int 2>&1); then
       echo "  changed files outside its allowed paths and the project's docs:"; grep -v '^WARNING' <<<"$out" | head -20 | sed 's/^/    /'
@@ -557,9 +573,12 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
     fi
   fi
   tree=$(tree_of "$tip"); ok=$(approved checks)
-  [ -z "$ok" ] || ! same_content "$(tree_of "$ok")" "$ok" "$tree" || return 0
+  if [ -n "$ok" ] && same_content "$(tree_of "$ok")" "$ok" "$tree"; then
+    [ "$(yes_by checks)" != "by the person" ] || return 0
+    only=data   # an agent's yes does not cover a check that protects data
+  fi
   while IFS= read -r c; do
-    [ -n "$c" ] && ! deferred "$c" && ! passed "$c" "$tree" || continue
+    [ -n "$c" ] && { [ -z "$only" ] || jq -e .data <<<"$c" >/dev/null; } && ! passed "$c" "$tree" && ! waits "$c" || continue
     list="$list
     $(jq -r .run <<<"$c")
       $why"; [ -z "$failed" ] || red=1
@@ -572,7 +591,8 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
   fi
   echo "  Run them, only these: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>"
   [ -z "$red" ] || echo "  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before $fid too: ask the person
-  (unattended: the Decider, with the id $fid-checks), then: lbo.sh decide --by person $fid-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
+  (unattended: the Decider, with the id $fid-checks), then: lbo.sh decide --by person $fid-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"
+  For a check that protects data only the person's own yes counts"
 }
 must_prove() { [ ! -f "$s/backlog.json" ] || jq -e --arg id "$fid" 'all(.items[]?; .id != $id or (.status == "ACTIVE" and (.checkpoint | not)))' "$s/backlog.json" >/dev/null 2>&1; }   # not what has landed, or was ended meanwhile
 prove() {   # $1 = what is refused: stops here when something is missing
@@ -594,13 +614,14 @@ in_use() {   # $1 = a commit: is it, or what it did, in a branch that is not lbo
   [ -n "$(git -C "$r" for-each-ref --contains "$1" --format='%(refname)' refs/heads 2>/dev/null | grep -v '^refs/heads/lbo\(-old\)\{0,1\}/' | head -1)" ] || brought_in "$1" HEAD
 }
 waiting_checks() {   # deferred checks that have not passed since on content that has the landing. One JSON line for each check:
-  # check, run, reqs = the requirements, commits, state = "not run" or "failed" on what is there now, log
-  local fid=${fid:-} f=$s/logs/runs.jsonl row c req at rc cat log tree reqs commits red state now made first n=0
+  # check, run, reqs = the requirements, commits, away = those whose landing the checked-out branch does not have, log,
+  # state on what is there now = "not run", "failed", or "away": it passed, and only what this branch does not have is left
+  local fid=${fid:-} f=$s/logs/runs.jsonl row c req at rc cat log tree reqs commits away here red state now made first n=0
   grep -q '"deferred":true' "$f" 2>/dev/null || return 0
   now=$(tree_of HEAD) || return 0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    c=$(jq -c '{feature: {checks: [.check]}}' <<<"$row" | check_lines); reqs=""; commits=""; made=$(runs_of "$c" made)
+    c=$(jq -c '{feature: {checks: [.check]}}' <<<"$row" | check_lines); reqs=""; commits=""; away=""; here=""; made=$(runs_of "$c" made)
     while IFS=$'\t' read -r req at; do
       red=""
       while IFS=$'\t' read -r rc cat log tree; do   # the last run first
@@ -609,17 +630,17 @@ waiting_checks() {   # deferred checks that have not passed since on content tha
         case " $red " in *" $tree "*) continue ;; esac   # it passed, and then failed on the same content
         continue 2
       done <<<"$(runs_of "$c")"
-      reqs="$reqs $req"; commits="$commits $at"
+      reqs="$reqs $req"; commits="$commits $at"; if brought_in "$at" HEAD; then here=yes; else away="$away $req"; fi
     done <<<"$(jq -r '.landings[] | [.req, .commit] | @tsv' <<<"$row")"
     [ -n "$reqs" ] || continue
     state="not run"; first=""
     while IFS=$'\t' read -r rc cat log tree; do
       [ -n "$tree" ] && same_content "$tree" "$cat" "$now" || continue
-      [ "$rc" = 0 ] || { state=failed; first=$log; }; break
+      if [ "$rc" != 0 ]; then state=failed; first=$log; elif [ -z "$here" ]; then state=away; fi; break
     done <<<"$(runs_of "$c")"
     n=$((n + 1))   # each with a log of its own
-    jq -c --arg n "$n" --arg reqs "$reqs" --arg commits "$commits" --arg state "$state" --arg log "$first" \
-      '.run |= sub("lbo\\.sh exec check-1 "; "lbo.sh exec full-\($n) ") | . + {reqs: ($reqs | split(" ") | map(select(. != "")) | unique), commits: ($commits | split(" ") | map(select(. != ""))), state: $state, log: $log}' <<<"$c"
+    jq -c --arg n "$n" --arg reqs "$reqs" --arg commits "$commits" --arg away "$away" --arg state "$state" --arg log "$first" \
+      '.run |= sub("lbo\\.sh exec check-1 "; "lbo.sh exec full-\($n) ") | . + {reqs: ($reqs | split(" ") | map(select(. != "")) | unique), commits: ($commits | split(" ") | map(select(. != ""))), away: ($away | split(" ") | map(select(. != "")) | unique), state: $state, log: $log}' <<<"$c"
   done <<<"$(jq -cnR '[inputs | fromjson? | select(has("deferred"))] | group_by(.check)[]
     | {check: .[0].check, landings: (group_by([.req, .commit]) | map(last | select(.deferred)))} | select(.landings | length > 0)' "$f")"
 }
@@ -632,11 +653,11 @@ no_longer_deferred() {   # $1 = a jq condition on a record, $2 = why: its landin
 show_waiting() {   # for status and report: what waits, in one line each
   local out; out=$(waiting_checks); [ -n "$out" ] || return 0
   echo "NOT PASSED YET, deferred to the full run (lbo.sh deferred):"
-  jq -r '"  \(.check)  (landed with \(.reqs | join(" ")))\(if .state == "failed" then "  FAILED, log: \(.log)" else "" end)"' <<<"$out"
+  jq -r '"  \(.check)  (landed with \(.reqs | join(" ")))\(if .state == "failed" then "  FAILED, log: \(.log)" else "" end)\(if .away != [] then "  not on this branch: \(.away | join(" "))" else "" end)"' <<<"$out"
 }
 left_checks() {   # the options that tell `close` and `loop` what waits. Sets $opts
   local out; opts=(); out=$(waiting_checks); [ -n "$out" ] || return 0
-  opts=(--not-passed "$(jq -rs 'map(.check) | join("; ")' <<<"$out")" --not-run "$(jq -rs 'map(select(.state != "failed") | .check) | join("; ")' <<<"$out")")
+  opts=(--not-passed "$(jq -rs 'map(.check) | join("; ")' <<<"$out")" --not-run "$(jq -rs 'map(select(.state == "not run") | .check) | join("; ")' <<<"$out")")
 }
 met_lines() {   # $1 = the commit that landed: the numbers of the acceptance lines whose check passed on it
   local n proof tree ok out=""; tree=$(tree_of "$1") || return 0; ok=$(approved checks)
@@ -1330,7 +1351,8 @@ EOT
     fid=$(jq -r '.feature.id // empty' "$s/board.json"); [ -n "$fid" ] || die "feature.id is not set on the board"
     int=lbo/$fid/integration
     if ! git -C "$r" rev-parse -q --verify "refs/heads/$int" >/dev/null; then
-      base=$(jq -r '.feature.base // empty' "$s/board.json")
+      # At LAND without a branch: it was merged and deleted, so what is left to prove is what is checked out.
+      base=$(jq -r 'if .feature.gate == "LAND" then empty else .feature.base // empty end' "$s/board.json")
       git -C "$r" branch "$int" "${base:-HEAD}" >/dev/null
     fi
     br=$(branch_of "$id")
@@ -1431,7 +1453,8 @@ EOT
     esac
     full=""
     if [ "$id/$role" = full/verifier ]; then   # deferred checks, on what has landed: the last commit of the checked-out branch, in a folder that is used again
-      full=$(waiting_checks | jq -r 'select(.state != "failed") | "  " + .run'); [ -n "$full" ] || die "no deferred check is left to run; see: lbo.sh deferred"
+      full=$(waiting_checks | jq -r 'select(.state == "not run") | "  " + .run'); [ -n "$full" ] || die "no deferred check is left to run; see: lbo.sh deferred"
+      ! jq -e 'any((.steps // [])[]; .id == "full")' "$b" >/dev/null || die "a full run is working in $s/full; wait for it, or lbo.sh finish full verifier <status>"
       wt=$s/full; fid=""; at=$(git -C "$r" rev-parse HEAD); br="(none: it is on commit ${at:0:9}, on no branch)"
       if [ -e "$wt/.git" ]; then git -C "$wt" checkout -q --force --detach "$at"; else git -C "$r" worktree prune; git -C "$r" worktree add -q --detach "$wt" "$at" >&2; fi || die "git could not bring $wt to $at"
     fi
@@ -1487,10 +1510,10 @@ EOT
       if [ -n "$full" ]; then
         printf 'Commands to run, each exactly as printed. They were deferred when earlier requirements landed:\n%s\n' "$full"
       elif [ "$role" = verifier ]; then   # a check that has passed on exactly this content is not run again
-        tree=$(tree_of "lbo/$fid/integration" || true); fc=""; have=""; wait=""
+        tree=$(tree_of "lbo/$fid/integration" || true); fc=""; have=""; wait=""; failed=""
         while IFS= read -r c; do
           [ -n "$c" ] || continue; line=$(jq -r '"  " + .run' <<<"$c")
-          if [ -n "$tree" ] && passed "$c" "$tree"; then have="$have$line"$'\n'; elif deferred "$c"; then wait="$wait$line"$'\n'; else fc="$fc$line"$'\n'; fi
+          if [ -n "$tree" ] && passed "$c" "$tree"; then have="$have$line"$'\n'; elif waits "$c"; then wait="$wait$line"$'\n'; else fc="$fc$line"$'\n'; fi
         done <<<"$(needed_checks)"
         # one with a remark after it runs without the remark
         fc=$fc$(jq -r --arg d "$SKILL_DIR/scripts/lbo.sh diffcheck _int" '(.feature.checks // [])[] | select(test("^([^ ]*lbo\\.sh )?diffcheck( |$)")) | "  \($d)"' "$b")
@@ -1561,7 +1584,9 @@ EOT
     ;;
   handoff|feature|backlog)
     # State changes with no other work: what each one checks and writes is in core/src (work, requirement, intake).
-    s=$(state); r=$(root); core "$cmd" -- "$@"
+    s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); opts=()
+    [ "$cmd ${1:-}" != "feature defer" ] || [ -z "$fid" ] || opts=(--failed "$(failed_now)")
+    core "$cmd" ${opts[@]+"${opts[@]}"} -- "$@"
     ;;
   tasks)
     s=$(state); r=$(root); need_core; core tasks --tiers "$(tiers)" -- "$@"
@@ -1569,7 +1594,7 @@ EOT
   loop)
     s=$(state); r=$(root)
     if [ "$*" = runtime ]; then rt=$(core runtime --); echo "${rt%%$'\n'*}"; exit; fi
-    opts=(); case ${1:-} in "done"|begin) left_checks ;; esac
+    opts=(); case ${1:-} in "done"|begin) left_checks ;; mode) is_unattended || opts=(--attended yes) ;; esac
     core loop ${opts[@]+"${opts[@]}"} -- "$@"; [ "${1:-}" != "done" ] || show_waiting
     ;;
   recover)
@@ -1623,7 +1648,7 @@ EOT
     case ${1:-} in
       "") ;;
       drop) n=${2:?usage: lbo.sh deferred drop <n> "<why>"}; why=${3:?usage: lbo.sh deferred drop <n> "<why>"}
-        ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed"
+        ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed. $way_out"
         case $n in ''|0*|*[!0-9]*) c="" ;; *) c=$(jq -cs --argjson n "$n" '.[$n - 1].check // empty' <<<"$w") ;; esac   # as JSON
         [ -n "$c" ] || die "no deferred check $n; see: lbo.sh deferred"
         core decide --by person -- full-drop "Leave out the deferred check $c?" "APPROVE" "$why"
@@ -1632,7 +1657,8 @@ EOT
     esac
     [ -n "$w" ] || { echo "nothing is deferred: every check that a landing left for later has passed"; exit 0; }
     echo "deferred to the full run, not passed yet:"
-    jq -rs 'to_entries[] | "  \(.key + 1)  \(.value.check)\n     landed with \(.value.reqs | join(" ")); \(if .value.state == "failed" then "FAILED on what is there now, log: \(.value.log)" else "has not run on what is there now" end)"' <<<"$w"
+    jq -rs 'to_entries[] | "  \(.key + 1)  \(.value.check)\n     landed with \(.value.reqs | join(" ")); \(if .value.state == "failed" then "FAILED on what is there now, log: \(.value.log)" elif .value.state == "away" then "passed on what is there now" else "has not run on what is there now" end)\(if .value.away != [] then "\n     its landing is not on this branch: \(.value.away | join(" "))" else "" end)"' <<<"$w"
+    ! grep -q '"away":\["' <<<"$w" || echo "A landing that is not on this branch: check out the branch that has it, and run the check there. When it was taken back by hand, the person records that: lbo.sh rollback <id> --done"
     ! grep -q '"state":"not run"' <<<"$w" || echo "Run them once for all of these, when enough has piled up, when something could really be broken, or when nothing else is left to start:
   lbo.sh brief full verifier; lbo.sh start full verifier; dispatch lbo-verifier; lbo.sh finish full verifier <status>"
     ! grep -q '"state":"failed"' <<<"$w" || echo "One that FAILED is a fault to fix: lbo.sh request \"<the failing tests, and the log>\", then add <id> (a bug that came up in testing), with this check among its checks"
@@ -1936,14 +1962,15 @@ EOT
           finish_landing_first "$fid"
           if must_prove; then   # `manual` landing, or `land` had nothing to do; without a branch there is nothing to prove
             prove "$fid cannot leave LAND"
-            ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || { record_deferred "lbo/$fid/integration"; proof_note "lbo/$fid/integration"; }
+            at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)   # merged, and its branch deleted
+            record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
         fi
         at=""; [ "$cur" != LAND ] || at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)
         core gate --proved "$at" -- to "$next"; recipe "$next"
         ;;
       skip)
-        ! is_unattended || die "only the person can skip a step, and this session is unattended; do the step, or: lbo.sh park \"<reason>\""
+        ! is_unattended || die "only the person can skip a step, and this session is unattended; do the step, or: lbo.sh park \"<reason>\". $way_out"
         case ${2:-} in TESTS|REVIEW|DOCS) ;; *) die "usage: lbo.sh gate skip <TESTS|REVIEW|DOCS>   (only when the person said to skip it)" ;; esac
         core gate -- skip "$2"
         ;;
@@ -2049,7 +2076,7 @@ EOT
     if [ -z "$tip" ] || holds "$tip" HEAD || { [ "$want" = squash ] && [ "$(tree_of "$tip")" = "$(tree_of HEAD)" ]; }; then
       left=$(not_landed "$fid" "${tip:-HEAD}")
       [ -z "$left" ] || die "there is nothing to land on $int, but there is work that is not in it:$left. Commit it and merge it into $int, then land again"
-      prove "$fid cannot land"; [ -z "$tip" ] || record_deferred "$tip"
+      prove "$fid cannot land"; record_deferred "${tip:-HEAD}"
       after_landing "$fid" HEAD
       echo "nothing to land; go on with: lbo.sh gate next   ($here has everything of $fid: merged by hand, or it needed no change. There is no checkpoint, so nothing for rollback)"; exit 0
     fi
@@ -2121,7 +2148,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     cp=$(jq -c --arg id "$id" '(.items[] | select(.id == $id) | .checkpoint) // empty' "$bl" 2>/dev/null) || cp=""
     [ -n "$cp" ] || die "$id has no checkpoint: only a requirement landed with lbo.sh land (ff or squash) can be rolled back"
     case $how in revert|--reset|--done) ;; *) die "usage: lbo.sh rollback <id> [--reset | --done]" ;; esac
-    [ "$how" != --done ] || ! is_unattended || die "only the person can say that $id is undone (--done), and this session is unattended; go on with other work"
+    [ "$how" != --done ] || ! is_unattended || die "only the person can say that $id is undone (--done), and this session is unattended; go on with other work. $way_out"
     said=""; [ "$how" != --done ] || { said=1; how=revert; }
     look=". When the person sees that nothing of it is left: lbo.sh rollback $id --done"
     [ "$(jq -r --arg id "$id" '.items[] | select(.id == $id) | .status' "$bl")" != ROLLED_BACK ] || die "$id is ROLLED_BACK already"

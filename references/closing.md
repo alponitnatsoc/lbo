@@ -87,8 +87,10 @@ weighing the risk, never by counting lines:
 - What could the change break that its own tests do not see?
 
 When it may wait: `lbo.sh feature defer <number or text of the check> "<why>"`, before `VERIFY`; `feature defer none` takes it back. It is refused for a check in the
-`data_checks` of any item, for the proof of an acceptance line, while the item's `data_risk` is not stated, and when nothing would be left
-that tests the change. `lbo.sh feature check "<command>"` adds a narrower test. Not sure: ask; unattended: run it, or park the item and go on with others.
+`data_checks` of any item, for the proof of an acceptance line, while the item's `data_risk` is not stated, when nothing would be left
+that tests the change, and for a check that has failed on this content: that also ends an earlier deferral. `lbo.sh feature check "<command>"` adds
+a narrower test, which can then be named as a proof. A data risk you find while building: `lbo.sh backlog set <id>` with `checks`, `data_risk` and
+`data_checks`; those checks then have to pass before this landing. Not sure: ask; unattended: run it, or park the item and go on with others.
 
 The graph alone never picks the tests: an empty `tests` or `affected` result proves nothing. Search the tests for the names too.
 
@@ -96,7 +98,7 @@ The graph alone never picks the tests: an empty `tests` or `affected` result pro
 run and passed on the project's branch with those landings in it. Run it once for all of them when enough has piled up, when something could really be broken, or when nothing
 else is left to start. A git release alone is no reason. The same check passing in a later requirement counts when that one lands. One that fails is
 a fault: save it with `lbo.sh request`, and `add` it as a bug that came up in testing, with that check among its checks. Only the person can drop one
-(`lbo.sh deferred drop <n> "<why>"`), for a check that no longer exists.
+(`lbo.sh deferred drop <n> "<why>"`), for a check that no longer exists. "Its landing is not on this branch": the run counts only on the branch that has it.
 
 ## Running checks
 

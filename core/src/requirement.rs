@@ -12,7 +12,7 @@ use crate::args::{self, Args};
 use crate::decisions;
 use crate::folders::{Folders, git};
 use crate::intake::{check_checks, is_diffcheck};
-use crate::model::{self, Backlog, Board, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
+use crate::model::{self, Backlog, Board, Decision, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
@@ -45,7 +45,7 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
             return refuse(format!("{on_board} is not closed yet: lbo.sh close"));
         }
     }
-    let item = choose(&backlog, wanted)?.clone();
+    let item = choose(&backlog, &decisions::all(folders)?, wanted)?.clone();
     refuse_without_proof(&item)?;
     if args.option("check").is_some() {
         let _ = writeln!(out, "{}", item.id); // lbo.sh does git work for this item before it is started
@@ -96,18 +96,34 @@ pub const ACCEPT_FORM: &str = r#"{"text": "what a person can see", "proof": "<on
 
 /// Without a check or an acceptance line nothing could ever show that it is finished.
 fn refuse_without_proof(item: &Item) -> Result<(), Failure> {
-    if !item.checks.is_empty() || !item.accept_lines().is_empty() {
+    if item.has_proof() {
         return Ok(());
     }
     let id = &item.id;
     refuse(format!("{id} has no checks and no acceptance list, so nothing could show that it is finished. Add them first: lbo.sh backlog set {id} '{{\"checks\": [\"<command>\"], \"accept\": [{ACCEPT_FORM}]}}'"))
 }
 
-fn choose<'a>(backlog: &'a Backlog, wanted: Option<&str>) -> Result<&'a Item, Failure> {
+/// Whether `next` starts this item by itself: nothing holds it back, something can show that it is finished, and the person has
+/// no open question about it. A run goes on while there is one.
+pub fn is_startable(backlog: &Backlog, decisions: &[Decision], item: &Item) -> bool {
+    backlog.can_start(item) && item.has_proof() && decisions::open_questions(decisions, &item.id).is_empty()
+}
+
+fn choose<'a>(backlog: &'a Backlog, decisions: &[Decision], wanted: Option<&str>) -> Result<&'a Item, Failure> {
     let Some(id) = wanted else {
-        return backlog.items.iter().find(|item| backlog.can_start(item)).ok_or_else(|| {
+        return backlog.items.iter().find(|item| is_startable(backlog, decisions, item)).ok_or_else(|| {
             let waiting = backlog.items.iter().filter(|item| item.status == Some(ItemStatus::Pending));
-            let why: Vec<String> = waiting.map(|item| format!("{} waits on {}", item.id, backlog.missing_deps(item).join(", "))).collect();
+            let why = |item: &Item| {
+                let (id, missing, open) = (&item.id, backlog.missing_deps(item), decisions::open_questions(decisions, &item.id));
+                if !missing.is_empty() {
+                    format!("{id} waits on {}", missing.join(", "))
+                } else if !open.is_empty() {
+                    format!("{id} waits for the person's answer to {} (lbo.sh decisions open)", open.join(", "))
+                } else {
+                    refuse_without_proof(item).err().map_or(String::new(), |refusal| refusal.message)
+                }
+            };
+            let why: Vec<String> = waiting.map(why).collect();
             let why = if why.is_empty() { "nothing is PENDING".to_string() } else { why.join("; ") };
             Failure::new(1, format!("no item can start: {why}"))
         });
@@ -137,7 +153,10 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
     match words.as_slice() {
         ["defer", "none"] => board.feature.deferred.clear(),
         ["defer", check, why] if !why.trim().is_empty() => {
-            let check = defer(folders, &mut board, &id, check)?;
+            if args.option("unattended").is_some() && decisions::is_declined(&decisions::all(folders)?, &format!("{id}-defer")) {
+                return refuse(format!("the person said no to {id}-defer (lbo.sh decisions {id}), so its checks run before landing{}", args.way_out()));
+            }
+            let check = defer(folders, args, &mut board, &id, check)?;
             let mut entry = decisions::entry(folders, &board, &format!("{id}-defer"), Seconds::now());
             entry.by = Some("orchestrator".to_string());
             entry.question = Some("Which checks may wait for the full run of the batch?".to_string());
@@ -157,6 +176,12 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
             check_checks(folders, &id, &[check.to_string()])?;
             if !board.feature.checks.iter().any(|known| known == check) {
                 board.feature.checks.push(check.to_string());
+            }
+            // The item has it too, so that it can be named as the proof of an acceptance line.
+            let mut backlog = Backlog::read(folders)?.unwrap_or_default();
+            if let Some(item) = backlog.item_mut(&id).filter(|item| !item.checks.iter().any(|known| known == check)) {
+                item.checks.push(check.to_string());
+                change = change.json(folders.backlog(), &backlog)?;
             }
             let _ = writeln!(said, "  check {}: {check}", board.feature.checks.len());
         }
@@ -178,13 +203,20 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
 
 /// Marks a check of the active requirement as one that waits for the full run. The orchestrator weighs the risk; what is
 /// refused here may never wait, whatever it thinks.
-fn defer(folders: &Folders, board: &mut Board, id: &str, wanted: &str) -> Result<String, Failure> {
+fn defer(folders: &Folders, args: &Args, board: &mut Board, id: &str, wanted: &str) -> Result<String, Failure> {
     let checks = &board.feature.checks;
     let by_number = wanted.parse::<usize>().ok().and_then(|n| checks.get(n.checked_sub(1)?));
     let Some(check) = by_number.or(checks.iter().find(|check| *check == wanted)).cloned() else {
         let list: Vec<String> = checks.iter().enumerate().map(|(at, check)| format!("\n  {} {check}", at + 1)).collect();
         return refuse(format!("{id} has no check {wanted}. Its checks:{}", list.concat()));
     };
+    let failed: Vec<String> = args.option("failed").map_or(Ok(Vec::new()), |list| model::parse(list.as_bytes(), "--failed"))?;
+    if failed.contains(&check) {
+        return refuse(format!(
+            "this check has FAILED on the content that is there now, so it cannot wait: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails \
+             in it failed before {id} too: ask the person (unattended: the Decider, with the id {id}-checks), then: lbo.sh decide --by person {id}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
+        ));
+    }
     if is_diffcheck(&check) {
         return refuse("diffcheck takes no time and always counts; it cannot wait");
     }
@@ -324,11 +356,13 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     let mut status = LoopStatus::Done;
     if board.run.autonomy.as_deref() == Some("decide") {
         let requests = requests_to_add(folders, &backlog)?;
-        if backlog.items.iter().any(|item| backlog.can_start(item)) || !requests.is_empty() || args.option("not-run").is_some() {
+        let decisions = decisions::all(folders)?;
+        if backlog.items.iter().any(|item| is_startable(&backlog, &decisions, item)) || !requests.is_empty() || args.option("not-run").is_some() {
             status = LoopStatus::Run;
         }
         let with = |status: ItemStatus| -> Vec<&str> { backlog.items.iter().filter(|item| item.status.as_ref() == Some(&status)).map(|item| item.id.as_str()).collect() };
-        let notes = [("parked", with(ItemStatus::Parked)), ("partial", with(ItemStatus::Partial))];
+        let unproven = backlog.items.iter().filter(|item| backlog.can_start(item) && !item.has_proof()).map(|item| item.id.as_str()).collect();
+        let notes = [("parked", with(ItemStatus::Parked)), ("partial", with(ItemStatus::Partial)), ("cannot start, no checks and no acceptance list", unproven)];
         let mut notes: Vec<String> = notes.iter().filter(|(_, ids)| !ids.is_empty()).map(|(what, ids)| format!("{what}: {}", ids.join(" "))).collect();
         notes.extend(args.option("not-passed").map(|checks| format!("deferred, not passed: {checks}")));
         board.run.note = Some(notes.join("; "));
@@ -352,11 +386,16 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
     let met: Vec<usize> = args.option("met").unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
     let decisions = decisions::all(folders)?;
     let began = amount(&board.feature.started_at).unwrap_or(0.0);
-    let is_confirmed = |id: &str| decisions::latest(&decisions, id).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began);
+    // A yes belongs to the text the person said it to. The number of a line changes when the list does.
+    let of_lines = format!("{}-line-", item.id);
+    let is_confirmed = |text: &str| {
+        let about = |said: &&Decision| said.id.as_deref().is_some_and(|id| id.starts_with(&of_lines)) && said.other.get("line").and_then(Value::as_str) == Some(text);
+        decisions.iter().rev().find(about).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began)
+    };
     let mut missing = Vec::new();
     for (at, line) in item.accept_lines().into_iter().enumerate() {
         let id = format!("{}-line-{}", item.id, at + 1);
-        if met.contains(&(at + 1)) || is_confirmed(&id) {
+        if met.contains(&(at + 1)) || is_confirmed(&line.text) {
             continue;
         }
         let why = match line.proof.as_deref() {

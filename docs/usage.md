@@ -44,10 +44,10 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `backlog set <id> <JSON>`, `backlog project <JSON>` | Change an item's settings (size, tags, roles, checks ...), or the project's (`land`, `roles`, `docs`, [`clean_repo`, `has_users`](setup.md#settings)). `null` removes a setting. Status and results are not set this way |
 | `backlog requeue <id>` | Let a `PARKED` or `ROLLED_BACK` requirement start again: back to `PENDING`. Refuses one that was parked after it had landed: `rollback` it first. The next `next` goes on from its earlier work, see there |
 | `backlog partial <id> "<missing>"` | Mark a `DONE` requirement as `PARTIAL`, because something of it is missing; see [`PARTIAL`](#partial) |
-| `next [id]` | Start a requirement: the first that can start, or the one named. Marks it `ACTIVE` and puts it on the board with its base commit, files and checks. Refuses while another is on the board, and an item with neither checks nor an acceptance list. A step that is running for a later requirement, such as its Analyst, goes on. A requeued requirement continues on its branch, brought up to date with what you have checked out; if the two conflict it starts again and the old work stays on `lbo-old/<id>/`. Its tasks are planned again |
+| `next [id]` | Start a requirement: the first that can start, or the one named. Marks it `ACTIVE` and puts it on the board with its base commit, files and checks. Without an id it passes over one that you have an open question about. Refuses while another is on the board, and an item with neither checks nor an acceptance list. A step that is running for a later requirement, such as its Analyst, goes on. A requeued requirement continues on its branch, brought up to date with what you have checked out; if the two conflict it starts again and the old work stays on `lbo-old/<id>/`. Its tasks are planned again |
 | `tasks <JSON>`, `tasks drop <id>` | Put task rows on the board, or replace unfinished ones; fills in a missing estimate and says which task is too big. Refuses ids that git or a Mac cannot keep apart, and brace lists (`{a,b}`) in write paths. Take an unfinished task off |
 | `feature path <serial or parallel>`, `feature baseline "<test>" ...` | How the active requirement's tasks run; tests that failed before it |
-| `feature defer <check> "<why>"`, `feature check "<command>"` | Leave a slow check of the active requirement for a later full run (`feature defer none` takes it back); add a narrower check. Checks that protect data are never left for later |
+| `feature defer <check> "<why>"`, `feature check "<command>"` | Leave a slow check of the active requirement for a later full run (`feature defer none` takes it back); add a narrower check. Checks that protect data, and checks that have failed on this content, are never left for later |
 | `deferred` | The checks that landings left for later and that have not passed yet, with the commands that run them. `status` and `report` show them too. `deferred drop <n> "<why>"` is yours alone, for a check that no longer exists |
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
@@ -102,7 +102,7 @@ Each line of a requirement's acceptance list names its proof: one of its checks,
 passed on the content that landed. When one has no proof, the requirement is `PARTIAL`, and `lbo status` lists what is missing. Its code is in your
 branch and `rollback` works, but requirements that depend on it wait. It becomes `DONE` when
 
-- you confirm the line: `lbo decide --by person <id of the line> "<question>" "APPROVE" "<why>"`, or
+- you confirm the line: `lbo decide --by person <id of the line> "<question>" "APPROVE" "<why>"`. Your yes belongs to the text of the line, which the command repeats, or
 - a new requirement that says `"completes": "<id>"` is finished.
 
 This shows that a proof exists, not that it is a good one.

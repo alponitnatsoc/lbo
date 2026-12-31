@@ -105,11 +105,11 @@ pub fn waiting_requests(folders: &Folders, backlog: &Backlog) -> Vec<String> {
     ids
 }
 
-/// The waiting requests that an unattended run can go on with: one with an open question for the person is set aside.
+/// The waiting requests that an unattended run can go on with: one with an open question for the person, or that they declined, is set aside.
 pub fn requests_to_add(folders: &Folders, backlog: &Backlog) -> Result<Vec<String>, Failure> {
     let decisions = decisions::all(folders)?;
     let mut ids = waiting_requests(folders, backlog);
-    ids.retain(|id| decisions::open_questions(&decisions, id).is_empty());
+    ids.retain(|id| decisions::open_questions(&decisions, id).is_empty() && !decisions::is_declined(&decisions, &format!("{id}-accept")));
     Ok(ids)
 }
 

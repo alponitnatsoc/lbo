@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::Failure;
 use crate::args::{Args, file_text};
@@ -30,7 +30,22 @@ pub fn open_questions(decisions: &[Decision], requirement: &str) -> Vec<String> 
     open
 }
 
-/// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place.
+/// Whether the last word on this id is the person's, and no yes.
+pub fn is_declined(decisions: &[Decision], id: &str) -> bool {
+    latest(decisions, id).is_some_and(|last| last.is_by_person() && !last.is_yes() && !last.waits_for_person())
+}
+
+/// The acceptance line that `<item>-line-<n>` names: a yes belongs to its text, because lines can move.
+fn line_named(backlog: &Backlog, id: &str) -> Option<String> {
+    backlog.items.iter().find_map(|item| {
+        let at: usize = id.strip_prefix(item.id.as_str())?.strip_prefix("-line-")?.parse().ok()?;
+        let missing = item.missing.iter().find(|missing| missing.id == id).map(|missing| missing.text.clone());
+        missing.or_else(|| Some(item.accept_lines().get(at.checked_sub(1)?)?.text.clone()))
+    })
+}
+
+/// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place, and what
+/// they have answered is not decided again.
 fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Result<(), Failure> {
     if args.option("unattended").is_none() {
         return Ok(());
@@ -40,11 +55,19 @@ fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Re
     if !["orchestrator", "decider"].contains(&by) {
         return Err(Failure::new(1, format!(
             "this session is unattended, so it cannot record a yes as --by {by}. A decision you may take: without --by, with its reason. \
-             What only the person can decide: lbo.sh decide {id} \"<question>\" \"ASK: <question>\" \"<why>\", set it aside and go on with other work"
+             What only the person can decide: lbo.sh decide {id} \"<question>\" \"ASK: <question>\" \"<why>\", set it aside and go on with other work{}", args.way_out()
         )));
     }
-    if latest(&all(folders)?, id).is_some_and(Decision::waits_for_person) && !entry.waits_for_person() {
-        return Err(Failure::new(1, format!("{id} waits for the person's own answer (lbo.sh decisions open); an unattended session cannot give it")));
+    let decisions = all(folders)?;
+    let Some(last) = latest(&decisions, id) else { return Ok(()) };
+    if last.waits_for_person() && !entry.waits_for_person() {
+        return Err(Failure::new(1, format!("{id} waits for the person's own answer (lbo.sh decisions open); an unattended session cannot give it{}", args.way_out())));
+    }
+    if last.is_by_person() && !entry.decision.starts_with("ASK") {
+        return Err(Failure::new(1, format!(
+            "the person has answered {id}: \"{}\". An unattended session goes by that; it can only ask again: lbo.sh decide {id} \"<question>\" \"ASK: <question>\" \"<why>\"{}",
+            last.decision, args.way_out()
+        )));
     }
     Ok(())
 }
@@ -70,15 +93,26 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     refuse_in_their_place(folders, args, &entry)?;
     let mut change = Change::default();
     let mut settled = String::new();
-    if entry.is_by_person() && entry.is_yes() && let Some(mut backlog) = Backlog::read(folders)? {
+    let backlog = Backlog::read(folders)?;
+    if let Some(line) = backlog.as_ref().and_then(|backlog| line_named(backlog, id)) {
+        if entry.is_by_person() && entry.is_yes() {
+            let _ = writeln!(settled, "  confirms: {line}");
+        }
+        entry.other.insert("line".to_string(), Value::String(line));
+    }
+    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
+    if entry.is_by_person() && !entry.is_yes() && !entry.waits_for_person() && needs_a_yes {
+        settled.push_str("  counts as a no: a yes begins with APPROVE\n");
+    }
+    if entry.is_by_person() && entry.is_yes() && let Some(mut backlog) = backlog {
         let waits = |item: &&mut model::Item| item.status == Some(ItemStatus::Partial) && item.missing.iter().any(|missing| missing.id == *id);
         if let Some(item) = backlog.items.iter_mut().find(waits) {
             item.missing.retain(|missing| missing.id != *id);
             if item.missing.is_empty() {
                 item.status = Some(ItemStatus::Done);
-                settled = format!("{} is DONE: nothing is missing any more\n", item.id);
+                let _ = writeln!(settled, "{} is DONE: nothing is missing any more", item.id);
             } else {
-                settled = format!("{} stays PARTIAL: {} more missing\n", item.id, item.missing.len());
+                let _ = writeln!(settled, "{} stays PARTIAL: {} more missing", item.id, item.missing.len());
             }
             change = change.json(folders.backlog(), &backlog)?;
         }

@@ -92,7 +92,7 @@ lbo-loop claude 200 --unattended
   recovered, production, privacy or your users; and new requirements. The loop shows the question in its terminal at once, sets that
   requirement aside and continues with other work. You can answer from another terminal at any time.
 - **What it approves in your name is marked.** It may accept a bug, or something that came up in testing, with a clear cause and effect. `status`,
-  `report` and `decisions` show that it was not you, and why. A session of the loop cannot record a yes as yours.
+  `report` and `decisions` show that it was not you, and why. A session of the loop cannot record a yes as yours, and it never decides against an answer you gave: it can only ask again.
 - **Slow tests can wait, but are not forgotten.** A small change may land on its own tests. What was left for later is listed until it has passed,
   and the run cannot end as finished before those checks have run. Checks that protect data always run before landing.
 - **No outside content:** loop sessions run without web search, web fetch or connectors (mail,

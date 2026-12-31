@@ -265,8 +265,10 @@ LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattende
 echo '{"land":"squash","items":[]}' > "$P/backlog.json"; [ -f "$P/map.json" ] && cp "$P/map.json" "$T/map.keep"; echo '{"objectives":[]}' > "$P/map.json"
 LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended 2>&1 | grep -q 'needs a project map with objectives' || fail "--unattended should need objectives"
 echo '{"objectives":[{"id":"O1","text":"o"}]}' > "$P/map.json"
-LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended >/dev/null 2>&1 || true
-[ "$(jq -r .loop.autonomy "$P/board.json")" = decide ] || fail "--unattended should set loop.autonomy to decide"
+printf '#!/usr/bin/env bash\njq -r .loop.autonomy "%s" > "%s"\n' "$P/board.json" "$T/autonomy" > "$T/look"; chmod +x "$T/look"   # as the session finds it
+LBO_CMD=$T/look LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended >/dev/null 2>&1 || true
+[ "$(cat "$T/autonomy")" = decide ] || fail "--unattended should set loop.autonomy to decide"
+[ "$(jq -r .loop.autonomy "$P/board.json")" = halt ] || fail "after the run a person is there again"
 cp "$T/board.keep" "$P/board.json"; rm -f "$P/backlog.json" "$P/map.json"
 [ -f "$T/backlog.keep" ] && cp "$T/backlog.keep" "$P/backlog.json"; [ -f "$T/map.keep" ] && cp "$T/map.keep" "$P/map.json"
 jq '.loop.status = "HALT" | .loop.note = "wrapper halt: 0 failed runs, 3 runs with no board change"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"

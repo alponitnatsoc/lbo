@@ -216,8 +216,8 @@ ask() {  # prints questions that a session has asked since the last look; `watch
     | "loop: A QUESTION FOR YOU, \(.id): \(.question)\n  -> \(.decision)\n  why: \(.why)\n  The run goes on with other work. Your answer, now or later, from another terminal in this repository; a yes begins with APPROVE:\n  \($l) decide --by person \(.id) \"<question>\" \"<answer>\" \"<why>\""' "$log" 2>/dev/null
   jq -n '[inputs] | length' "$log" > "$SHOWN" 2>/dev/null
 }
-left_behind() {  # however the run ends: checks that it deferred and that have not passed, and questions still open
-  local out
+left_behind() {  # however the run ends, unless it is killed: the board no longer says that nobody is there. Then checks that it deferred and that have not passed, and questions still open
+  local out; clock; "$HERE/lbo.sh" loop mode interactive >/dev/null; rm -f "$DRIVER"
   out=$("$HERE/lbo.sh" deferred 2>/dev/null); case $out in ''|"nothing is deferred"*) ;; *) echo "loop: $out" ;; esac
   out=$("$HERE/lbo.sh" decisions open 2>/dev/null); case $out in ''|"no decisions"*) ;; *) echo "loop: $out" ;; esac
 }
@@ -293,6 +293,8 @@ if is_relay; then
     echo "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY" >&2; exit 2
   fi
 fi
+DRIVER=$S/logs/loop-driver; echo "$$|$(LC_ALL=C ps -o lstart= -p $$ 2>/dev/null | xargs)" > "$DRIVER"   # lbo.sh asks whether this process still runs
+trap 'rm -f "$DRIVER"' EXIT
 setl begin "$RUNTIME" "$AUTONOMY" || exit 2   # also clears a halt this wrapper set in an earlier run
 trap left_behind EXIT
 "$HERE/lbo.sh" decisions open 2>/dev/null | grep -v '^no decisions' | sed '1s/^/loop: /'; jq -n '[inputs] | length' "$S/decisions.jsonl" > "$SHOWN" 2>/dev/null

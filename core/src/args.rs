@@ -36,6 +36,12 @@ impl Args {
         self.options.get(name).map(String::as_str).filter(|value| !value.is_empty())
     }
 
+    /// Added to each refusal in an unattended session: what a person can do who is there after all. lbo.sh knows how it
+    /// recognised the session, and says so in the option.
+    pub fn way_out(&self) -> String {
+        self.option("unattended").map_or(String::new(), |way| format!(". {way}"))
+    }
+
     pub fn number(&self, name: &str) -> Result<Option<f64>, Failure> {
         let parse = |text: &str| text.parse().map_err(|_| Failure::new(1, format!("--{name}: '{text}' is not a number")));
         self.option(name).filter(|text| *text != "null").map(parse).transpose()

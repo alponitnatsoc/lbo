@@ -553,7 +553,8 @@ t_loop_between_runs() {
   ok loop halt "ask first"; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "HALT" and .note == "ask first"'
   edit backlog.json '.items |= map(.status = "PARKED")'; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "DONE" and .note == "nothing"'
   ok request "a wish"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "DONE"'; ok loop begin claude decide; is "$S/board.json" '.loop.status == "RUN"'
-  ok loop mode auto; is "$S/board.json" '.loop.autonomy == "decide"'; ok loop mode interactive; is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
+  (export LBO_LOOP_SESSION=1; "$L" loop mode auto) > /dev/null; is "$S/board.json" '.loop.autonomy == "decide"'
+  ok loop mode auto; is "$S/board.json" '.loop | .mode == "auto" and .autonomy == "halt"'; ok loop begin claude decide; ok loop mode interactive; is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
 }
 t_small_wait() {   # a time that is not ahead is refused, and does not wake the ledger
   working; local now; now=$(date +%s); no "seconds since 1970" loop wait 300; no "seconds since 1970" loop wait $((now - 5)); no "seconds since 1970" loop wait $((now + 9 * 86400))
@@ -1766,8 +1767,10 @@ t_unattended_yes() {   # a session of the loop, or one that goes on as an unatte
   ok_alone decide R01-files q "APPROVE it" "only a fixture"; says "in the person's name, not their own yes"; is <(tail -1 "$S/decisions.jsonl") '.by == "orchestrator"'
   no_alone "only the person can skip" gate skip DOCS; no_alone "needs the person's yes" backlog import '[{"id":"R08","title":"x"}]'
   landed_early ff; no_alone "only the person can say" rollback R01 --done; proving
-  # started by hand, without the variable: known by the board, or by the driver among its parents
-  ok loop begin claude decide; checks=$((checks + 1)); ! "$L" decide --by person R01-files q APPROVE w > "$T/out" 2>&1 < /dev/null || fail "an unattended board should refuse it"; ok loop mode interactive; ok decide --by person R01-files q APPROVE w
+  # a session that does not pass the variable on: known by the board while the driver runs, or by the driver among its parents
+  ok loop begin claude decide; ok decide --by person R01-files q APPROVE w < /dev/null   # what an earlier run left says nothing
+  sleep 60 & echo "$!|$(LC_ALL=C ps -o lstart= -p $! | xargs)" > "$S/logs/loop-driver"; no "in a terminal of their own. lbo-loop (process $!) works on this project now" decide --by person R01-files q APPROVE w < /dev/null
+  no "in a terminal of their own" gate skip DOCS < /dev/null; no "in a terminal of their own" backlog import '[{"id":"R08","title":"x"}]' < /dev/null; checks=$((checks + 1)); ! "$L" decide --by person R01-files q APPROVE w > "$T/out" 2>&1 < /dev/null || fail "an unattended board should refuse it"; kill -9 $!; wait $! 2> /dev/null || true; ok decide --by person R01-files q APPROVE w < /dev/null; rm "$S/logs/loop-driver"
   printf '#!/usr/bin/env bash\n"$@"; exit\n' > "$T/lbo-loop"; chmod +x "$T/lbo-loop"; checks=$((checks + 1)); ! bash "$T/lbo-loop" "$L" decide --by person R01-files q APPROVE w > "$T/out" 2>&1 || fail "a child of the driver should be refused"
   # what waits for the person is not answered in their place, by the Decider either
   ok_alone decide R01-price "free?" "ASK: free or paid?" money; no_alone "waits for the person's own answer" decide R01-price "free?" free cheap; ok_alone decide R01-price "free?" "PARK" money
@@ -1790,7 +1793,9 @@ t_accept_delegated() {   # an agent confirms a bug in the person's name, and eve
     bug "$x"; no_alone "so the person decides" accept R05 --delegated why; no "so the person decides" accept R05 --delegated why
   done
   bug; ok_alone decide R05-accept "build it?" "ASK: build it?" why; no_alone "waits for the person's own answer" accept R05 --delegated why
-  ok decide --by person R05-accept "build it?" "later" why; bug '.item.delegated = {by: "person", why: "forged"}'; ok_alone accept R05 --delegated "the total was wrong"
+  ok decide --by person R05-accept "build it?" "No, do not build this" why; says "counts as a no"; no_alone "it was no yes" accept R05 --delegated why; no "it was no yes" accept R05 --delegated why
+  no_alone "the person has answered R05-accept" decide R05-accept q APPROVE why; no_alone "the person has answered R05-accept" decide R05-accept q "PARK" why; ok_alone decide R05-accept q "ASK: really not?" why; no_alone "waits for the person's own answer" accept R05 --delegated why
+  ok decide --by person R05-accept "build it?" "APPROVE" why; bug '.item.delegated = {by: "person", why: "forged"}'; ok_alone accept R05 --delegated "the total was wrong"
   is "$S/backlog.json" '.items[-1].delegated | .by == "orchestrator" and .why == "the total was wrong"'; is <(tail -1 "$S/decisions.jsonl") '.id == "R05-accept" and .req == "R05" and .by == "orchestrator"'
   listed yes "(approved in your name by orchestrator: the total was wrong)"; ok decisions; says "in your name, by orchestrator  R05-accept"; no "cannot be set" backlog set R05 '{"delegated":null}'
   # the person's own yes, from their terminal while the run goes on; only for the draft as it was then
@@ -1818,24 +1823,26 @@ t_accept_proof() {   # each acceptance line names its proof and where a user sta
 }
 t_next_proof() {   # an item that nothing could prove does not start; doctor names it before
   fresh; ok backlog import '[{"id":"R01","title":"one"},{"id":"R02","title":"two","checks":["true"],"accept":["old form"]}]'; "$L" doctor > "$T/out" 2>&1 || true; says "no checks and no acceptance list: R01 "; says "acceptance lines without a proof: R02 "
-  no "R01 has no checks and no acceptance list" next; no "R01 has no checks" next R01; ok backlog set R01 '{"accept":[{"text":"seen","proof":"person","control":"none"}]}'; ok next R01; no_says "name no proof"; ok park why; ok next R02; says "1 acceptance lines name no proof"
+  ok next; says "ACTIVE R02"; ok park why; edit backlog.json '.items[1].status = "PENDING"'; no "R01 has no checks" next R01
+  ok decide R02-price "free?" "ASK: free or paid?" why; no "R02 waits for the person's answer to R02-price" next; says "R01 has no checks and no acceptance list"; ok decide --by person R02-price "free?" free why; ok backlog set R01 '{"accept":[{"text":"seen","proof":"person","control":"none"}]}'; ok next R01; no_says "name no proof"; ok park why; ok next R02; says "1 acceptance lines name no proof"
 }
+one_check() { edit board.json '.feature.checks |= .[:1]'; }   # as when the second one was found after landing
 lines() { jq -n --arg c "$CHECK" --arg s "$SLOW" '{checks: [$c, $s], accept: [{text: "file", proof: $c, control: "none"}, {text: "slow", proof: $s, control: "none"}, {text: "looks good", proof: "person", control: "menu"}]}'; }
 t_partial() {   # line by line, on what landed; what depends on it waits, and it is treated as landed everywhere else
   local how
   for how in $LAND_WAYS; do
-    proving; way $how; ok backlog set R01 "$(lines)"; ok backlog set R02 '{"deps":["R01"]}'; ok exec check-1 "$CHECK"; ok "${LAND[@]}"; [ $how = manual ] || ok gate next; ok gate; says "R01-line-3: looks good"; no_says "R01-line-1"
+    proving; way $how; ok backlog set R01 "$(lines)"; one_check; ok backlog set R02 '{"deps":["R01"]}'; ok exec check-1 "$CHECK"; ok "${LAND[@]}"; [ $how = manual ] || ok gate next; ok gate; says "R01-line-3: looks good"; no_says "R01-line-1"
     ok close; says "item PARTIAL"; says "missing R01-line-2: slow (not passed on what landed: $SLOW)"; is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and [.missing[].id] == ["R01-line-2", "R01-line-3"]'
     listed yes "missing R01-line-3: looks good (the person has not confirmed it)"; no "R02 waits on R01 (PARTIAL)" next R02; no "no item can start" next; no "R01 is PARTIAL" next R01; no "PARTIAL" backlog requeue R01
     ok decide R01-line-2 "ok?" APPROVE "not the person"; is "$S/backlog.json" '.items[0].missing | length == 2'; ok decide --by person R01-line-2 "ok?" "no" w; ok decide --by person R01-line-2 "ok?" APPROVE seen; says "R01 stays PARTIAL: 1 more missing"
     ok decide --by person R01-line-3 "ok?" APPROVE seen; says "R01 is DONE"; listed no "PARTIAL"; ok next R02
   done
   # confirmed before closing, and everything passed: DONE at once. A yes from an earlier build does not count
-  proving; ok backlog set R01 "$(lines)"; ok exec check-1 "$CHECK"; ok exec check-2 "$SLOW"; ok decide --by person R01-line-3 "ok?" APPROVE seen; ok land squash one; ok gate next; ok close; says "item DONE"
+  proving; ok backlog set R01 "$(lines)"; one_check; ok exec check-1 "$CHECK"; ok exec check-2 "$SLOW"; ok decide --by person R01-line-3 "ok?" APPROVE seen; ok land squash one; ok gate next; ok close; says "item DONE"
   ok rollback R01; ok backlog requeue R01; ok next R01; edit board.json '.feature.gate = "CLOSED" | .feature.started_at += 9'; ok close; is "$S/backlog.json" '.items[0].missing | map(.id) | index("R01-line-3") != null'
 }
 t_partial_landed() {   # rollback, report, reverify, update and park treat a PARTIAL item as one that has landed
-  proving; ok backlog set R01 "$(lines)"; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok close; "$L" report > "$T/out" || true; says "checkpoints (lbo.sh rollback <id>): R01"; says "partial  R01: landed, not finished"
+  proving; ok backlog set R01 "$(lines)"; one_check; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok close; "$L" report > "$T/out" || true; says "checkpoints (lbo.sh rollback <id>): R01"; says "partial  R01: landed, not finished"
   ok backlog set R02 '{"reverify":["R01"],"checks":["true"]}'; ok next R02; is "$S/board.json" ".feature.checks == [\"true\", \"$CHECK\", \"$SLOW\"]"; ok park why
   bug '.effects = [{id: "R01", action: "update", why: "w"}]'; ok accept R05; is "$S/backlog.json" '.items[0].status == "PARTIAL"'
   stops undone rollback R01; "$L" doctor > "$T/out" 2>&1 || true; says "UNFINISHED: nothing of R01"; ok rollback R01; is "$S/backlog.json" '.items[0] | .status == "ROLLED_BACK" and (has("missing") | not)'
@@ -1857,6 +1864,79 @@ t_partial_old_state() {   # boards and backlogs of 0.8.1 and 0.9.0 load, and not
   # built by 0.9.0 and closed by this version: its lines name no proof, so it is PARTIAL and says so
   proving; edit backlog.json '.items[0].accept = ["a"]'; edit board.json 'del(.feature.started_at)'; ok exec check-1 "$CHECK"; ok land ff; edit board.json '.feature.gate = "CLOSED"'; ok decide --by person R01-line-1 "ok?" APPROVE seen; ok close; says "item DONE"
 }
+t_data_checks_land() {   # what protects data has passed on what lands, whatever the board, a deferral or an agent's yes says
+  local how data; data=$(jq -n --arg c "$CHECK" --arg s "$SLOW" '{checks: [$c, $s], data_risk: "all notes", data_checks: [$s]}')
+  for how in $LAND_WAYS; do
+    risky; way $how; ok feature defer 2 "only texts"; ok exec check-1 "$CHECK"; ok backlog set R01 "$data"; is "$S/board.json" '.feature | has("deferred") | not'
+    edit board.json ".feature.deferred = [\"$SLOW\"]"; no "it never ran on this content" "${LAND[@]}"; ok exec check-2 "$SLOW"; lands   # also with a board that still says so
+    proving; way $how; ok exec check-1 "$CHECK"; ok backlog set R01 "$data"; says "also a check of the work that is going on: $SLOW"
+    edit board.json '.feature.checks |= .[:1]'; no "slow suite" "${LAND[@]}"; ok exec check-2 "$SLOW"; lands
+  done
+  risky; ok feature defer 2 why; ok backlog set R02 "$data"; ok exec check-1 "$CHECK"; no "slow suite" land ff   # a check that protects the data of another item
+  # an agent's yes for "it failed before too" does not cover it; the person's does
+  proving; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; put "$I" slow-fault x fault; edit board.json '.feature.writes += ["slow-fault"]'; ok exec check-1 "$CHECK"; no "" exec check-2 "$SLOW"
+  ok decide R01-checks q APPROVE "failed before"; no "only the person's own yes counts" land ff; ok decide --by person R01-checks q APPROVE "failed before"; ok land ff
+  # merged by hand and its branch deleted
+  proving; way manual; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; git merge -q lbo/R01/integration; git worktree remove --force "$I"; git branch -qD lbo/R01/integration; no "slow suite" gate next
+  ok wt _int; same "$(git rev-parse HEAD)" "$(git -C "$I" rev-parse HEAD)" "the content to prove"; ok exec check-1 "$CHECK"; ok exec check-2 "$SLOW"; ok gate next
+}
+t_defer_failed() {   # a check that has failed on this content does not wait, whether it was deferred before or after
+  local before; for before in yes no; do
+    risky; put "$I" slow-fault x fault; edit board.json '.feature.writes += ["slow-fault"]'; [ $before = no ] || ok feature defer 2 why; ok exec check-1 "$CHECK"; no "" exec check-2 "$SLOW"
+    [ $before = yes ] || no "it cannot wait" feature defer 2 why; [ $before = yes ] || no "it cannot wait" feature defer "$SLOW" why
+    no "it FAILED on this content" land ff; ok brief gate verifier; ! grep -q "Deferred to a full run" "$(cat "$T/out")" || fail "the brief should not call it deferred"
+  done
+  git -C "$I" rm -q slow-fault; git -C "$I" commit -qm fixed; ok feature defer 2 why; ok exec check-1 "$CHECK"; ok land ff   # other content: it may wait again
+  risky; ok decide --by person R01-defer "may it wait?" "No, run it" why; no_alone "the person said no" feature defer 2 why; ok feature defer 2 why
+}
+t_unattended_overrule() {   # after the person's answer an agent only asks again
+  proving; put "$I" other.x o other; ok exec check-1 "$CHECK"; ok decide --by person R01-files "may it?" "No, put it back" w; no_alone "the person has answered R01-files" decide R01-files q APPROVE w; no "outside its allowed paths" land ff
+  ok start R01-files decider; printf 'Decision: APPROVE\nLimit: none\nwhy\n' > "$S/findings/decision-R01-files.md"; no_alone "the person has answered R01-files" finish R01-files decider DONE; ok finish R01-files decider FAILED
+}
+t_delegated_revision() {   # a revision in the person's name takes nothing away either
+  local x old='{"status":"NEEDS_UPDATE","data_risk":"none","other_risk":"none","checks":["true"],"accept":[{"text":"it works","proof":"true","control":"none"}]}'
+  for x in '.accept += [{"text":"my notes stay","proof":"person","control":"none"}]' '.data_risk = "all notes"' '.deps = ["R02"]' '.data_checks = ["true"]' '.accept[0].proof = "person"'; do
+    fresh; ok backlog import "$ITEMS"; edit backlog.json ".items += [($old | $x) + {id: \"R05\", title: \"five\"}]"; bug; no_alone "is in the backlog already, and with this draft" accept R05 --delegated why
+  done
+  fresh; ok backlog import "$ITEMS"; edit backlog.json ".items += [$old + {id: \"R05\", title: \"five\"}]"; bug; ok_alone accept R05 --delegated why
+  ok backlog set R03 '{"deps":["R02"]}'; no_alone "no longer wait for R02" backlog set R03 '{"deps":[]}'; ok backlog set R03 '{"deps":[]}'
+}
+t_after_the_loop() {   # when lbo-loop has ended, also by kill -9, the next session has a person in it again
+  local end pid
+  for end in EXIT -TERM -9; do
+    fresh; ok backlog import "$ITEMS"; ok backlog project '{"land":"squash"}'; echo '{"objectives":["o"]}' > "$S/map.json"; printf '#!/bin/sh\ntouch "%s/began"\n[ %s = EXIT ] || exec sleep 3\n' "$T" $end > "$T/session"; chmod +x "$T/session"; rm -f "$T/began"
+    LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/loop" 2>&1 < /dev/null & pid=$!
+    for _ in $(seq 100); do [ ! -e "$T/began" ] || break; sleep 0.1; done
+    if [ $end != EXIT ]; then env -u LBO_LOOP_SESSION "$L" decide --by person X-1 q APPROVE w > "$T/out" 2>&1 < /dev/null && fail "while it runs, nobody is there"; says "lbo-loop (process $pid)"; kill $end $pid; fi
+    wait $pid 2> /dev/null || true; ok decide --by person X-1 q APPROVE w < /dev/null; ok backlog import '[{"id":"R08","title":"x"}]' < /dev/null
+    [ $end = -9 ] || is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
+    ok loop mode auto < /dev/null; is "$S/board.json" '.loop.autonomy == "halt"'
+  done
+}
+t_yes_to_a_line() {   # the person's yes belongs to the text of the line, wherever the line goes
+  local two; two=$(jq -n '{accept: [{text: "looks good", proof: "person", control: "menu"}, {text: "old notes survive", proof: "person", control: "none"}]}')
+  proving; ok backlog set R01 "$two"; ok exec check-1 "$CHECK"; ok decide --by person R01-line-1 "ok?" APPROVE seen; says "confirms: looks good"; ok_alone backlog set R01 "$(jq '.accept |= reverse' <<<"$two")"
+  ok land ff; ok gate next; ok close; is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and [.missing[].text] == ["old notes survive"]'
+  ok decide --by person "$(jq -r '.items[0].missing[0].id' "$S/backlog.json")" "ok?" "yes" seen; says "counts as a no: a yes begins with APPROVE"; is "$S/backlog.json" '.items[0].status == "PARTIAL"'
+  proving; ok backlog set R01 "$two"; ok exec check-1 "$CHECK"; ok decide --by person R01-line-1 "ok?" APPROVE seen; ok decide --by person R01-line-2 "ok?" APPROVE seen; ok backlog set R01 "$(jq '.accept |= [{text: "new", proof: "person", control: "none"}] + .' <<<"$two")"
+  ok land ff; ok gate next; ok close; is "$S/backlog.json" '[.items[0].missing[].text] == ["new"]'
+}
+t_deferred_away() {   # a landing that the checked-out branch does not have: said so, and no reason to run the check again and again
+  landed_early ff; git branch other; git reset -q --hard HEAD~1; ok deferred; says "its landing is not on this branch: R01"; full_run 0; listed yes "not on this branch: R01"; ok deferred; says "passed on what is there now"; no_says "brief full verifier"
+  no "no deferred check is left to run" brief full verifier; ok loop begin claude decide; ok loop "done" finished; git checkout -q other; listed yes "$SLOW"; no "not done yet" loop "done" x; ok loop mode interactive; ok loop note ""; full_run 0; listed no "$SLOW"
+  # merged by hand, and its branch deleted before the gate moves
+  risky; ok feature defer 2 why; ok exec check-1 "$CHECK"; git merge -q lbo/R01/integration; git worktree remove --force "$I"; git branch -qD lbo/R01/integration; ok gate next; listed yes "$SLOW  (landed with R01)"
+}
+t_check_as_proof() {   # a check added while building can be named as the proof of a line, so that the slow one may wait
+  risky; ok backlog set R01 "$(jq -n --arg s "$SLOW" '{accept: [{text: "a", proof: $s, control: "none"}]}')"; no "proof of an acceptance line" feature defer 2 why
+  ok feature check "test -d src"; is "$S/backlog.json" '.items[0].checks[-1] == "test -d src"'; ok backlog set R01 '{"accept":[{"text":"a","proof":"test -d src","control":"none"}]}'; ok feature defer 2 why
+}
+t_declined() {   # what the person declined does not keep a run going, and neither does an item that `next` would not start
+  closing; ok loop begin claude decide; edit backlog.json '.items |= [.[0]]'; echo idea > "$S/drafts/R09.request.md"; ok decide --by person R09-accept q "No" why; ok close; says "loop DONE"; ok loop begin claude decide; is "$S/board.json" '.loop.status == "DONE"'
+  closing; ok loop begin claude decide; edit backlog.json '.items |= [.[0], {id: "R07", title: "x", status: "PENDING"}]'; ok close; says "loop DONE"; is "$S/board.json" '.loop.note == "cannot start, no checks and no acceptance list: R07"'; ok loop begin claude decide; is "$S/board.json" '.loop.status == "DONE"'
+  later_full
+}
+later_full() { landed_early ff; ok brief full verifier; ok start full verifier; no "a full run is working" brief full verifier; }
 t_graph_empty() {   # an empty answer of the graph says that it proves nothing, and only then
   fresh; mkdir -p graphify-out "$T/bin"; echo '{}' > graphify-out/graph.json; printf '#!/bin/sh\necho "$ANSWER"; exit ${ENDS:-0}\n' > "$T/bin/graphify"; chmod +x "$T/bin/graphify"; local verb; local -x PATH=$T/bin:$PATH ANSWER ENDS
   for verb in tests affected; do
@@ -1899,7 +1979,7 @@ collect() {   # wait for one test to end and print its output in one piece. It p
   done
   done_ones="$done_ones $name"; running=$((running - 1)); ran=$((ran + 1))
   n=$(tail -1 "$T/log/$name" | sed -n 's/^1 test with \([0-9]*\) checks, 0 failed$/\1/p')
-  if [ "$rc" = 0 ] && [ -n "$n" ]; then checks=$((checks + n)); sed -e '$d' -e "s/^ok   $name\$/&  ${secs}s/" "$T/log/$name"
+  if [ "$rc" = 0 ] && [ -n "$n" ] && ! grep -q '^FAIL ' "$T/log/$name"; then checks=$((checks + n)); sed -e '$d' -e "s/^ok   $name\$/&  ${secs}s/" "$T/log/$name"
   else
     failed="$failed $name"; cat "$T/log/$name"
     grep -q "^FAIL $name:" "$T/log/$name" || echo "FAIL $name: it ended without a result (exit $rc)"

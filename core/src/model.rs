@@ -366,7 +366,7 @@ impl Backlog {
         item.deps.iter().filter(|id| !self.item(id).is_some_and(Item::is_done)).map(|id| format!("{id} ({})", status(id))).collect()
     }
 
-    /// Whether `next` could start this item.
+    /// Whether nothing in the backlog holds this item back.
     pub fn can_start(&self, item: &Item) -> bool {
         item.status == Some(ItemStatus::Pending) && self.missing_deps(item).is_empty()
     }
@@ -380,6 +380,11 @@ impl Item {
     /// DONE or PARTIAL: its work is in the project.
     pub fn has_landed(&self) -> bool {
         matches!(self.status, Some(ItemStatus::Done | ItemStatus::Partial))
+    }
+
+    /// Whether anything could show that it is finished: a check or an acceptance line.
+    pub fn has_proof(&self) -> bool {
+        !self.checks.is_empty() || !self.accept_lines().is_empty()
     }
 
     pub fn accept_lines(&self) -> Vec<AcceptLine> {
