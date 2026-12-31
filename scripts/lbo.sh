@@ -40,13 +40,14 @@
 #                               _int: for serial tasks and the whole requirement; an unknown branch is an error
 #   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch: only files
 #                                       inside its Allowed Write Paths. --executable also does what chmod +x does
-#   lbo.sh testdiff [task|all]  lines removed or changed in existing tests (last commit, a task, or all)
+#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed (last commit, a task, or all)
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #                               called from outside the requirement's worktrees, it runs in the one in use or refuses
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
 #   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE
-#   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint
+#   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint. Refuses while a
+#                             task is open, a check has not passed on this content, or changed files or tests need a yes
 #   lbo.sh rollback <id> [--reset | --done]  undo a landed requirement locally: revert its commits, or reset when nothing came
 #                             after; --done only records that the person undid it
 #   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
@@ -401,6 +402,134 @@ not_landed() {   # $1 = id, $2 = commit: work of the requirement that is not in 
   done
   for br in $(git -C "$r" for-each-ref --format='%(refname:short)' "refs/heads/lbo/$1/"); do holds "$br" "$2" || printf ' %s' "$br"; done
 }
+
+# ---- proof: what must be true before a requirement may land ($s, $r, $b and $fid are set) ---------
+# `exec` records the content that a check ran on, as a git tree. So a commit that only records work, a merge that changes
+# nothing and a squash all keep the proof, and only a change of content asks for the check again.
+docs_paths() { jq -r '.docs // empty | if type == "array" then .[] else . end' "$s/backlog.json" 2>/dev/null || true; }
+writes_of() { jq -r 'if ((.feature.writes // []) | length) > 0 then .feature.writes[] else (.tasks[].writes // [])[] end' "$b"; }   # of the whole requirement
+start_of() {   # $1 = its integration branch: the commit that its own changes are compared with. After main was merged in, that is main
+  local base at; base=$(jq -r '.feature.base // empty' "$b"); at=$(git -C "$r" merge-base HEAD "$1" 2>/dev/null) || at=""
+  if [ -n "$base" ] && [ -n "$at" ] && [ "$at" != "$(git -C "$r" rev-parse "$1")" ] && holds "$base" "$at"; then echo "$at"; else echo "$base"; fi
+}
+approved() {   # $1 = testdiff, files or checks: the tip of the integration branch when the last decision <feature>-$1 said APPROVE
+  [ ! -s "$s/decisions.jsonl" ] || jq -rs --arg id "$fid-$1" '[.[] | select(.id == $id)] | last // {}
+    | select((.decision // "" | test("^([a-z][.):] *)?APPROVED?\\b"; "i")) and .limit == "none") | .tip // empty' "$s/decisions.jsonl"
+}
+content() {   # $1 = a folder: the git tree of what a check there tests: the commit, unsaved changes, and new files that may be committed
+  local top f pats i new=()
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  pats=$(writes_of; docs_paths)
+  while IFS= read -r -d '' f; do ! in_paths "$f" "$pats" || new+=("$f"); done < <(git -C "$top" ls-files -z --others --exclude-standard)
+  if [ "${#new[@]}" -eq 0 ] && [ -z "$(git -C "$top" --no-optional-locks status --porcelain --untracked-files=no)" ]; then git -C "$top" rev-parse -q --verify 'HEAD^{tree}' || true; return 0; fi
+  i=$s/logs/.index.$$; cp "$(git -C "$top" rev-parse --path-format=absolute --git-path index)" "$i" 2>/dev/null || true   # never the real index
+  GIT_INDEX_FILE=$i git -C "$top" add -u 2>/dev/null || true
+  [ "${#new[@]}" -eq 0 ] || printf '%s\0' "${new[@]}" | GIT_INDEX_FILE=$i git -C "$top" --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul 2>/dev/null || true
+  GIT_INDEX_FILE=$i git -C "$top" write-tree 2>/dev/null || true
+  rm -f "$i"
+}
+same_content() {   # $1 = tree a check ran on, $2 = the commit there, $3 = tree to land: do only documents differ? Sets $differs
+  local st f docs all; differs=""; [ "$1" != "$3" ] || return 0
+  all=$(git -C "$r" -c core.quotePath=false diff-tree -r --no-renames --name-status "$1" "$3" 2>/dev/null) || { differs=" (git no longer has it)"; return 1; }
+  docs=$(docs_paths)
+  while IFS=$'\t' read -r st f; do
+    [ -n "$f" ] && ! in_paths "$f" "$docs" || continue
+    # A new file that was never committed, then or later, is what a check left behind: it must not make every check run again.
+    [ "$st" != D ] || git -C "$r" cat-file -e "$2:$f" 2>/dev/null || continue
+    differs="$differs $f"; [ "${#differs}" -lt 200 ] || break
+  done <<<"$all"
+  [ -z "$differs" ]
+}
+# Which checks must have passed on the content that lands. Only this function decides it: `land`, `gate next` and the
+# Verifier's brief ask here. One JSON line for each: check = as listed, run = the command to give an agent, cmd = what
+# `exec` then records, deferred = it waits for the full run of a batch: that stops no landing, and is no pass either.
+needed_checks() {   # a listed `diffcheck` is not one: `unproven` always looks at the changed files itself
+  jq -c --arg x "$SKILL_DIR/scripts/lbo.sh exec" '(.feature.deferred // []) as $later | (.feature.checks // []) | to_entries[] | .value as $check
+    | select($check | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") | not) | {check: $check, deferred: any($later[]; . == $check)}
+      + (if $check | test("^[^ ]*lbo\\.sh exec ") then {run: $check, cmd: null} else {run: "\($x) check-\(.key + 1) \($check | @sh)", cmd: $check} end)' "$b"
+}
+deferred() { jq -e .deferred <<<"$1" >/dev/null; }   # $1 = a line of needed_checks
+runs_of() {   # $1 = a line of needed_checks: every run of it, the last one first: result, commit, log, tree
+  [ -s "$s/logs/runs.jsonl" ] || return 0
+  # One that already goes through exec is known by its words without quotes, or by its log name when the shell fills in a part.
+  jq -rnR --argjson c "$1" --arg fid "$fid" 'def words: gsub("[\"\u0027\\\\\\s]+"; " ") | sub("^ "; "") | sub(" $"; "");
+    ($c.run | sub("^[^ ]*lbo\\.sh exec +((-n|--max|--quiet) +[0-9]+ +)*"; "")) as $own
+    | ($own | words | sub(" .*"; "") | ltrimstr($fid + "-") | gsub("[^A-Za-z0-9._-]"; "_")) as $name | ($own | words | sub("^[^ ]+ ?"; "")) as $words
+    | [inputs | fromjson? | select(.rc != null and (.tree // "") != "") | select(if $c.cmd then .cmd == $c.cmd
+        else (.cmd // "" | words) == $words or (.name == $name and ($own | test("[$`]"))) end)] | reverse[] | [.rc, .commit, .log, .tree] | @tsv' "$s/logs/runs.jsonl" 2>/dev/null || true
+}
+passed() {   # $1 = a line of needed_checks, $2 = tree: did its last run on this content pass? Else $why; $failed when it ran and failed
+  local rc at log tree since=""; why="it never ran on this content" failed=""
+  while IFS=$'\t' read -r rc at log tree; do
+    [ -n "$tree" ] || continue
+    if same_content "$tree" "$at" "$2"; then
+      [ "$rc" != 0 ] || return 0
+      failed=1; why="it FAILED on this content (exit $rc), log: $log"; return 1
+    fi
+    [ -n "$since" ] || { since=$differs; why="its last run was on other content; different since then:$since"; }
+  done <<<"$(runs_of "$1")"
+  return 1
+}
+unproven() {   # what is missing before $fid may land, with the way on; nothing when it may. One kind at a time: solving one can change the content
+  local int=lbo/$fid/integration tip tree now out c ok base="" list="" red="" w=$s/wt/_int
+  out=$(jq -r '[(.tasks[] | select(.status != "DONE") | "\(.id) (\(.status))"), ((.steps // [])[] | select(.role != "analyst" and .role != "decider") | "\(.id)/\(.role) (running)")] | join(", ")' "$b")   # those two never touch its files
+  [ -z "$out" ] || { echo "  not finished: $out
+  Finish them (lbo.sh recover, when nothing works on them any more). A task that is not needed: lbo.sh tasks drop <id>"; return; }
+  tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}") || return 0   # no branch: it needed no commit, or was merged by hand
+  base=$(start_of "$int")
+  if [ -n "$base" ] && git -C "$r" rev-parse -q --verify "$base^{commit}" >/dev/null; then
+    if [ -n "$(writes_of)" ] && ! out=$("$0" diffcheck _int 2>&1); then
+      echo "  changed files outside its allowed paths and the project's docs:"; grep -v '^WARNING' <<<"$out" | head -20 | sed 's/^/    /'
+      echo "  Not needed: one task (\"wt\": \"_int\", \"writes\": these files) that puts them back to git show ${base:0:9}:<path>, or deletes new ones.
+  Needed: ask the person (unattended: the Decider, with the id $fid-files), then: lbo.sh decide --by person $fid-files \"<question>\" \"APPROVE\" \"<why>\""; return
+    fi
+    if ! out=$("$0" testdiff all 2>&1); then
+      echo "  assertions or tests that existed before were changed or removed:"; head -20 <<<"$out" | sed 's/^/    /'
+      echo "  Ask the person (unattended: the Decider, with the id $fid-testdiff), then: lbo.sh decide --by person $fid-testdiff \"<question>\" \"APPROVE\" \"<why>\"
+  On a no: one task (\"wt\": \"_int\") that restores them"; return
+    fi
+  fi
+  tree=$(tree_of "$tip"); ok=$(approved checks)
+  [ -z "$ok" ] || ! same_content "$(tree_of "$ok")" "$ok" "$tree" || return 0
+  while IFS= read -r c; do
+    [ -n "$c" ] && ! deferred "$c" && ! passed "$c" "$tree" || continue
+    list="$list
+    $(jq -r .run <<<"$c")
+      $why"; [ -z "$failed" ] || red=1
+  done <<<"$(needed_checks)"
+  [ -n "$list" ] || return 0
+  echo "  checks that have not passed on exactly this content:$list"
+  if [ ! -e "$w/.git" ]; then echo "  First: lbo.sh wt _int"
+  elif now=$(content "$w"); ! same_content "$now" "$tip" "$tree"; then
+    echo "  First: $w has changes that are not committed, and a check there tests them too:$differs. One task (\"wt\": \"_int\") that commits them or puts them back"
+  fi
+  echo "  Run them, only these: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>"
+  [ -z "$red" ] || echo "  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before $fid too: ask the person
+  (unattended: the Decider, with the id $fid-checks), then: lbo.sh decide --by person $fid-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
+}
+must_prove() { [ ! -f "$s/backlog.json" ] || jq -e --arg id "$fid" 'all(.items[]?; .id != $id or (.status == "ACTIVE" and (.checkpoint | not)))' "$s/backlog.json" >/dev/null 2>&1; }   # not what has landed, or was ended meanwhile
+prove() {   # $1 = what is refused: stops here when something is missing
+  local out; out=$(unproven); [ -z "$out" ] || die "$1 yet. Missing:
+$out
+  Then the same command again. If the same thing is missing after that: ask the person; unattended: lbo.sh park \"<reason>\""
+}
+record_deferred() {   # $1 = the commit that lands: a line in runs.jsonl for each check that waits, so that the full run can name the landings it covers
+  local c at tree f=$s/logs/runs.jsonl; at=$(git -C "$r" rev-parse "$1^{commit}"); tree=$(tree_of "$1")
+  while IFS= read -r c; do
+    [ -n "$c" ] && deferred "$c" && ! passed "$c" "$tree" || continue
+    # once, also when a stopped landing is repeated
+    ! jq -enR --argjson c "$c" --arg req "$fid" --arg at "$at" 'any(inputs | fromjson?; .deferred == true and .req == $req and .commit == $at and .check == $c.check)' "$f" >/dev/null 2>&1 || continue
+    jq -c --arg req "$fid" --arg at "$at" --arg tree "$tree" --argjson start "$(date +%s)" '{req: $req, check, cmd, commit: $at, tree: $tree, start: $start, deferred: true}' <<<"$c" >> "$f"
+  done <<<"$(needed_checks)"
+}
+proof_note() {   # $1 = what lands: what the proof does not cover, without stopping anything
+  local c out="" tree; tree=$(tree_of "$1") || return 0
+  [ -n "$(needed_checks)" ] || { echo "note: $fid lists no checks, so nothing shows that it works"; return 0; }
+  while IFS= read -r c; do [ -n "$c" ] && deferred "$c" && ! passed "$c" "$tree" || continue; echo "deferred to the full run, not passed: $(jq -r .check <<<"$c")"; done <<<"$(needed_checks)"
+  out=$(jq -rnR --arg fid "$fid" --arg tree "$tree" '[inputs | fromjson? | select(.req == $fid and .tree == $tree and .rc == 0) | (.unsaved // [])[] | select(startswith("?? ")) | .[3:]] | unique | .[:5] | join(", ")' "$s/logs/runs.jsonl" 2>/dev/null) || out=""
+  [ -z "$out" ] || echo "note: these files are not in git, but were there when its checks passed: $out. If the code needs one, it is missing now"
+}
+
 GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
 
 # Checks that `lbo.sh exec` is running now: one line per run, from its logs/<name>.log.run record.
@@ -1194,11 +1323,20 @@ EOT
         [ -f "$s/findings/fixreview-$id.md" ] && echo "Architect review of this fix: $s/findings/fixreview-$id.md"
       fi
       fw=$(jq -r '(.feature.writes // []) | join("  ")' "$b"); [ -n "$fw" ] && echo "Requirement write paths: $fw"
-      x="$SKILL_DIR/scripts/lbo.sh exec"; # a requirement may list a check that already goes through lbo, or the diffcheck with a remark after it
-      fc=$(jq -r --arg x "$x" --arg d "$SKILL_DIR/scripts/lbo.sh diffcheck _int" '(.feature.checks // []) | to_entries[]
-        | if .value | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") then "  \($d)" elif .value | test("^[^ ]*lbo\\.sh exec ") then "  \(.value)"
-          else "  \($x) check-\(.key + 1) \(.value | @sh)" end' "$b")
-      [ -n "$fc" ] && [ "$role" = verifier ] && printf 'Commands to run, each exactly as printed:\n%s\n' "$fc"
+      x="$SKILL_DIR/scripts/lbo.sh exec"
+      if [ "$role" = verifier ]; then   # a check that has passed on exactly this content is not run again
+        tree=$(tree_of "lbo/$fid/integration" || true); fc=""; have=""; wait=""
+        while IFS= read -r c; do
+          [ -n "$c" ] || continue; line=$(jq -r '"  " + .run' <<<"$c")
+          if [ -n "$tree" ] && passed "$c" "$tree"; then have="$have$line"$'\n'; elif deferred "$c"; then wait="$wait$line"$'\n'; else fc="$fc$line"$'\n'; fi
+        done <<<"$(needed_checks)"
+        # one with a remark after it runs without the remark
+        fc=$fc$(jq -r --arg d "$SKILL_DIR/scripts/lbo.sh diffcheck _int" '(.feature.checks // [])[] | select(test("^([^ ]*lbo\\.sh )?diffcheck( |$)")) | "  \($d)"' "$b")
+        [ -z "$fc" ] || printf 'Commands to run, each exactly as printed:\n%s\n' "${fc%$'\n'}"
+        [ -z "$have" ] || printf 'Passed already on exactly this content. Do not run them again; report each as PASS (recorded):\n%s' "$have"
+        [ -z "$wait" ] || printf 'Deferred to a full run later. Do not run them; report each as DEFERRED, never as PASS:\n%s' "$wait"
+        [ -n "$fc" ] || [ -z "$have$wait" ] || echo "No command is left to run."
+      fi
       if [ -n "$row" ]; then
         echo "Allowed Write Paths: $(jq -r '.writes | join("  ")' <<<"$row")"
         echo "Check command: $(jq -r --arg x "$x $id-$role" 'if (.test // "") == "" then "none" else "\($x) \(.test | @sh)" end' <<<"$row")"
@@ -1382,42 +1520,68 @@ EOF
     [ "$bad" -eq 0 ] && echo "ok: nothing stale" || exit 1
     ;;
   testdiff)
-    # Lines removed from or changed in tests that already existed: in the last commit on the integration branch
+    # Assertions and tests that existed before and were changed or removed: in the last commit on the integration branch
     # (default, or _int), on a task branch (<task>), or across the whole requirement (all). Added tests are not listed.
-    # Lines already in place when decision <feature>-testdiff said APPROVE are not asked about again.
+    # Those already in place when decision <feature>-testdiff said APPROVE are not asked about again. Other changed lines
+    # of a test (waits, setup) are listed too, but need no yes.
     s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
-    int=lbo/$fid/integration
+    int=lbo/$fid/integration; from=""
     case ${1:-} in
       ""|_int) range="$int~1..$int" ;;   # a serial task commits on the integration branch itself
-      all) range="$(jq -r '.feature.base' "$b")...$int" ;;
+      all) ! git -C "$r" rev-parse -q --verify "$int^{commit}" >/dev/null || from=$(start_of "$int"); range="$from...$int" ;;
       *) range="$int...lbo/$fid/$1" ;;
     esac
     # git's error would look like "no test was changed"
     git -C "$r" rev-parse -q --verify "${range##*..}^{commit}" >/dev/null || die "no branch ${range##*..}; usage: lbo.sh testdiff [<task>|_int|all]"
-    changed() { git -C "$r" diff -U0 --diff-filter=MD "$1" | awk '
+    old_side() { case $1 in *...*) git -C "$r" merge-base "${1%%...*}" "${1##*...}" 2>/dev/null || true ;; *) echo "${1%%..*}" ;; esac; }
+    # Prints "! file: line" for a line of an assertion or a test, "- file: line" for another one. An assertion goes on until
+    # its brackets are closed. In a file where none is recognised (test data, an unknown framework) every line counts.
+    changed() { git -C "$r" -c core.quotePath=false diff -U0 --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ --diff-filter=MD "$1" | LC_ALL=C awk -v repo="$r" -v old="$(old_side "$1")" '
       function key(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
-      /^diff --git/ { f = $NF; sub(/^b\//, "", f); l = tolower(f)
-                      t = (l ~ /(^|\/)(tests?|specs?|__tests__)\// || l ~ /(test|spec)[^\/]*$/); next }
-      t && /^\+/ && !/^\+\+\+/ { added[f SUBSEP key(substr($0, 2))]++ }
-      t && /^-/ && !/^---/ { x = substr($0, 2); if (x ~ /[^ \t]/) { n++; file[n] = f; text[n] = x } }
+      function quoted(x) { gsub(/\047/, "\047\\\047\047", x); return "\047" x "\047" }
+      function declares(x) {   # lower case: a test, or a group of tests
+        if (x ~ /test\.(settimeout|slow|use|before|after)/) return 0
+        return x ~ /(^|[^a-z0-9_.])(it|test|tests|describe|context|specify|scenario|suite|testcase|test_case)[a-z.]*[ \t]*[(\047"{]/ ||
+               x ~ /(func|fn|def|fun|void|function|class|struct|sub|proc)[ \t]+[`"]?[a-z0-9_]*(test|spec|should)/ || x ~ /^[ \t]*[a-z0-9_]*test[a-z0-9_]*[ \t]*\(\)/ ||
+               x ~ /[@#]!?\[?[a-z_:]*(test|fact|theory|suite|disabled|ignore|parameterized)/ || x ~ /^[ \t]*(given|when|then|and|but|scenario|scenario outline|examples?)[ :]/ }
+      function asserts(x) {
+        return x ~ /assert|expect|should|verif|xct(unwrap|skip)|raises|throws|fail|match|snapshot|golden|panic|#require|require[a-z]*\./ || x ~ /^[ \t]*(check|ensure|must|is|isnt|ok|no|not_ok|same|equals?|refute)[a-z_]*[ \t(]/ ||
+               x ~ /(\|\||&&)[ \t]*(exit|return|die|false|\{)/ || x ~ /t\.(error|fatal)/ }
+      function depth(x) { gsub(/\\./, "", x); gsub(/"[^"]*"|\047[^\047]*\047/, "", x); return gsub(/[([{]/, "", x) - gsub(/[])}]/, "", x) }
+      function look(f,   cmd, x, l, i, open, last, any) {   # marks the lines of the old file
+        split("", hot); cmd = "git -C " quoted(repo) " show " quoted(old ":" f) " 2>/dev/null"; i = open = last = any = 0
+        while ((cmd | getline x) > 0) {
+          i++; l = tolower(x); hot[i] = 0
+          if (open > 0 || (last && l ~ /^[ \t]*([.?:]|&&|\|\|)/)) { hot[i] = 1; open += depth(x) }
+          else if (l ~ /^[ \t]*(\/\/|\/\*|\*|# )/) hot[i] = 0   # a comment
+          else if (declares(l)) hot[i] = any = 1
+          else if (asserts(l)) { hot[i] = any = 1; open = depth(x) }
+          if (open < 0) open = 0
+          last = hot[i]; if (last && !open && x ~ /\\$/) open = 0.5; else if (open == 0.5) open = 0
+        }
+        close(cmd); known = any }
+      minus > 0 && /^-/ { minus--; at++; x = substr($0, 2); if (t && x ~ /[^ \t]/) { n++; file[n] = f; text[n] = x; mark[n] = (!known || hot[at]) ? "!" : "-" }; next }
+      plus > 0 && /^\+/ { plus--; if (t) added[f SUBSEP key(substr($0, 2))]++; next }
+      /^--- / { f = substr($0, 7); sub(/\t$/, "", f); l = tolower(f); t = (l ~ /(^|\/)(tests?|specs?|__tests__)\// || l ~ /(test|spec)[^\/]*$/); if (t) look(f); next }
+      /^@@ / { split($2, m, ","); at = -m[1] - 1; minus = (m[2] == "" ? 1 : m[2]); split($3, m, ","); plus = (m[2] == "" ? 1 : m[2]) }
       END { for (i = 1; i <= n; i++) {   # the same line added back in the same file was only moved
               k = file[i] SUBSEP key(text[i]); if (added[k] > 0) { added[k]--; continue }
-              print file[i] ": " text[i] } }'; }
-    out=$(changed "$range")
-    [ -n "$out" ] || { echo "none: no existing test line was removed or changed"; exit 0; }
-    ok=""; [ ! -s "$s/decisions.jsonl" ] || ok=$(jq -rs --arg id "$fid-testdiff" '[.[] | select(.id == $id)] | last // {}
-      | select((.decision // "" | test("^([a-z][.):] *)?APPROVED?\\b"; "i")) and .limit == "none") | .tip // empty' "$s/decisions.jsonl")
+              print mark[i] " " file[i] ": " text[i] } }'; }
+    all=$(changed "$range"); out=$(sed -n 's/^! //p' <<<"$all"); rest=$(sed -n 's/^- //p' <<<"$all")
+    others() { [ -z "$rest" ] || { echo "other changed lines in existing tests (waits, setup): $(wc -l <<<"$rest" | tr -d ' '). They need no yes; name them in the report:"; head -20 <<<"$rest" | sed 's/^/  /'; }; }
+    [ -n "$out" ] || { if [ -z "$rest" ]; then echo "none: no existing test line was removed or changed"; else echo "none: no existing assertion or test was removed or changed"; others; fi; exit 0; }
+    ok=$(approved testdiff)
     if [ -n "$ok" ] && git -C "$r" merge-base --is-ancestor "$ok" "$int" 2>/dev/null; then
       if git -C "$r" merge-base --is-ancestor "${range##*..}" "$ok" 2>/dev/null; then out=""
       elif [ "${1:-}" = all ]; then
         out=$(awk 'NR == FNR { seen[$0]++; next } seen[$0] > 0 { seen[$0]--; next } { print }' \
-          <(changed "$(jq -r '.feature.base' "$b")...$ok"; echo) <(printf '%s\n' "$out"))
+          <(changed "$from...$ok" | sed -n 's/^! //p'; echo) <(printf '%s\n' "$out"))
       fi
-      [ -n "$out" ] || { echo "none new: every changed test line was approved in decision $fid-testdiff"; exit 0; }
+      [ -n "$out" ] || { echo "none new: every changed assertion or test was approved in decision $fid-testdiff"; others; exit 0; }
     fi
     printf '%s\n' "$out"
-    echo "TEST CHANGES: $(printf '%s\n' "$out" | wc -l | tr -d ' ') line(s) removed or changed in existing tests; the person must approve them (record it as decision $fid-testdiff, beginning APPROVE)"
-    exit 1
+    echo "TEST CHANGES: $(printf '%s\n' "$out" | wc -l | tr -d ' ') line(s) removed or changed in existing assertions or tests; the person must approve them (record it as decision $fid-testdiff, beginning APPROVE)"
+    others; exit 1
     ;;
   exec)
     # Run one check, save its full output, and return the command's own exit code, so a pipe, a wrapper or an
@@ -1472,6 +1636,9 @@ EOT
     while [ "$i" -le "$n" ]; do
       log=$s/logs/${fid:+$fid-}$name; [ "$n" -gt 1 ] && log=$log-$i; log=$log.log; rf=$log.run; start=$(date +%s); why=""
       : > "$log"
+      # what it tests, for `land`: the files as they are now, before the check itself writes any
+      at=$(git rev-parse -q --verify HEAD 2>/dev/null) || at=""; tree=$(content "$here")
+      unsaved=$(git -c core.quotePath=false --no-optional-locks status --porcelain 2>/dev/null | head -20 | jq -Rn '[inputs]') || unsaved='[]'
       set -m; bash -o pipefail -c "$cmd" > "$log" 2>&1 < /dev/null & pg=$!; set +m
       jq -n --argjson pid $$ --argjson pg "$pg" --arg name "${fid:+$fid-}$name$([ "$n" -gt 1 ] && echo "-$i")" --arg cmd "$cmd" \
         --arg cwd "$here" --arg log "$log" --argjson start "$start" --argjson max "$max" --argjson quiet "$quiet" \
@@ -1487,7 +1654,8 @@ EOT
       if [ -n "$why" ]; then rc=124; echo "lbo exec: TIMEOUT, stopped after $(mins "$secs"): $why" >> "$log"; fi
       rm -f "$rf"; rf=""
       jq -cn --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
-        '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc}' >> "$runs"
+        --arg req "$fid" --arg cmd "$cmd" --arg log "$log" --arg at "$at" --arg tree "$tree" --argjson unsaved "$unsaved" \
+        '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log}' >> "$runs"
       if [ "$rc" -eq 0 ]; then jq --arg k "$key" --argjson v "$secs" '.[$k] = $v' "$hist" > "$hist.tmp.$$" && mv "$hist.tmp.$$" "$hist"; fi
       echo "RUN $i/$n EXIT $rc  $(mins "$secs")  log: $log"
       [ "$rc" -eq 0 ] || break; i=$((i + 1))
@@ -1544,8 +1712,9 @@ EOT
         REVIEW) echo "  do, one step per reviewer ($(echo $rev)): lbo.sh diff; lbo.sh brief $fid <reviewer>; lbo.sh start $fid <reviewer>; dispatch; lbo.sh finish $fid <reviewer> <status>"
                 echo "      conformance is the Architect's review (references/team.md); accepted findings become tasks, not fix rounds" ;;
         DOCS)   echo "  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)" ;;
-        LAND)   echo "  do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
-                echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\"" ;;
+        LAND)   echo "  do: what is listed as missing, if anything; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
+                echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\""
+                x=""; ! must_prove || x=$(unproven); [ -z "$x" ] || printf '  missing before it can land:\n%s\n' "$x" ;;
         CLOSED) [ "$(jq -r '.tasks | length' "$b")" -gt 0 ] || { echo "  closed: nothing left to do here; lbo.sh status shows what is next"; return 0; }
                 echo "  do: lbo.sh close '{\"quota_pct\": <n>, \"blocked\": <n>, \"human_stops\": <n>, \"sessions\": <n>}'   (archives the tasks, marks the item DONE)"
                 echo "      then show lbo.sh status, which lists requests waiting for add" ;;
@@ -1557,7 +1726,13 @@ EOT
           recipe "$cur"; [ -z "$next" ] || echo "  when $cur is done: lbo.sh gate next   (moves to $next)" ;;
       next)
         [ -n "$next" ] || die "the requirement is already CLOSED"
-        [ "$cur" != LAND ] || finish_landing_first "$fid"
+        if [ "$cur" = LAND ]; then
+          finish_landing_first "$fid"
+          if must_prove; then   # `manual` landing, or `land` had nothing to do; without a branch there is nothing to prove
+            prove "$fid cannot leave LAND"
+            ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || { record_deferred "lbo/$fid/integration"; proof_note "lbo/$fid/integration"; }
+          fi
+        fi
         core gate -- to "$next"; recipe "$next"
         ;;
       skip)
@@ -1572,11 +1747,11 @@ EOT
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     # requirements list their own id for "the whole requirement"
     if [ "$id" = "$fid" ] && jq -e --arg id "$id" 'all(.tasks[]; .id != $id)' "$b" >/dev/null; then id=_int; fi
-    bad=0; n=0; from=lbo/$fid/integration; to=lbo/$fid/$id
+    bad=0; n=0; yes=""; from=lbo/$fid/integration; to=lbo/$fid/$id
     [ -d "$s/wt/$id" ] && [ -n "$(git -C "$s/wt/$id" status --porcelain)" ] && echo "WARNING: uncommitted changes in $s/wt/$id"
     if [ "$id" = _int ]; then   # whole requirement: everything on integration since the base
-      to=$from; from=$(jq -r '.feature.base // empty' "$b"); [ -n "$from" ] || die "$fid has no base commit on the board; nothing was checked"
-      pats=$(jq -r 'if ((.feature.writes // []) | length) > 0 then .feature.writes[] else .tasks[].writes[] end' "$b")
+      to=$from; [ -n "$(jq -r '.feature.base // empty' "$b")" ] || die "$fid has no base commit on the board; nothing was checked"
+      from=$(start_of "$to"); pats=$(writes_of; docs_paths)
     else
       if jq -e --arg id "$id" 'any(.tasks[]; .id == $id and .wt == "_int")' "$b" >/dev/null; then
         die "$id is a serial task: it has no branch of its own, its work is on $from. Use: lbo.sh diffcheck _int"
@@ -1588,14 +1763,14 @@ EOT
       git -C "$r" rev-parse -q --verify "$x^{commit}" >/dev/null ||
         die "no branch or commit $x; usage: lbo.sh diffcheck <task|_int>   (_int: serial tasks and the whole requirement)"
     done
-    changed=$(git -C "$r" diff --name-only "$from...$to") || die "git could not compare $from with $to; nothing was checked"
+    changed=$(git -C "$r" -c core.quotePath=false diff --name-only --no-renames "$from...$to") || die "git could not compare $from with $to; nothing was checked"
+    [ "$id" != _int ] || yes=$(approved files)   # the files outside that were there when the person or the Decider said APPROVE
+    [ -z "$yes" ] || yes=$(git -C "$r" -c core.quotePath=false diff --name-only --no-renames "$from...$yes" 2>/dev/null) || yes=""
     while IFS= read -r file; do
-      [ -n "$file" ] || continue; n=$((n + 1)); ok=0
-      in_paths "$file" "$pats" && ok=1
-      [ "$ok" -eq 1 ] || { echo "OUTSIDE: $file"; bad=1; }
-    done <<EOF
-$changed
-EOF
+      [ -n "$file" ] || continue; n=$((n + 1))
+      in_paths "$file" "$pats" && continue
+      if grep -qxF -- "$file" <<<"$yes"; then echo "approved in $fid-files: $file"; else echo "OUTSIDE: $file"; bad=1; fi
+    done <<<"$changed"
     [ "$bad" -eq 0 ] && echo "OK: $n files, all inside Allowed Write Paths" || exit 1
     ;;
   commit)
@@ -1654,7 +1829,7 @@ EOF
     if [ -n "$after" ]; then after_landing "$fid" "$after"; all_landed; echo "$fid has landed already, at $after; go on with: lbo.sh gate next"; exit 0; fi
     landing "$fid" || rc=$?
     case $rc in
-      0) tip=$(landed_tip "$fid"); tag "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; after_landing "$fid" "$after"
+      0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; after_landing "$fid" "$after"
          echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
       2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
   If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
@@ -1666,6 +1841,7 @@ EOF
     if [ -z "$tip" ] || holds "$tip" HEAD || { [ "$want" = squash ] && [ "$(tree_of "$tip")" = "$(tree_of HEAD)" ]; }; then
       left=$(not_landed "$fid" "${tip:-HEAD}")
       [ -z "$left" ] || die "there is nothing to land on $int, but there is work that is not in it:$left. Commit it and merge it into $int, then land again"
+      prove "$fid cannot land"; [ -z "$tip" ] || record_deferred "$tip"
       after_landing "$fid" HEAD
       echo "nothing to land; go on with: lbo.sh gate next   ($here has everything of $fid: merged by hand, or it needed no change. There is no checkpoint, so nothing for rollback)"; exit 0
     fi
@@ -1680,6 +1856,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
   Fix it once: a Worker task on the integration branch (\"wt\": \"_int\", \"writes\": these paths) that deletes the new ones and puts the changed ones back to git show $(git -C "$r" rev-parse --short HEAD):<path>. Then the same lbo.sh land command again.
   If $fid needs such a file, or one is still named after that task: ask the person; unattended: lbo.sh park \"<reason>\""
     fi
+    prove "$fid cannot land"
     [ -n "$before" ] && [ "$on" = "$here" ] || before=$(git -C "$r" rev-parse HEAD)
     on=$here; tag "$tip"; stop_at tagged
     case $want in
@@ -1698,10 +1875,11 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     # A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
     after=$(git -C "$r" rev-parse HEAD); [ "$after" = "$tip" ] || tag "$after"
     stop_at moved
+    record_deferred "$after"; stop_at deferred
     core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
     after_landing "$fid" "$after"; stop_at cleaned
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
-    agent_note
+    proof_note "$after"; agent_note
     ;;
   try)
     # Open an older version in one reused folder, so a rollback can be tested before it is done. Switching keeps

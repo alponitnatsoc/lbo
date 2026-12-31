@@ -110,7 +110,7 @@ Five things are never yours to decide, on any path:
 
 1. The board, backlog, map, archive and ledger change only through the `lbo.sh` command for it.
    Never edit those files, with `jq` or any other tool.
-2. A line of a test that already existed is removed or changed only with the user's yes.
+2. An assertion or test that already existed is removed or changed only with the user's yes.
 3. A cause found in the product is fixed in the product or put to the user. It is never left
    out, and never covered by a change to the test.
 4. Work you leave out of a requirement is saved with `lbo.sh request "<what and why>"`, so it

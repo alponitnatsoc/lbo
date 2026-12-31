@@ -22,18 +22,19 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 2. **VERIFY.** `lbo.sh brief gate verifier`, `lbo.sh start gate verifier`, dispatch. The
    Verifier runs `feature.checks` (or, if none were given, the project's full test, build and
    lint commands) in the `_int` worktree. Tests that already failed before this requirement:
-   `lbo.sh feature baseline "<test>" ...`. Every other failure goes to "A failing check" below. After a fix, re-run only the checks that failed or whose inputs the
-   fix changed, not everything.
+   `lbo.sh feature baseline "<test>" ...`. Every other failure goes to "A failing check" below. After a fix, make the brief again: it lists
+   only the checks that have not passed on exactly the new content. So collect the fixes first, then verify once.
 3. **REVIEW** (each reviewer that is on, one step each). See "Security and Performance" below.
    The Architect's conformance review runs for `L` items or `"review": true`
    (`references/team.md`).
 4. **DOCS** (if on). See "Docs" below.
-5. **LAND.** First `lbo.sh testdiff all` (see "Changes to existing tests"). `feature.land` is
+5. **LAND.** `lbo.sh gate` lists what is missing before it can land (see "What landing needs"). `feature.land` is
    `manual` (default: report the integration branch and let the user merge), `ff`, or `squash`.
    For the last two, run `lbo.sh land ff` or `lbo.sh land squash "<id>: <title>"`. It merges
    locally into the user's checked-out branch, refuses if that checkout is dirty or has moved,
    removes the feature's worktrees and branches, and never pushes. What did not land stays and is
    named; a worktree with unsaved files moves to `kept/` in the state folder.
+   - `cannot land yet` or `cannot leave LAND yet`: do what the message lists, then the same command again.
    - `nothing to land`: the requirement needed no commit, or was merged by hand. LAND is done: `lbo.sh gate next`.
    - `has commits that did not`: the rest landed. Ask the person to merge that branch; unattended, record it with
      `lbo.sh decide` as an `ASK:` that names the branch, then `lbo.sh gate next`.
@@ -52,6 +53,23 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 Every role dispatch here is wrapped like a task: `lbo.sh start <id> <role>` after the brief,
 `lbo.sh finish <id> <role> <status> [actual_pct]` when it replies. Its real output goes to a
 file under `findings/`; the reply is 10 lines or fewer.
+
+## What landing needs
+
+`lbo.sh land`, and `lbo.sh gate next` when you land by hand, refuse until all of this holds. Each refusal gives the
+commands that solve it, one kind at a time. If the same thing is still missing after them: ask the person; unattended,
+`lbo.sh park "<reason>"`. Never repeat a refused landing without a change.
+
+- **Every task is `DONE`** and no step of this requirement is running.
+- **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
+  the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
+- **Changed assertions and tests have a yes** (see "Changes to existing tests").
+- **Every listed check passed on exactly this content.** `exec` records the content with each run, uncommitted changes
+  included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
+  that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
+  Runs that a version before this rule recorded do not count: run the checks once.
+- **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask, and record the yes as decision
+  `<id>-checks` with the names of the tests. It holds for that content only. A new failure is never approved this way.
 
 ## Running checks
 
@@ -146,10 +164,10 @@ dispatch, `lbo.sh finish <fix-id> architect DONE`). The review goes to
 
 ## Changes to existing tests
 
-Adding tests is normal work. Removing or changing a line of a test that already existed is a
+Adding tests is normal work. Removing or changing an assertion or a test that already existed is a
 decision for the person, whoever made it and for whatever reason. After each task
-`lbo.sh testdiff` lists such lines, and `lbo.sh testdiff all` before `LAND` covers the whole
-requirement. Record the answer: `lbo.sh decide --by person <feature>-testdiff "<question>" "APPROVE" "<why>"`
+`lbo.sh testdiff` lists such lines, and `land` looks at the whole requirement (`lbo.sh testdiff all`). Other changed lines (waits, setup) are
+listed apart: they need no yes, but name them in the report. In a file where lbo recognises no assertion, such as test data, every line needs one. Record the answer: `lbo.sh decide --by person <feature>-testdiff "<question>" "APPROVE" "<why>"`
 (a decision that does not begin with `APPROVE` counts as a no). `testdiff` then lists only lines changed after it. Evidence for a Decider: the file
 `lbo.sh diff` writes. A line moved inside the same file is not listed. Lines called for by an approved
 Test Validator proposal or by the requirement text are already approved. Show the rest to the

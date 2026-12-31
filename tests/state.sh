@@ -466,8 +466,9 @@ gone_from() { checks=$((checks + 1)); [ ! -e "$1" ] || fail "should not be there
 refs() { git rev-parse HEAD; git status --porcelain; git for-each-ref; git worktree list; }
 two_tasks() {   # R01 with two tasks that ran at the same time, both merged into _int
   working; local i=$S/wt/_int; "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; "$L" wt T2 > /dev/null
-  put "$S/wt/T1" src/a.x a t1; put "$S/wt/T2" src/b.x b t2; git -C "$i" merge -q --no-ff -m m1 lbo/R01/T1; git -C "$i" merge -q --no-ff -m m2 lbo/R01/T2
+  put "$S/wt/T1" src/a.x a t1; put "$S/wt/T2" src/b.x b t2; git -C "$i" merge -q --no-ff -m m1 lbo/R01/T1; git -C "$i" merge -q --no-ff -m m2 lbo/R01/T2; ready
 }
+ready() { edit board.json '.tasks[].status = "DONE" | .feature.checks = [] | .feature.writes = ["**"]'; }   # to land, with nothing left to prove: the t_proof tests look at that
 undone() { gone_from src/a.x; gone_from src/b.x; same "" "$(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; }
 t_rollback_merges() {
   two_tasks; ok land ff; ok rollback R01; undone; same 'Revert "R01: one"' "$(git log -1 --format=%s)" "the subject"; same "$(git rev-parse 'lbo/R01^{commit}')" "$(git rev-parse HEAD^)" "the commit before the undoing one"
@@ -493,13 +494,13 @@ t_requeue_moved() {
     parked tests/main_test.py; ok next R01; says "continues on lbo/R01/integration"; says "lbo-old/R01/1/T2"; says "parked/R01.board.json"; gone_from "$S/wt/_next"
     ok wt _int; holds "$S/wt/_int/src/a.x"; same main "$(cat "$S/wt/_int/tests/main_test.py")" "main's change in _int"
     ok testdiff all; ok diff; same "src/a.x" "$(sed -n 's|^+++ b/||p' "$S/findings/R01.diff")" "the files in the diff"
-    if [ $how = ff ]; then ok land ff; else ok land squash "R01 done"; fi
+    ready; if [ $how = ff ]; then ok land ff; else ok land squash "R01 done"; fi
     kept "$T2" T2; holds src/a.x; ok rollback R01; gone_from src/a.x; same main "$(cat tests/main_test.py)" "main's change after the rollback ($how)"
   done
 }
 t_requeue_unmoved() {
   parked; ok next R01; says "with its earlier work"; ok wt T1; same "$(git rev-parse lbo/R01/integration)" "$(git rev-parse lbo/R01/T1)" "where the new T1 starts"
-  ok wt T2; gone_from "$S/wt/T2/src/b.x"; ok land ff; kept "$T2" T2; holds src/a.x
+  ok wt T2; gone_from "$S/wt/T2/src/b.x"; ready; ok land ff; kept "$T2" T2; holds src/a.x
   parked; git branch -D lbo/R01/integration > /dev/null 2>&1; ok next R01; says "starts from the checked-out branch"; kept "$T2" T2; ok wt _int; gone_from "$S/wt/_int/src/a.x"
 }
 t_requeue_conflict() {
@@ -510,7 +511,7 @@ t_requeue_conflict() {
 t_requeue_parked_edits() {   # what `park` saved from a task's worktree outlives the restart and the landing
   parked "" ; ok next R01; ok wt T1; echo edited >> "$S/wt/T1/src/a.x"; ok park again; local wip; wip=$(git rev-parse lbo/R01/T1)
   put . m.x main "main moved"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/T1"
-  ok wt _int; put "$S/wt/_int" src/c.x c more; ok land ff; kept "$wip" "saved by park"; same "a edited" "$(git show lbo-old/R01/2/T1:src/a.x | tr '\n' ' ' | xargs)" "the saved edit"
+  ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff; kept "$wip" "saved by park"; same "a edited" "$(git show lbo-old/R01/2/T1:src/a.x | tr '\n' ' ' | xargs)" "the saved edit"
 }
 t_owner_language() {   # `ps` prints dates in the language of the shell; a live session must not look ended from another one
   working; LC_ALL=en_NZ.UTF-8 LBO_OWNER_PID=$$ ok start T1; LC_ALL=C ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
@@ -524,7 +525,7 @@ t_requeue_stopped() {   # stopped after the git work and before the state is sav
   printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
   for f in tests/main_test.py src/a.x; do
     parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
-    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ok land ff
+    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff
   done
 }
 t_requeue_git_fails() {   # git refuses halfway: `next` fails, nothing is lost, and it works once the cause is gone
@@ -635,7 +636,7 @@ t_exec_folder() {   # a check tests the change: called in the main checkout, `ex
   for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
   ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
   # landed: the worktrees are gone and the checkout has the change; closed: there is no active requirement
-  put "$w/_int" src/a.x a change; ok land ff; ok exec landed 'pwd -P; cat src/a.x >&2'; same "$main a" "$(xargs < "$S/logs/R01-landed.log")" "folder after landing"
+  put "$w/_int" src/a.x a change; ready; ok land ff; ok exec landed 'pwd -P; cat src/a.x >&2'; same "$main a" "$(xargs < "$S/logs/R01-landed.log")" "folder after landing"
   edit board.json '.feature.gate = "CLOSED"'; ok finish R02 analyst DONE; ok close; edit backlog.json 'del(.items[].checkpoint)'; ok exec closed 'pwd -P'; ran_in "$main" closed
 }
 t_diffcheck_unknown() {   # a comparison that git cannot make is an error, not "OK: 0 files"
@@ -782,7 +783,7 @@ t_land_stopped_then() {   # what a person may do between the stop and the second
     ok land; says "has landed already"; holds "$S/kept/R01-T1/junk"
     two_tasks; stops tagged "${LAND[@]}"; put . late.x late late; tip=$(git rev-parse HEAD); no "Look at: git show $tip" "${LAND[@]}"; ok status; says "UNFINISHED: a landing of R01 on main was interrupted"
     git merge -q --no-ff -m "by hand" lbo/R01/integration; ok land; says "finished an interrupted landing"; ok rollback R01; undone; holds late.x
-    two_tasks; ok "${LAND[@]}"; ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int; put "$S/wt/_int" src/c.x c again; base=$(git rev-parse HEAD); ok status
+    two_tasks; ok "${LAND[@]}"; ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ready; ok wt _int; put "$S/wt/_int" src/c.x c again; base=$(git rev-parse HEAD); ok status
     checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "the old tag is taken for a landing"
     stops merged "${LAND[@]}"; ok land; checkpoint "$base" "$(git rev-parse HEAD)" $how; ok rollback R01; undone; gone_from src/c.x
   done
@@ -795,7 +796,7 @@ t_land_hooks() {
   local was tip
   two_tasks; was=$(git rev-parse HEAD); hook pre-commit "exit 1"; no "git refused the commit" land squash one; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; ok rollback R01; undone
   two_tasks; hook pre-commit "echo f >> src/a.x; exit 1"; no 'in git stash, as "lbo land R01"' land squash one; same "" "$(git status --porcelain)" "the checkout"
-  no "in git stash" land squash one; ok park hook; same "" "$(git status --porcelain)" "the checkout after park"; same "a f" "$(git show 'stash@{0}:src/a.x' | tr '\n' ' ' | sed 's/ $//')" "what was set aside"; ok backlog requeue R01; ok next R01; rm .git/hooks/pre-commit; ok land squash one
+  no "in git stash" land squash one; ok park hook; same "" "$(git status --porcelain)" "the checkout after park"; same "a f" "$(git show 'stash@{0}:src/a.x' | tr '\n' ' ' | sed 's/ $//')" "what was set aside"; ok backlog requeue R01; ok next R01; rm .git/hooks/pre-commit; ready; ok land squash one
   two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops merged land squash one; no "git show $(git rev-parse HEAD)" land squash one; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; says "was interrupted"; ok close
   two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops moved land squash one; ok land; says "finished"; ok rollback R01; undone
   two_tasks; was=$(refs); git config tag.gpgSign true; git config gpg.program false; no "could not write the tag" land ff; same "$was" "$(refs)" "after a tag that failed"
@@ -885,7 +886,7 @@ t_left_over() {
 doctor() { "$L" doctor > "$T/out" 2>&1 || true; }
 silent() { checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "$1"; }
 finished() { edit backlog.json '.items[0].status = "DONE"'; }
-function_only() { working; ok wt _int; put "$S/wt/_int" a "$(printf 'a\nfunction one')" one; ok "${LAND[@]}"; finished; }   # R01 only adds a function to a file that was there
+function_only() { working; ready; ok wt _int; put "$S/wt/_int" a "$(printf 'a\nfunction one')" one; ok "${LAND[@]}"; finished; }   # R01 only adds a function to a file that was there
 refused() {   # $1 = text: rollback refuses, and neither the branches nor the checkout change
   local was; was=$(refs); no "$1" rollback R01; same "$was" "$(refs)" "after the refused rollback"; doctor; silent "R01 is still there"
 }
@@ -912,7 +913,7 @@ t_rollback_brought_back() {   # undone, the record is missing, and the person br
       if [ $more = no ]; then ok rollback R01; undone; else put . src/a.x "$(printf 'a\nmore')" more; refused "conflicts with later work"; fi
     done
   done
-  working; git rm -q a; put . b "$(printf 'one\ntwo')" b; git -C "$S/wt/_int" status > /dev/null 2>&1 || ok wt _int   # a landing that only removes lines
+  working; ready; git rm -q a; put . b "$(printf 'one\ntwo')" b; git -C "$S/wt/_int" status > /dev/null 2>&1 || ok wt _int   # a landing that only removes lines
   git -C "$S/wt/_int" merge -q main; put "$S/wt/_int" b one less; ok land squash less; stops undone rollback R01; git cherry-pick HEAD~1 > /dev/null; put . b three more; refused "conflicts with later work"
 }
 t_land_leftover_work() {   # commits after the landing; branches and files that were never merged
@@ -928,14 +929,14 @@ t_land_nothing() {   # a requirement that needed no commit goes through to the n
   local how
   for how in ff squash; do
     land_as $how
-    working; ok wt _int; echo x > "$S/wt/_int/.coverage"; edit board.json '.feature.gate = "LAND" | .tasks[].status = "DONE"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
+    working; ok wt _int; echo x > "$S/wt/_int/.coverage"; ready; edit board.json '.feature.gate = "LAND"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
     holds "$S/kept/R01-integration/.coverage"; same "" "$(git for-each-ref refs/heads/lbo refs/tags)" "branches and tags"; ok gate next; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
     working; ok wt T1; put "$S/wt/T1" src/a.x a t1; no "not in it: lbo/R01/T1" "${LAND[@]}"
     working; ok wt T1; mkdir "$S/wt/T1/src"; echo a > "$S/wt/T1/src/a.x"; no "not in it: $S/wt/T1" "${LAND[@]}"
     working; ok wt _int; echo a >> "$S/wt/_int/a"; no "not in it: $S/wt/_int" "${LAND[@]}"
-    working; ok "${LAND[@]}"; says "nothing to land"   # no worktree was ever made
+    working; ready; ok "${LAND[@]}"; says "nothing to land"   # no worktree was ever made
   done
-  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ready; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
 }
 t_land_old_tag() {   # stopped by 0.9.0 after it had removed the branches; and an old tag of a landing that was undone
   local base tip; two_tasks; base=$(git rev-parse HEAD); git merge -q lbo/R01/integration; tip=$(git rev-parse HEAD); ok clean; git branch -q -D lbo/R01/integration lbo/R01/T1 lbo/R01/T2
@@ -950,7 +951,7 @@ t_land_stopped_more() {
   two_tasks; stops staged land squash one; echo mine >> src/a.x; git add src/a.x; ok status; silent "the person staged more"; no "uncommitted changes" land squash one; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the staged edit"
 }
 old_tag() {   # R01 has just started, and the tag is of an earlier round: no landing is seen, and the new one is recorded right
-  local base; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; ok "${LAND[@]}"; says "nothing to land"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  local base; ready; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; ok "${LAND[@]}"; says "nothing to land"; is "$S/backlog.json" '.items[0].checkpoint == null'
   ok wt _int; ok status; silent "an old tag, nothing committed yet"; put "$S/wt/_int" src/n.x new new; ok status; silent "an old tag, new work"
   base=$(git rev-parse HEAD); ok "${LAND[@]}"; checkpoint "$base" "$(git rev-parse HEAD)" "${LAND[1]}" "$(git symbolic-ref --short HEAD)"; ok rollback R01; gone_from src/n.x
 }
@@ -959,7 +960,7 @@ t_land_old_tag_same_line() {   # later work has a line in common with the old la
   local how more base
   for how in ff squash; do
     land_as $how
-    working; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; ok rollback R01; ok park again; put . other.x "$(printf 'import x\ntwo')" other; ok backlog requeue R01; ok next R01; old_tag
+    working; ready; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; ok rollback R01; ok park again; put . other.x "$(printf 'import x\ntwo')" other; ok backlog requeue R01; ok next R01; old_tag
     for more in no yes; do
       two_tasks; ok "${LAND[@]}"; [ $more = no ] || put . other.x more more; new_state; ok next R01; old_tag; holds src/a.x
     done
@@ -971,7 +972,7 @@ t_land_old_tag_same_line() {   # later work has a line in common with the old la
 with_submodule() {   # R01 has one commit in _int, where the submodule is checked out
   rm -rf "${T:?}/sub"; git init -q -b main "$T/sub"; put "$T/sub" s s s
   fresh; git -c protocol.file.allow=always submodule --quiet add "$T/sub" sub; git commit -qm sub; ok backlog import "$ITEMS"; ok next R01; ok wt _int
-  git -C "$S/wt/_int" -c protocol.file.allow=always submodule --quiet update --init; put "$S/wt/_int" src/a.x a a
+  git -C "$S/wt/_int" -c protocol.file.allow=always submodule --quiet update --init; put "$S/wt/_int" src/a.x a a; ready
 }
 next_starts() {   # R01 is closed, and R02 gets its own worktree
   edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
@@ -996,7 +997,7 @@ t_rollback_done() {   # lbo cannot prove that it was undone, because later work 
   local how at base
   for how in ff squash; do
     for at in "" --reset; do
-      land_as $how; working; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; finished; stops undone rollback R01 $at; put . other.x "$(printf 'import x\ntwo')" other; base=$(git rev-parse HEAD)
+      land_as $how; working; ready; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; finished; stops undone rollback R01 $at; put . other.x "$(printf 'import x\ntwo')" other; base=$(git rev-parse HEAD)
       no "nothing of it is left: lbo.sh rollback R01 --done" rollback R01; [ -n "$at" ] || { doctor; says "look: R01 is DONE, but was undone on main"; }
       ok rollback R01 --done; undone; same "$base" "$(git rev-parse HEAD)" "main"; doctor; checks=$((checks + 1)); ! grep -q "look: R01" "$T/out" || fail "the rollback is recorded"
     done
@@ -1273,6 +1274,197 @@ t_close_lock() {   # close holds the lock while it looks at git: it waits for ot
     same "" "$(cat "$T"/rc.* | grep -v '^0 ')" "commands at the same time as close"; same 7 "$(cat "$T"/rc.* | grep -c .)" "commands that ended"
     is "$S/backlog.json" '.items[0].status == "DONE"'; is "$S/board.json" '(.tasks == []) and (.steps | length == 1)'; clean_up_left "close with others"
   done
+}
+
+# ---- proof at landing -----------------------------------------------------------------------------
+CHECK='test -s src/a.x'; LAND_WAYS="ff squash manual"
+proving() {   # R01 has one commit in _int and its task is done; its check, $1 or $CHECK, has not run
+  fresh; mkdir -p "$T/marks"; rm -f "$T"/marks/*; put . tests/a_test.sh "$(printf 'setup 1\nassert one\nsleep 1')" tests; I=$S/wt/_int
+  jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two"}]}' > "$T/items"
+  ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; put "$I" src/a.x a a; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
+}
+way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
+lands() {   # the command in LAND succeeds, and the requirement can be closed
+  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+}
+in_int() { cd "$I"; "$@"; cd "$T/repo"; }
+printed() { sed -n "s|^    \\($L exec .*\\)|\\1|p" "$T/out"; }   # the commands that the last refusal printed
+t_proof_check() {   # refused until the listed check has passed; the refusal prints the command, and running it is enough
+  local how cmd was
+  for how in $LAND_WAYS; do
+    proving; way $how; was=$(refs); no "checks that have not passed on exactly this content" "${LAND[@]}"; says "never ran on this content"; says 'unattended: lbo.sh park "<reason>"'; same "$was" "$(refs)" "after the refusal"
+    cmd=$(printed); same "$L exec check-1 '$CHECK'" "$cmd" "the command that solves it"; bash -c "$cmd" > "$T/out" 2>&1 || fail "the printed command should pass"; lands
+  done
+  # the last run counts: a failure after a pass, and a pass after a failure
+  proving "test ! -e $T/marks/red"; way ff; ok exec check-1 "test ! -e $T/marks/red"; : > "$T/marks/red"; no "" exec check-1 "test ! -e $T/marks/red"; no "it FAILED on this content (exit 1), log: $S/logs/R01-check-1.log" land ff; says "Diagnostician"; ok gate; says "it FAILED"
+  rm "$T/marks/red"; ok exec other "test ! -e $T/marks/red"; lands
+  # another command that passes is no proof, and one that hangs is a failure
+  proving; ok exec check-1 true; no "never ran" land ff
+  proving "sleep 30"; LBO_MIN_S=1 "$L" exec --max 1 check-1 "sleep 30" > /dev/null 2>&1 || true; no "it FAILED on this content (exit 124)" land ff
+}
+t_proof_tasks() {   # an open task or a running step
+  local how
+  for how in $LAND_WAYS; do
+    proving; ok exec c "$CHECK"; way $how; edit board.json '.tasks[0].status = "BLOCKED"'; no "not finished: T1 (BLOCKED)" "${LAND[@]}"; says "lbo.sh tasks drop <id>"
+    ok tasks drop T1; ok start gate verifier; no "not finished: gate/verifier (running)" "${LAND[@]}"; ok finish gate verifier DONE; lands
+  done
+}
+t_proof_same_content() {   # what does not change the content asks for no new run: this check could pass only once
+  local once how; once="[ ! -e $T/marks/ran ] && : > $T/marks/ran"
+  for how in $LAND_WAYS; do
+    proving "$once"; way $how; ok exec check-1 "$once"
+    git -C "$I" commit -q --allow-empty -m "only a record"; put "$I" "docs/a ñ.md" text docs; put "$I" CHANGELOG.md text docs; git -C "$I" rm -q CHANGELOG.md; git -C "$I" commit -qm "docs again"
+    git -C "$I" commit -q --amend -m "another message"; git -C "$I" merge -q main > /dev/null
+    grep -q "^Passed already on exactly this content" "$("$L" brief gate verifier)" || fail "the Verifier should not run it again"; ! grep -q "^Commands to run" "$("$L" brief gate verifier)" || fail "no command is left to run"
+    lands
+  done
+  # a change that is taken back is the old content; a change in the code is not, and the refusal names the file
+  proving "$once"; ok exec check-1 "$once"; put "$I" src/b.x b b; no "different since then: src/b.x" land ff; grep -qF "check-1 '" "$("$L" brief gate verifier)" || fail "the Verifier should run it again"
+  git -C "$I" revert --no-edit HEAD > /dev/null; way ff; lands
+  # main has moved and was merged in: other content
+  proving; ok exec check-1 "$CHECK"; put . other.x o other; git -C "$I" merge -q --no-ff -m main main; no "different since then: other.x" land ff; ok exec check-1 "$CHECK"; way squash; lands
+}
+t_proof_unsaved() {   # a check tests the files as they are, committed or not
+  local w
+  proving; echo b > "$I/src/a.x"; echo n > "$I/src/new.x"; mkdir "$I/build"; echo o > "$I/build/o"; w=$(git -C "$I" status --porcelain); ok exec T1-worker "$CHECK"; same "$w" "$(git -C "$I" status --porcelain)" "the worktree after exec"
+  no "a check there tests them too: src/a.x" land ff; says "different since then: src/a.x"   # what was tested is not what would land
+  git -C "$I" add src; git -C "$I" commit -qm "as tested"; way ff; ok land ff; says "note: these files are not in git, but were there when its checks passed: build/"; holds src/new.x   # the Worker's run before its commit is the proof
+  is <(tail -1 "$S/logs/runs.jsonl") ".req == \"R01\" and .cmd == \"$CHECK\" and .rc == 0 and (.commit | length == 40) and (.tree | length == 40) and .unsaved == [\" M src/a.x\", \"?? build/\", \"?? src/new.x\"]"
+  # what a check leaves behind where a task may write does not hold up the next check
+  proving "echo x > src/left.x"; edit board.json ".feature.checks += [\"$CHECK\"]"; ok exec check-1 "echo x > src/left.x"; ok exec check-2 "$CHECK"; lands
+}
+t_proof_files() {   # only allowed files, documents, and what the person or the Decider approved
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; put "$I" "other ñ.x" o other; put "$I" docs/x.md d docs; ok exec check-1 "$CHECK"; no "OUTSIDE: other ñ.x" "${LAND[@]}"; no_says "docs/x.md"; says "R01-files"
+    ok decide --by person R01-files "may it?" "no, take it out" why; no "OUTSIDE" "${LAND[@]}"; ok decide --by person R01-files "may it?" "APPROVE" "it is needed"; ok diffcheck _int; says "approved in R01-files: other ñ.x"
+    put "$I" third.x t third; no "OUTSIDE: third.x" "${LAND[@]}"; no_says "OUTSIDE: other"
+    git -C "$I" rm -q third.x; git -C "$I" commit -qm "taken out"; lands   # the content of the check again
+  done
+  # files that came with main are not the requirement's; a board with no allowed files or no base compares nothing
+  proving; put . other.x o other; git -C "$I" merge -q --no-ff -m main main; ok exec check-1 "$CHECK"; ok diffcheck _int; way ff; lands
+  proving; ok exec check-1 "$CHECK"; edit board.json '.feature.base = "" | .feature.writes = [] | .tasks = []'; lands
+}
+t_proof_tests() {   # an assertion that was there needs a yes; a wait does not
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 2\nassert one\nsleep 9')" waits; ok exec check-1 "$CHECK"; ok testdiff all; says "none"; says "They need no yes"; says "tests/a_test.sh: sleep 1"; lands
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide R01-testdiff "ok?" "APPROVE" "replaced"; lands
+  done
+}
+t_testdiff_kinds() {   # which removed lines are asked about: A in front of a line; what is not recognised at all is asked about too
+  local f n
+  kinds() {   # $1 = file; standard input = its lines, with "A " or ". " in front; all of them are removed
+    fresh; mkdir -p "$(dirname "$1")"; cat > "$T/lines"; cut -c3- "$T/lines" > "$1"; git add -A; git commit -qm tests; ok backlog import '[{"id":"R01","title":"one"}]'; ok next R01; ok wt _int
+    echo "nothing" > "$S/wt/_int/$1"; git -C "$S/wt/_int" commit -qam gone; "$L" testdiff all > "$T/out" 2>&1 || true
+    same "$(sed -n "s|^A \(.*[^ ].*\)|$1: \1|p" "$T/lines")" "$(sed '/^TEST CHANGES/,$d' "$T/out")" "the lines asked about in $1"
+  }
+  kinds "Tests/App UITests.swift" <<'EOF'
+. import XCTest
+A final class AppUITests: XCTestCase {
+.   let app = XCUIApplication()
+A   func testOpensTheAlbum() {
+.     app.launch()
+.     sleep(3)
+.     // expected to be slow
+A     XCTAssertEqual(
+A       app.cells.count,
+A       42)
+.     app.buttons["Next"].tap()
+A     #expect(app.isReady)
+.   }
+. }
+EOF
+  kinds web/a.spec.ts <<'EOF'
+. import { page } from './page'
+. const user = require('./user')
+A describe('the album', () => {
+.   beforeEach(() => { page.open() })
+.   test.setTimeout(30000)
+A   it('should open', async () => {
+.     await page.waitForTimeout(500)
+A     expect(page.title())
+A       .toEqual({
+A         name: 'one' })
+.     await page.close()
+.   })
+. })
+EOF
+  kinds tests/test_a.py <<'EOF'
+. import pytest
+. DELAY = 3
+A def test_one(client):
+.     time.sleep(DELAY)
+A     assert client.get("/") == {
+A         "a": 1,
+A     }
+.     client.close()
+EOF
+  kinds tests/run.sh <<'EOF'
+. set -eu
+. sleep 2
+A out=$(run) || exit 1
+A grep -q done log || fail "not done"
+EOF
+  kinds tests/expected.txt <<'EOF'
+A 42 photos
+A 3 albums
+EOF
+}
+t_proof_known_failing() {   # a check that failed before too can never pass: a recorded yes for this content lets it land
+  local how
+  for how in $LAND_WAYS; do
+    proving false; way $how; no "" exec check-1 false; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
+    ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
+    git -C "$I" revert --no-edit HEAD > /dev/null; lands
+  done
+}
+t_proof_stopped() {   # a landing that was stopped is repeated; one that is merged is recorded, whatever became of the proof
+  local how at
+  for how in ff squash; do
+    for at in tagged staged merged moved recorded cleaned; do
+      [ "$how $at" != "ff staged" ] || continue
+      proving; ok exec check-1 "$CHECK"; way $how; stops $at "${LAND[@]}"; case $at in merged|moved) rm "$S/logs/runs.jsonl" ;; esac; lands; is "$S/backlog.json" '.items[0].checkpoint.after != null'; same "" "$(git status --porcelain)" "the checkout"
+    done
+  done
+  proving; ok exec check-1 "$CHECK"; way squash; stops staged "${LAND[@]}"; rm "$S/logs/runs.jsonl"; no "never ran" "${LAND[@]}"; same "" "$(git status --porcelain)" "the checkout"; ok exec check-1 "$CHECK"; lands   # begun by an older version
+}
+t_proof_before() {   # work from before lbo recorded the content, and what has landed or was ended in another way
+  local how st
+  for how in $LAND_WAYS; do
+    proving; way $how; echo "{\"cwd\":\"$I\",\"name\":\"check-1\",\"i\":1,\"start\":1,\"secs\":1,\"rc\":0}" > "$S/logs/runs.jsonl"; no "never ran" "${LAND[@]}"; ok exec check-1 "$CHECK"; lands
+  done
+  for st in ROLLED_BACK REPLACED REMOVED; do proving; edit backlog.json ".items[0].status = \"$st\""; ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"$st\""; done
+  proving; git merge -q lbo/R01/integration; no "never ran" gate next; no "R01 cannot land yet" land ff; ok exec check-1 "$CHECK"; ok gate next   # merged by hand; the proof can still be given
+  proving; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; ok gate next; ok close
+  proving; edit board.json '.feature.gate = "CLOSED"'; ok close
+}
+t_proof_ways_on() {   # each refusal: do what it says, or park, and the next requirement starts
+  proving; ok clean; no "First: lbo.sh wt _int" land ff; ok wt _int; ok exec check-1 "$CHECK"; way ff; lands
+  proving; ok gate; says "missing before it can land"; says "check-1"; no "never ran" land ff; ok park "its check cannot run here"; ok next R02
+  proving; put "$I" other.x o o; no "OUTSIDE: other.x" land ff; ok tasks '[{"id":"F1","title":"take it out","role":"worker","wt":"_int","writes":["other.x"]}]'; ok start F1; rm "$I/other.x"; ok commit F1 out; ok finish F1 DONE; ok exec check-1 "$CHECK"; way ff; lands
+}
+t_proof_listed_forms() {   # checks that go through lbo by themselves
+  # shellcheck disable=SC2016
+  proving; jq --arg l "$L" '.feature.checks = ["\($l) exec -n 2 R01-two '\''test \"$(cat src/a.x)\" = a'\''", "\($l) exec three \"test -d $HOME\"", "\($l) diffcheck R01", "diffcheck R01: only src"]' "$S/board.json" > "$T/b"; cp "$T/b" "$S/board.json"
+  no "exec -n 2 R01-two" land ff; says "exec three"; no_says "diffcheck"
+  bash -c "$(jq -r '.feature.checks[0]' "$S/board.json")" > "$T/out" 2>&1 || fail "the first check should pass"; no "exec three" land ff; no_says "R01-two"
+  bash -c "$(jq -r '.feature.checks[1]' "$S/board.json")" > "$T/out" 2>&1 || fail "the second check should pass"; way ff; lands
+}
+t_proof_deferred() {   # a check that waits for the full run of a batch stops no landing, is no pass, and is recorded once with the landing
+  local how at runs
+  for how in $LAND_WAYS; do
+    proving; way $how; runs=$S/logs/runs.jsonl; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'
+    grep -A1 "^Deferred to a full run later" "$("$L" brief gate verifier)" | grep -qF "check-2 'slow suite'" || fail "the brief should say that it is deferred"
+    no "check-1" "${LAND[@]}"; no_says "slow suite"; ok exec check-1 "$CHECK"
+    case $how in manual) at=$(git rev-parse lbo/R01/integration) ;; squash) stops moved "${LAND[@]}"; at=$(git rev-parse HEAD) ;; ff) stops deferred "${LAND[@]}"; at=$(git rev-parse HEAD) ;; esac
+    lands; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
+    is <(grep '"deferred":true' "$runs") ".req == \"R01\" and .check == \"slow suite\" and .cmd == \"slow suite\" and .commit == \"$at\" and (.tree | length == 40) and (has(\"rc\") | not)"
+  done
+  proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
+  # the record is not taken for a run of it, neither passed nor failed; and one that did pass is not deferred
+  proving; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
+  proving; edit board.json '.feature.deferred = .feature.checks'; ok exec check-1 "$CHECK"; ok land ff; no_says "deferred"; same 0 "$(grep -c '"deferred"' "$S/logs/runs.jsonl")" "records"
 }
 
 ran=0

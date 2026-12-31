@@ -13,9 +13,20 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   requirement that adds or changes `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` or `graphify-out`, in any folder, and
   says how to go on. Found in a real project whose requirement texts told agents to build the code graph inside it. What is in
   the checkout, and graphify's hooks, are only a warning in `next`, `land` and `doctor`.
+- `land`, and `gate next` when you land by hand, refuse until the tasks are done, every listed check has passed on exactly the
+  content that lands, only allowed files changed, and changed assertions have a yes. The refusal lists what is missing and the
+  commands that solve it; `gate` shows it beforehand. Found in an audit of a real project, where `land` looked at none of this.
+  Files under the project's `docs` paths are always allowed and make no check run again. A yes for other files or for tests
+  that failed before too is recorded as decision `<id>-files` or `<id>-checks`. A requirement in progress needs one more run
+  of its checks after the update.
+- `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`. The Verifier's
+  brief leaves out checks that have passed on exactly this content.
 
 ### Changed
 
+- `testdiff` asks only for changed or removed assertions and tests. Other changed lines, such as waits and setup, are listed and
+  need no yes. In a file where it recognises no assertion, every line still does.
+- `diffcheck _int` allows the project's `docs` paths, and does not count files that came in with a merge of the main branch.
 - `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
   state folder, without what git ignores there (build output). It ends with an error when the integration branch has commits that did not land.
 - `land` says "nothing to land" and ends well when a requirement needed no commit or was merged by hand, instead of writing an
@@ -55,6 +66,7 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   without quota.
 - `accept` refuses a draft whose `update`, `replace` or `remove` effect names the requirement being built, and changes nothing. For
   `update` it says to park that one first, or to draft again after the close; the others can be accepted after a close or park.
+- `testdiff` and `diffcheck` read file names with spaces or accents correctly.
 - `tasks` refuses what git or a Mac cannot keep apart: the ids `integration` and `_int` in any capitals, `..`, an end of `.` or `.lock`,
   and two ids that differ only in capitals. It also refuses rows on a closed requirement (close it first) and brace lists in write
   paths (`{a,b}`, `{1..3}`).

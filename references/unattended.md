@@ -30,7 +30,7 @@ decision, settle it in this order, and log every decision so the person can find
    park the requirement if it cannot go on without the answer, and continue with other work.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
-`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed test lines. `lbo.sh decisions` shows the person the questions waiting for them
+`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, `R18-files` and `R18-checks` when `land` names them. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
 | Decision point | What the Decider may approve |
@@ -38,6 +38,8 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 | `add`: a draft and the Analyst's questions | Accepting it with its placement, when every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
 | `TESTS`: the Test Validator's entries | `add`, `rewrite`, and `remove` of a test the proposal shows is obsolete, to keep the suite lean |
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
+| Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
+| A check that never passed (`<id>-checks`) | Only when every test that fails in it is known to have failed before this requirement |
 | A cause found in the product | A fix task now, or a request for later |
 | An item marked `NEEDS_UPDATE` | Revising it through `add` under the same rule as a draft, or leaving it for the person |
 

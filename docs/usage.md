@@ -54,10 +54,10 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `handoff <task> <JSON>` | Store what a stopped agent left for the next one |
 | `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now. While a requirement is active, `exec` called outside its worktrees, for instance in your checkout, runs in the worktree in use and says so; it refuses when there is none yet or several are in use. It also refuses a command with a `$NAME` that nothing sets |
 | `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git`. `--executable <file> ...` at the end makes those files executable, in the commit and in the worktree, also when nothing else changed |
-| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed lines in existing tests; write the requirement's diff for a reviewer |
+| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed or removed assertions and tests that existed before (waits and setup are listed apart, and need no yes); write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE` |
-| `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
+| `land`, `clean` | Merge a finished requirement locally (never pushes), once its tasks, checks and changed files allow it: a refusal lists what is missing and the commands that solve it, and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
 | `decide`, `decisions` | Log a decision (the orchestrator's, or your answer); show the decision log, questions waiting for you first |
 | `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
 | `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed; `--done` only records that you undid it yourself); set the active requirement aside and free the board, with its unfinished work committed on its branches |
@@ -110,7 +110,7 @@ To leave it running without you, see [Unattended runs](unattended.md).
   | `map.json` | Objectives, user flows, features, rules, and links between requirements |
   | `reqs/`, `drafts/` | Requirement texts; drafts waiting for your confirmation |
   | `findings/`, `briefs/` | Role outputs (test proposals, reviews, diagnoses); agent briefs |
-  | `logs/` | Check logs; `durations.json` (last passing time per command, which sets the time limit), `runs.jsonl` (every run, for the per-task limit), and a `<name>.log.run` record while a check runs |
+  | `logs/` | Check logs; `durations.json` (last passing time per command, which sets the time limit), `runs.jsonl` (every run with its command, result, commit and content, which `land` reads and the per-task limit counts), and a `<name>.log.run` record while a check runs |
   | `wt/` | Git worktrees where agents make changes |
   | `kept/` | Old worktrees with files or commits that are saved nowhere else, without what git ignores. lbo never deletes them; `lbo.sh doctor` lists them with the command that does |
   | `spec.md`, `archive.jsonl` | Locked decisions when an Architect was used; finished tasks |

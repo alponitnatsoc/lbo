@@ -41,7 +41,7 @@ flowchart TD
     V -->|passes| R["REVIEW: security,<br/>performance, conformance"]
     R -->|accepted findings become tasks| W
     R --> DOC["DOCS"]
-    DOC --> L["LAND: manual, fast-forward<br/>or squash, never pushed;<br/>checkpoint tag lbo/id"]
+    DOC --> L["LAND: only when each check passed<br/>on exactly this content; manual, fast-forward<br/>or squash, never pushed;<br/>checkpoint tag lbo/id"]
     L --> CL["CLOSED: close archives the tasks,<br/>records the result, marks it DONE;<br/>waiting requests listed"]
     S -.->|"unattended: a choice the orchestrator<br/>cannot settle from the reply"| DC["Decider<br/>decides from the goals, logged;<br/>a hard limit or a question only<br/>you can answer parks the requirement"]
     DC -.-> S
@@ -49,12 +49,15 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 1943142732 -->
+<!-- docs-checked: 1361590961 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
 A small item is one Worker task and the Verifier.
 
+- **Proof at landing.** A requirement lands only when its tasks are done, each listed check has passed on exactly the content
+  that lands, only allowed files changed, and you said yes to changed assertions. lbo records the content with every check run,
+  so nothing runs twice: a check that passed is asked for again only when a file changed that is not under the project's `docs` paths.
 - **Serial path (the default).** Tasks run one after another, each by a fresh Worker, in one
   worktree on the requirement's integration branch.
 - **Team path.** Added only when it pays: one bounded Architect call before the first task when

@@ -127,6 +127,9 @@ Run `lbo setup` again after changing model names or roles. How finished work lan
 (`manual`, `ff` or `squash`) is set per project, and roles can be too, each with a command:
 `lbo backlog project '{"land": "squash"}'` and `lbo backlog project '{"roles": {"docs": "always"}}'`.
 
+**Which files are documents.** `lbo backlog project '{"docs": ["CHANGELOG.md", "docs/**"]}'` names them. Every requirement may
+change them, and a change there does not make the checks run again before landing. List only files that no check depends on.
+
 **A repository without agent files.** `lbo backlog project '{"clean_repo": true}'` (off by default; `null` turns it off) keeps
 these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` and `graphify-out`.
 

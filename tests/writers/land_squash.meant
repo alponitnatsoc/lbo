@@ -1,3 +1,5 @@
 # the refusal names a way on
 < lbo: the checkout has uncommitted changes; land refuses to touch it
 > lbo: the checkout has uncommitted changes; land refuses to touch it. Ask the person to commit or stash them; unattended: lbo.sh park "<reason>"
+# a requirement without checks lands, but not in silence
+> note: R02 lists no checks, so nothing shows that it works
