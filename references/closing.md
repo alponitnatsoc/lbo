@@ -96,7 +96,7 @@ The graph alone never picks the tests: an empty `tests` or `affected` result pro
 run and passed on the project's branch with those landings in it. Run it once for all of them when enough has piled up, when something could really be broken, or when nothing
 else is left to start. A git release alone is no reason. The same check passing in a later requirement counts when that one lands. One that fails is
 a fault: save it with `lbo.sh request`, and `add` it as a bug that came up in testing, with that check among its checks. Only the person can drop one
-(`lbo.sh deferred drop <n> "<why>"`), for a check that no longer exists. "Its landing is not on this branch": the run counts only on the branch that has it.
+(`lbo.sh deferred drop <n> "<why>"`), for a check that no longer exists. That is no pass: a `PARTIAL` item then waits for their own yes to that line. "Its landing is not on this branch": the run counts only on the branch that has it.
 
 ## Running checks
 

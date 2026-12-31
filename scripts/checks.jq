@@ -33,7 +33,7 @@ def wrapper:
 | (.feature.checks // []) | to_entries[] | .value as $check
 | {check: $check, deferred: any($later[]; . == $check), data: any($data[]; . == $check),
    repeat: 1, name: "check-\(.key + 1)", max: null, quiet: null}
-| if $check | test("^([^ ]*lbo\\.sh )?diffcheck( |$)") then
+| if $check | test("\\A([^ \\t\\n]*lbo\\.sh[ \\t]+)?diffcheck([ \\t]|\\z)") and (test("[;&|<>`\\n]|\\$\\(") | not) then   # with `&& make test` behind it, it is a command to run
     select(.data) + {cmd: null, wrapped: false, deferred: false, run: "Use a data check that tests behavior. diffcheck only checks file paths."}
   elif $check | test("^[ \\t]*(?:[^[:space:]]*/)?lbo(?:\\.sh)?[ \\t]+exec([ \\t]|$)") then
     . + {wrapped: true, run: $check} + ((try ($check | select(test("[\\r\\n]") | not) | wrapper)) //

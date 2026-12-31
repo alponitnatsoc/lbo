@@ -2,6 +2,39 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-12-31
+
+Repairs from a review of 0.10.0. Update before you run `lbo-loop` again.
+
+**When you update:** boards and backlogs load as they are. A listed check that begins with `diffcheck` and goes on with another command, such as
+`lbo.sh diffcheck _int && make test`, now has to pass: until now it was left out. If you described a diffcheck in words with `;`, `&`, `|`, `<` or `>` in them, take those out:
+`lbo backlog set <id> '{"checks": [...]}'`.
+
+### Added
+
+- `lbo version` says which version you run, from where, and which other copies are on your PATH. `lbo --version` and `lbo-loop --version` print only the version.
+
+### Changed
+
+- The README and the guides use one name for each command: `lbo` and `lbo-loop`.
+- `lbo deferred drop` also works for a check that a `PARTIAL` requirement waits for. It counts as no pass: that line then waits for your own yes.
+
+### Fixed
+
+- **Work could land after the loop had stopped.** A session is now stopped with everything it started, also on Ctrl-C and when the terminal closes, and
+  what is left of an ended session does not land.
+- **`lbo loop halt` was lost** when the requirement at hand closed or was parked. It now stays, stops `flow` before the next step, and a session of the loop can then
+  neither land, start a task nor lift it.
+- **A test behind a `diffcheck` was never run**, and the requirement could be `DONE` without it.
+- **A squash landing kept what a Git hook changed**, though no check had run on that. It is now taken back, with the way on.
+- **`gate next` closed a requirement that had never landed,** when its land mode is `ff` or `squash`. It now asks for `land` first.
+- A requirement stayed `PARTIAL` when the one that completes it had closed before its deferred check passed.
+- A changed check list of one `PARTIAL` requirement stopped `batch` for the whole project and later landings halfway.
+- `verify`, `flow` and `batch` failed when a check left a new file in the allowed paths.
+- `flow` did not merge a fix task that has its own worktree, and stopped at build output beside the work.
+- A process left behind by a usage query could keep the project locked for the next `lbo-loop`.
+- Each failed `batch` left another checkout. One is kept, and `lbo clean` removes it.
+
 ## [0.10.0] - 2026-12-31
 
 Routine checks and closing steps are run by lbo itself, and a check left for later counts only once it has passed.

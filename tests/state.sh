@@ -1304,7 +1304,7 @@ proving() {   # R01 has one commit in _int and its task is done; its check, $1 o
   jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
   ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; put "$I" src/a.x a a; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
 }
-way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
+way() { case $1 in manual) LAND=(gate next); edit board.json '.feature.land = "manual"' ;; *) land_as "$1" ;; esac; }
 lands() {   # the command in LAND succeeds, and the requirement can be closed
   ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"${1:-DONE}\""
 }
@@ -1587,7 +1587,7 @@ t_proof_deferred() {   # a check that waits for the full run of a batch stops no
   done
   proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
   # the record is not taken for a run of it, neither passed nor failed; and one that did pass is not deferred
-  proving; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
+  proving; way manual; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
   proving; edit board.json '.feature.deferred = .feature.checks'; ok exec check-1 "$CHECK"; ok land ff; no_says "deferred"; same 0 "$(grep -c '"deferred"' "$S/logs/runs.jsonl")" "records"
 }
 
@@ -1766,11 +1766,69 @@ t_deferred_by_later() {   # the same check passing in a later requirement counts
 t_deferred_ends() {   # undone with its landing, or dropped by the person, and by nobody else
   local how; for how in "" --reset; do landed_early ff; ok rollback R01 $how; listed no "$SLOW"; done
   landed_early ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
-  no "still decides acceptance" deferred drop 1 "the script is gone"
-  is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and (.missing[0].deferred != null)'
-  # An older item that was already DONE still has the explicit drop option.
-  edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
+  # What it was to prove is not proven by dropping it: that waits for the person's own yes.
+  no "only the person leaves" backlog release-check "$SLOW"; no "has not passed yet" backlog set R01 "$(jq -n --arg c "$CHECK" '{checks: [$c]}')"
+  ok deferred drop 1 "the script is gone"; says "R01 stays PARTIAL"; is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and .missing[0].deferred == null'
+  ok decide --by person R01-deferred-1 q APPROVE seen; is "$S/backlog.json" '.items[0].status == "DONE"'
+  # An older item that was already DONE has nothing that waits.
+  landed_early ff; edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
   ok deferred drop 1 "the script is gone"; listed no "$SLOW"; is <(tail -1 "$S/decisions.jsonl") '.by == "person" and .why == "the script is gone"'
+}
+t_halt_stays() {   # somebody halts the loop while a session works: what is finished may close, and nothing new starts
+  local said='.loop.status == "HALT" and .loop.note == "person says stop"'
+  closing; ok loop begin claude decide; ok loop halt "person says stop"; ok close; says "loop HALT"; is "$S/board.json" "$said"
+  local -x LBO_LOOP_SESSION=1; no "the loop is halted (person says stop)" next; no "the loop is halted" loop run; no "the loop is halted" loop "done" x
+  ok loop wait; says "stays HALT"; is "$S/board.json" "$said"; unset LBO_LOOP_SESSION
+  working; ok loop halt "person says stop"; ok park "why"; is "$S/board.json" "$said"; ok next R03; is "$S/board.json" '.loop.status == "RUN"'   # a person who starts one has settled it
+}
+t_diffcheck_and() {   # a test behind a diffcheck is a test
+  proving "$L diffcheck R01 && test -s none"; no "never ran" land ff; proving "diffcheck R01; false"; no "never ran" land ff
+  proving "$L diffcheck R01"; ok land ff; proving "diffcheck _int"; ok land ff
+}
+t_squash_hook() {   # a hook changes what is committed, after the checks have passed on something else
+  local was; proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); hook pre-commit 'echo b > src/a.x; git add src/a.x'
+  no "a hook changed files while git committed R01" land squash one; says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"
+  is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; rm .git/hooks/pre-commit; ok land squash one
+  proving; ok exec x "$CHECK"; hook pre-commit 'mkdir -p docs; echo b > docs/n.md; git add docs'; ok land squash one   # no check is about documents
+}
+t_session_over() {   # what a session of the loop left running does not land after it
+  local gone_one; sh -c : & gone_one=$!; wait $gone_one
+  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow
+  # A sandbox with process numbers of its own cannot see the session: that is no sign that it ended.
+  local -x LBO_OWNER_NS="pid:[1]"; ok land ff; unset LBO_LOOP_SESSION LBO_OWNER_PID LBO_OWNER_NS
+  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$$ LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; ok land ff
+}
+t_halt_session() {   # after a halt, a session of the loop lands nothing and starts nothing, whichever command it uses
+  proving; ok exec x "$CHECK"; ok loop halt "person says stop"
+  local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$$; no "R01 was not landed" land ff; no "nothing new starts" start review security
+  is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; unset LBO_LOOP_SESSION; ok land ff
+}
+t_gate_unlanded() {   # LAND is not passed by proving work that is not on the branch
+  local how; for how in ff squash; do
+    proving; edit board.json ".feature.land = \"$how\""; ok exec x "$CHECK"; no "has not landed" gate next; is "$S/board.json" '.feature.gate == "LAND"'
+    if [ $how = ff ]; then ok land ff; else ok land squash one; fi; ok gate next; is "$S/board.json" '.feature.gate == "CLOSED"'
+  done
+}
+t_squash_refused_then_other() {   # other work after a refused landing is not the requirement's, though its check passes there too
+  proving true; edit board.json '.feature.land = "squash"'; ok exec x true; hook pre-commit 'echo b > src/a.x; git add src/a.x'
+  no "a hook changed files" land squash one; rm .git/hooks/pre-commit; put . other.x o other; ok verify
+  no "R01 has not landed" gate next; is "$S/board.json" '.feature.gate == "LAND"'
+  git merge -q --no-edit lbo/R01/integration; ok land squash one; ok verify; ok gate next; is "$S/board.json" '.feature.gate == "CLOSED"'
+}
+t_squash_two_hooks() {   # one hook changes the content and another adds a commit, so it cannot be taken back: what is there must pass
+  proving; edit board.json '.feature.land = "squash"'; ok exec x "$CHECK"
+  hook pre-commit 'echo b > src/a.x; git add src/a.x'; hook post-commit '[ -e .git/once ] || { : > .git/once; git commit -q --no-verify --allow-empty -m extra; }'
+  "$L" land squash one > "$T/out" 2>&1 || true; rm -f .git/hooks/pre-commit .git/hooks/post-commit
+  no "" gate next; is "$S/board.json" '.feature.gate == "LAND"'
+}
+t_version() {
+  local v; v=$(sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL/SKILL.md"); fresh
+  same "lbo $v" "$("$L" --version)" "--version"; same "lbo $v" "$("$L" -v)" "-v"; same "lbo $v" "$("$SKILL/scripts/loop.sh" --version)" "lbo-loop --version"
+  same "lbo $v" "$("$L" version | head -1)" "version"; ok version; says "$SKILL"; (cd / && LBO_HOME=$T/none "$L" version) > "$T/out" || fail "version works outside a repository"; [ ! -e "$T/none" ] || fail "version should create no state"
+  # Homebrew's wrapper sets LBO_SKILL_DIR: another copy on the PATH still says its own version. One that is broken says none.
+  mkdir -p "$T/v1" "$T/v2" "$T/v3"; printf '#!/bin/sh\nLBO_SKILL_DIR="%s" exec "%s" "$@"\n' "$SKILL" "$L" > "$T/v1/lbo"
+  printf '#!/bin/sh\n[ -z "$LBO_SKILL_DIR" ] || { echo "lbo inherited"; exit; }\n[ "$1" = help ] && echo "loop-budgeted orchestration v0.9.1"\n' > "$T/v2/lbo"; printf '#!/bin/sh\ncat\nexit 1\n' > "$T/v3/lbo"
+  chmod +x "$T"/v?/lbo; PATH=$T/v1:$T/v3:$T/v2:$PATH "$T/v1/lbo" version > "$T/out"; says "v1/lbo  (lbo $v)"; says "v2/lbo  (lbo 0.9.1)"; says "v3/lbo  (version unknown)"
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass
   risky; ok backlog set R02 '{"deps":["R09"]}'; ok feature defer 2 why; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok loop begin claude decide
@@ -2002,7 +2060,8 @@ begin() {   # report every exit to the collector, including a timed-out or kille
       my $pid = fork();
       die "fork: $!" unless defined $pid;
       if (!$pid) {
-        POSIX::setpgid(0, 0) or die "setpgid: $!";
+        POSIX::setpgid(0, 0); # the parent does the same, and the second of the two can be refused
+        getpgrp() == $$ or die "setpgid: $!";
         exec @cmd or die "$cmd[0]: $!";
       }
       POSIX::setpgid($pid, $pid);

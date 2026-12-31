@@ -7,6 +7,7 @@
 #                               --settings: state folder and status line in Claude Code's settings
 #                               --bin: the lbo and lbo-loop commands in ~/.local/bin (for a clone)
 #   lbo.sh help [command]       the commands, grouped; or one command's arguments
+#   lbo.sh version              the version you run, from where, and other copies on the PATH; --version: only the version
 #   lbo.sh ref <name>           print one of the skill's reference files (closing, unattended ...) or the draft format
 #   lbo.sh check                "ok", or what is missing or stale
 #   lbo.sh doctor               readiness report for the current repo, with the command that fixes each problem
@@ -178,7 +179,7 @@ Finish and undo:flow verify batch gate land close try rollback set-aside clean
 Unattended runs:park decide
 Used by the agents:ref path wt brief tasks feature start finish handoff loop recover stale exec diffcheck commit testdiff diff
 Usage quota:usage statusline
-Help:help"
+Help:help version"
 header_of() {   # the header lines of one command (and their continuation lines), with lbo.sh shown as lbo
   sed -n '2,/^set -eu/p' "$self" | awk -v c="$1" '
     /^#   lbo\.sh / { split($0, w, " "); on = (w[3] == c) }
@@ -284,6 +285,15 @@ is_unattended() {   # is nobody there to say yes? ($s is set) True in a session 
 gone() {
   case $( (LC_ALL=C; kill -0 "$1") 2>&1) in *"No such process"*) return 0 ;; esac
   return 1
+}
+session_over() {   # did a session of lbo-loop start this, and has it ended? Then the driver may have started another one
+  [ -n "${LBO_LOOP_SESSION:-}" ] && [ -n "${LBO_OWNER_PID:-}" ] || return 1
+  # Codex's sandbox on Linux has process numbers of its own: there, not finding the session proves nothing.
+  [ "$(readlink /proc/self/ns/pid 2>/dev/null)" = "${LBO_OWNER_NS:-}" ] && gone "$LBO_OWNER_PID"
+}
+not_halted() {   # $1 = what is refused. Somebody halted the loop: its session finishes what runs, and starts and lands nothing
+  [ -z "${LBO_LOOP_SESSION:-}" ] || [ "$(jq -r '.loop.status' "$s/board.json")" != HALT ] ||
+    die "the loop is halted ($(jq -r '.loop.note // ""' "$s/board.json")), so $1. End this session"
 }
 owner_gone() {   # $1 "pid|start": true only when that session has certainly ended (a reused pid has another start time)
   local was now
@@ -610,9 +620,11 @@ baseline_approved() {   # one named check that failed on the reviewed content
   same_content "$at" "$yes" "$(tree_of "$tip")"
 }
 landing_tip() {   # manual merges prove what is checked out, including the merge resolution
-  local int=lbo/$fid/integration head tip
+  local int=lbo/$fid/integration head tip rc=0
   head=$(git -C "$r" rev-parse HEAD) || return
   tip=$(git -C "$r" rev-parse -q --verify "$int^{commit}") || { echo "$head"; return; }
+  # An interrupted landing whose content is not that of the integration branch: a hook changed it. What is there must pass.
+  landing "$fid" || rc=$?; [ "$rc" != 2 ] || { echo "$head"; return; }
   if [ "$(jq -r '.feature.land // "manual"' "$b")" = manual ] &&
     { holds "$tip" "$head" || [ "$(tree_of "$tip")" = "$(tree_of "$head")" ]; }; then
     echo "$head"
@@ -737,7 +749,8 @@ reconcile_checks() {
   [ -s "$s/backlog.json" ] && grep -q '"deferred": {' "$s/backlog.json" || return 0
   # shellcheck source=/dev/null
   . "$SKILL_DIR/scripts/controller.sh"
-  batch_reconcile
+  # What it cannot settle stays PARTIAL for `batch`; the landing or the full run that asks has happened already.
+  (batch_reconcile) || echo "the deferred checks could not be brought up to date; run: lbo.sh batch" >&2
 }
 met_lines() {   # acceptance requires its own passing check or person
   local n proof tree out=""; tree=$(tree_of "$1") || return 0
@@ -1180,6 +1193,7 @@ core_install() {   # a clone's Rust program: built from its source when Rust is 
 LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/download}
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in --version|-v) echo "lbo $(version)"; exit 0 ;; esac
 case $cmd in ""|help|-h|--help|setup) update_note ;; esac
 # Inspection should not onboard an unrelated checkout, refresh caches, or settle a journal.
 case $cmd in
@@ -1340,6 +1354,21 @@ EOT
       h=$(header_of "$1"); [ -n "$h" ] || die "no command '$1'; lbo help lists them"
       printf '%s\n' "$h"
     else help_text; fi
+    ;;
+  version)   # needs no repository, and creates nothing
+    echo "lbo $(version)"
+    at=$(cd "$SKILL_DIR" && pwd -P)
+    case $at in */Cellar/*) how="Homebrew" ;; *) how=$(git -C "$at" describe --tags --always --dirty 2>/dev/null) && how="a clone at $how" || how="a copy" ;; esac
+    echo "  runs from: $at  ($how)"
+    if [ -x "$CORE" ]; then echo "  Rust program: $CORE"; else echo "  Rust program: missing or older than its source; run: lbo setup"; fi
+    x=""; while IFS= read -r c; do
+      [ -n "$c" ] || continue
+      # Each says its own version: Homebrew's wrapper has set LBO_SKILL_DIR for this one.
+      y=$(env -u LBO_SKILL_DIR "$c" --version 2>/dev/null </dev/null | head -1)
+      case $y in "lbo "*) ;; *) y=$(env -u LBO_SKILL_DIR "$c" help 2>/dev/null </dev/null | sed -n 's/.*orchestration v/lbo /p'); y=${y:-version unknown} ;; esac   # before 0.10.1
+      [ -n "$x" ] || { x=1; echo "  on the PATH, the first one is used:"; }
+      echo "    $c  ($y)"
+    done <<<"$(type -ap lbo | awk '!seen[$0]++')"
     ;;
   graph)
     # The code graph agents look code up in: status, a code-only update, or graphify's post-commit hook.
@@ -1659,7 +1688,7 @@ EOT
   start)
     # Mark a task or a role step as running before its agent is dispatched, so no other session dispatches it again.
     # The estimate goes into the quota ledger. The owner is the session, so `recover` can tell when it has ended.
-    s=$(state); r=$(root); need_core; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
+    s=$(state); r=$(root); need_core; not_halted "nothing new starts"; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
     ;;
   finish)
     # The older full verifier entry point can settle exactly the checks it proved.
@@ -1674,9 +1703,10 @@ EOT
     ;;
   next)
     # Check, then git, then the state: when this is stopped in between, the item is still PENDING and `next` can be repeated.
-    s=$(state); r=$(root); result=$(core next --check yes -- "$@"); id=${result%%$'\n'*}
+    s=$(state); r=$(root); opts=(); [ -z "${LBO_LOOP_SESSION:-}" ] || opts=(--session yes)
+    result=$(core next --check yes ${opts[@]+"${opts[@]}"} -- "$@"); id=${result%%$'\n'*}
     if [ "$id" != "$result" ]; then printf '%s\n' "${result#*$'\n'}"; fi
-    resume "$id"; core next -- "$id"
+    resume "$id"; core next ${opts[@]+"${opts[@]}"} -- "$id"
     for d in "$s"/wt/*; do   # what a requirement that was landed by hand left behind; its branches stay
       [ -d "$d" ] || continue
       case $(branch_in "$d") in "lbo/$id/"*) continue ;; esac
@@ -1699,6 +1729,7 @@ EOT
     s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); opts=()
     [ "$cmd ${1:-}" != "feature defer" ] || [ -z "$fid" ] || opts=(--failed "$(failed_now)")
     [ "$cmd ${1:-}" != "backlog record-batch" ] || die "run lbo.sh batch to verify deferred checks"
+    [ "$cmd ${1:-}" != "backlog release-check" ] || die "only the person leaves a deferred check out: lbo.sh deferred drop <n> \"<why>\""
     core "$cmd" ${opts[@]+"${opts[@]}"} -- "$@"
     ;;
   tasks)
@@ -1708,6 +1739,7 @@ EOT
     s=$(state); r=$(root)
     if [ "$*" = runtime ]; then rt=$(core runtime --); echo "${rt%%$'\n'*}"; exit; fi
     opts=(); case ${1:-} in "done"|begin) left_checks ;; mode) is_unattended || opts=(--attended yes) ;; esac
+    [ -z "${LBO_LOOP_SESSION:-}" ] || opts+=(--session yes)
     core loop ${opts[@]+"${opts[@]}"} -- "$@"; [ "${1:-}" != "done" ] || show_waiting
     ;;
   recover)
@@ -1764,11 +1796,9 @@ EOT
         ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed. $way_out"
         case $n in ''|0*|*[!0-9]*) c="" ;; *) c=$(jq -cs --argjson n "$n" '.[$n - 1].check // empty' <<<"$w") ;; esac   # as JSON
         [ -n "$c" ] || die "no deferred check $n; see: lbo.sh deferred"
-        if jq -e --argjson check "$c" 'any(.items[]; .status == "PARTIAL" and any(.missing[]?; .deferred.check == $check))' "$s/backlog.json" >/dev/null; then
-          die "this check still decides acceptance for a PARTIAL item; verify it with lbo.sh batch or undo its landing"
-        fi
         core decide --by person -- full-drop "Leave out the deferred check $c?" "APPROVE" "$why"
-        no_longer_deferred ".check == $c" "dropped by the person: $why"; exit ;;
+        no_longer_deferred ".check == $c" "dropped by the person: $why"
+        core backlog -- release-check "$(jq -r . <<<"$c")"; exit ;;
       *) die "usage: lbo.sh deferred [drop <n> \"<why>\"]" ;;
     esac
     [ -n "$w" ] || { echo "nothing is deferred: every check that a landing left for later has passed"; exit 0; }
@@ -2090,6 +2120,15 @@ EOT
           at=$(landing_tip)
           if must_prove; then
             proof_tip=$at prove "$fid cannot leave LAND"
+            x=lbo/$fid/integration
+            if [ "$(jq -r '.feature.land // "manual"' "$b")" != manual ] && git -C "$r" rev-parse -q --verify "refs/heads/$x^{commit}" >/dev/null; then
+              rc=0; landing "$fid" || rc=$?
+              if [ "$rc" = 2 ]; then   # something was committed since that landing was interrupted: has it anything of this one?
+                traces "$after^" "$x" "$after^" HEAD || die "$fid has not landed: nothing of $x is in $(branch_in "$r"). Merge it by hand, then: lbo.sh land"
+              elif [ "$at" != "$(git -C "$r" rev-parse HEAD)" ] && ! brought_in "$x" HEAD; then
+                die "$fid has not landed: $x is not in $(branch_in "$r"). Land it first: lbo.sh land $(jq -r '.feature.land' "$b")   (squash needs a message)"
+              fi
+            fi
             record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
         fi
@@ -2193,7 +2232,7 @@ EOT
       0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; reconcile_checks; after_landing "$fid" "$after"
          echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
       2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
-  If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
+  If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh verify, which checks what is there now, then lbo.sh gate next. There is no checkpoint, so rollback will not work.
   If it is other work, $fid may still have landed after it: check git log $on. If it did not, merge $int into $on by hand, then lbo.sh land records it" ;;
       3) git -C "$r" reset -q --merge || die "git could not take back the staged landing of $fid (see: git status)" ;;   # it is all in $int
     esac
@@ -2218,6 +2257,8 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
   If $fid needs such a file, or one is still named after that task: ask the person; unattended: lbo.sh park \"<reason>\""
     fi
     prove "$fid cannot land"
+    not_halted "$fid was not landed"
+    ! session_over || die "the session that started this has ended; $fid was not landed"
     [ -n "$before" ] && [ "$on" = "$here" ] || before=$(git -C "$r" rev-parse HEAD)
     on=$here; tag "$tip"; stop_at tagged
     case $want in
@@ -2234,7 +2275,13 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     esac
     stop_at merged
     # A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
-    after=$(git -C "$r" rev-parse HEAD); [ "$after" = "$tip" ] || tag "$after"
+    after=$(git -C "$r" rev-parse HEAD)
+    if [ "$want" = squash ] && ! same_content "$(tree_of "$after")" "$after" "$(tree_of "$tip")" && [ -n "$(needed_checks)" ]; then
+      # A hook changed the files while it committed, and no check has run on that. Nothing is lost: it is the commit $after.
+      { [ "$(git -C "$r" rev-parse "$after^")" = "$before" ] && git -C "$r" reset -q --keep "$before"; } || die "a hook changed files in the commit of $fid ($after), no check has run on that, and git could not take it back. Look at: git diff $tip $after"
+      die "a hook changed files while git committed $fid, and no check has run on that:$differs. $here is as it was. See: git diff ${tip:0:9} ${after:0:9}. Commit what the hook changes on $int, run the checks there, then land again"
+    fi
+    [ "$after" = "$tip" ] || tag "$after"
     stop_at moved
     record_deferred "$after"; stop_at deferred
     core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
@@ -2390,6 +2437,10 @@ EOT
       else set_aside "$d" || die "could not preserve $d; inspect it before cleaning"; fi
     done
     [ ! -d "$s/full" ] || jq -e 'any((.steps // [])[]; .id == "full")' "$s/board.json" >/dev/null || { git -C "$r" worktree remove --force "$s/full" && echo "removed $s/full"; }
+    x=$(readlink "$s/controller/.lock" 2>/dev/null) || x=""
+    if [ -z "$x" ] || gone "$x"; then   # else a batch or a verification may be working there
+      . "$SKILL_DIR/scripts/controller.sh"; leftovers batch; leftovers verify
+    fi
     rm -rf "$s/graph-int"
     git -C "$r" worktree prune
     for d in "$s"/kept/*; do [ ! -d "$d" ] || echo "not removed: $d (work that is saved nowhere else; git worktree remove --force '$d' deletes it)"; done

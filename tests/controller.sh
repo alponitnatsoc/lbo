@@ -35,8 +35,10 @@ jq -e '.items[1].status=="PARTIAL"' "$S/backlog.json" >/dev/null
 if "$L" next C; then echo "FAIL: dependent work started before its checks"; exit 1; fi
 cp "$S/logs/runs.jsonl" "$T/saved"
 jq -c 'select(.deferred == true) | .check = "touch forged" | .cmd = .check' "$T/saved" >> "$S/logs/runs.jsonl"
+cp "$S/backlog.json" "$T/backlog"
 if "$L" batch || [ -n "$(find "$T" -name forged)" ]; then echo "FAIL: unlisted batch command"; exit 1; fi
-cp "$T/saved" "$S/logs/runs.jsonl"
+jq -e '.items[1] | [.missing[].id]==["B-line-1"]' "$S/backlog.json" >/dev/null   # the listed one ran all the same
+cp "$T/saved" "$S/logs/runs.jsonl"; cp "$T/backlog" "$S/backlog.json"
 : > batch-fault
 git add batch-fault; git commit -qm 'fault after landing'
 if "$L" batch; then echo "FAIL: failing batch reported success"; exit 1; fi
@@ -96,4 +98,51 @@ if "$L" verify; then echo "FAIL: verified old integration instead of manual merg
 printf 'good\n' > src; git add src; git commit -qm 'fix manual resolution'
 "$L" flow
 jq -e '.items[] | select(.id=="E") | .status=="DONE"' "$S/backlog.json" >/dev/null
+
+# ---- found in the review of 0.10.0 ----------------------------------------------------------------
+project() { git init -q -b main "$T/$1"; cd "$T/$1"; git commit -qm base --allow-empty; S=$("$L" path); "$L" backlog import "$2"; }
+state_is() { jq -e "$1" "$S/backlog.json" >/dev/null || { echo "FAIL: backlog does not hold: $1"; jq -c .items "$S/backlog.json"; exit 1; }; }
+begin() { "$L" next "$1"; [ -z "${3:-}" ] || "$L" feature defer 2 "$3"; "$L" tasks "[{\"id\":\"T\",\"title\":\"edit\",\"wt\":\"_int\",\"writes\":[\"$2\"]}]"; "$L" flow; }
+work() { echo "$2" > "$S/wt/_int/$1"; "$L" commit T work; "$L" finish T DONE; }
+
+# A check may leave a file where the tasks may write.
+project leaves '{"land":"ff","items":[{"id":"A","title":"a","writes":["**"],"checks":["test -s src && echo r > report.txt"]}]}'
+begin A '**'; work src good; "$L" flow; state_is '.items[0].status=="DONE"'
+
+# A successor that closed before the deferred check of its predecessor passed.
+project later '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test -e two"],"accept":[{"text":"nice","proof":"person","control":"none"}]},
+ {"id":"B","title":"b","completes":"A","writes":["two"],"checks":["test -s two"]},{"id":"C","title":"c","deps":["A"],"writes":["c"],"checks":["true"]}]}'
+begin A src later; work src one; "$L" flow; state_is '.items[0].status=="PARTIAL"'
+begin B two; work two one; "$L" flow; state_is '.items[0].status=="PARTIAL" and .items[1].status=="DONE"'
+"$L" batch; state_is '.items[0].status=="DONE" and .items[0].completed_by=="B"'; "$L" next C
+
+# A failed batch keeps one checkout, not one for each try, and an item changed by an older version stops no other landing.
+project piles '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test ! -e src"]},{"id":"B","title":"b","writes":["two"],"checks":["test -s two"]}]}'
+begin A src later; work src one; "$L" flow
+for _ in 1 2; do if "$L" batch; then echo "FAIL: the batch should fail"; exit 1; fi; done
+test "$(find "$S" -maxdepth 1 -name 'build-batch.*' | wc -l | tr -d ' ')" = 1
+"$L" clean; test -z "$(find "$S" -maxdepth 1 -name 'build-batch.*')"
+jq '.items[0].checks=["test -s src"]' "$S/backlog.json" > "$T/b"; cp "$T/b" "$S/backlog.json"
+begin B two; work two one; "$L" flow; state_is '.items[1].status=="DONE"'
+
+# A fix task with a worktree of its own reaches integration, and build output beside it stops nothing.
+project fixes '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["grep -q good src"]}]}'
+begin A src; work src bad
+if "$L" flow; then echo "FAIL: a failing check passed"; exit 1; fi
+"$L" tasks '[{"id":"F","title":"fix","fix":1,"writes":["src"]}]'; "$L" flow
+echo good > "$S/wt/F/src"; echo o > "$S/wt/F/build.o"; "$L" commit F fix; "$L" finish F DONE; "$L" flow
+state_is '.items[0].status=="DONE"'; test "$(cat src)" = good
+
+# A check that passed and was renamed afterwards is no failure of later batches.
+project renamed '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test -e src"]},{"id":"B","title":"b","data_risk":"none","writes":["two"],"checks":["test -s two","test -e two"]}]}'
+begin A src later; work src one; "$L" flow; "$L" batch; state_is '.items[0].status=="DONE"'
+"$L" backlog set A '{"checks":["test -s src","test -f src"]}'
+begin B two later; work two one; "$L" flow; "$L" batch; state_is '.items[1].status=="DONE"'
+
+# Halted while a check runs: nothing lands after that.
+project halted '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["touch \"$T/runs\"; while [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
+export T; begin A src; work src one; "$L" flow > "$T/halted.log" 2>&1 & flow=$!
+for _ in $(seq 100); do [ ! -e "$T/runs" ] || break; sleep 0.1; done
+"$L" loop halt "person says stop"; touch "$T/go"; wait $flow
+grep -q 'loop: HALT person says stop' "$T/halted.log"; state_is '.items[0].status=="ACTIVE"'; test ! -e src
 echo "ok   controller, deferred acceptance, dependency safety, conflict recovery and manual proof"

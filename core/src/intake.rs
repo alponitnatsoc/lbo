@@ -37,11 +37,14 @@ pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<()
     Ok(())
 }
 
-/// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself.
+/// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself. Some lists describe it in
+/// words (`diffcheck R01: only src`). With another command behind it, such as `&& make test`, it is a check to run.
+/// scripts/checks.jq has the same rule.
 pub fn is_diffcheck(check: &str) -> bool {
-    let word = check.split(' ').next().unwrap_or_default();
-    let rest = if word.ends_with("lbo.sh") { check.split(' ').nth(1).unwrap_or_default() } else { word };
-    rest == "diffcheck"
+    let mut words = check.split([' ', '\t']).filter(|word| !word.is_empty());
+    let first = words.next().unwrap_or_default();
+    let word = if first.ends_with("lbo.sh") { words.next().unwrap_or_default() } else { first };
+    word == "diffcheck" && !check.contains([';', '&', '|', '<', '>', '`', '\n']) && !check.contains("$(")
 }
 
 /// Each acceptance line names what proves it: one of the item's checks, or the person.
@@ -400,6 +403,7 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         ["project", given] => set_project(folders, args::json_input(given)?, out),
         ["partial", id, missing] if !missing.trim().is_empty() => partial(folders, id, missing, out),
         ["record-batch", given] => record_batch(folders, args::json_input(given)?, out),
+        ["release-check", check] => release_check(folders, check, out),
         ["requeue", id] => requeue(folders, id, args, out),
         _ => refuse(BACKLOG_USAGE),
     }
@@ -480,6 +484,11 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
     }
     if new_checks {
         check_checks(folders, id, &new.checks)?;
+        let waits = |check: &&String| item.missing.iter().any(|line| line.deferred.as_ref().is_some_and(|proof| proof.check == **check));
+        if let Some(check) = item.checks.iter().find(|check| !new.checks.contains(check) && waits(check)) {
+            return refuse(format!("{id} landed with this check deferred, and it has not passed yet: {check}. Run it: lbo.sh batch. When it cannot tell anything: \
+                                   lbo.sh deferred drop <n> \"<why>\"; nothing was saved"));
+        }
     }
     // Lines that were there before without a proof are left as they are, until someone changes the list.
     if new_accept || (new_checks && item.accept_lines().iter().all(|line| line.proof.is_some() && line.control.is_some())) {
@@ -624,6 +633,28 @@ fn requeue(folders: &Folders, id: &str, args: &Args, out: &mut String) -> Result
     Ok(())
 }
 
+/// The person leaves out a deferred check that PARTIAL items wait for. That is no pass: each line now waits for their own yes.
+fn release_check(folders: &Folders, check: &str, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    let Some(mut backlog) = Backlog::read(folders)? else { return Ok(()) };
+    let mut released = Vec::new();
+    for item in backlog.items.iter_mut().filter(|item| item.status == Some(ItemStatus::Partial)) {
+        for line in item.missing.iter_mut().filter(|line| line.deferred.as_ref().is_some_and(|proof| proof.check == check)) {
+            line.deferred = None;
+            line.why = Some("the person left this check out; it waits for their own yes".to_string());
+            released.push((item.id.clone(), line.id.clone()));
+        }
+    }
+    if released.is_empty() {
+        return Ok(());
+    }
+    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    for (id, line) in released {
+        let _ = writeln!(out, "{id} stays PARTIAL. If it is finished without that check: lbo.sh decide --by person {line} \"<question>\" \"APPROVE\" \"<why>\"");
+    }
+    Ok(())
+}
+
 /// The controller supplies landing and command pairs verified against the run journal and Git.
 fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>, out: &mut String) -> Result<(), Failure> {
     let store = Store::open(folders)?;
@@ -644,6 +675,9 @@ fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>
             let _ = writeln!(out, "{} stays PARTIAL: {} other criteria or checks remain", item.id, item.missing.len());
         }
     }
+    // One that lost its last deferred check can now be completed by a successor that was DONE before it.
+    let touched: Vec<&String> = covered.keys().collect();
+    completed.extend(backlog.items.iter().filter(|item| item.is_done() && item.completes.as_ref().is_some_and(|other| touched.contains(&other))).map(|item| item.id.clone()));
     for id in completed {
         if let Some(other) = backlog.complete_predecessor(&id) {
             let _ = writeln!(out, "{other} is DONE now: {id} completes it");

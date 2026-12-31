@@ -34,6 +34,9 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
         }
         Ok(())
     };
+    if args.option("session").is_some() && board.is_halted() && matches!(words.first(), Some(&("run" | "done"))) {
+        return Err(Failure::new(1, format!("the loop is halted ({}). A session of lbo-loop leaves that as it is: end this session", board.run.note.as_deref().unwrap_or_default())));
+    }
     match words.as_slice() {
         ["run", note @ ..] => set(&mut board, LoopStatus::Run, note)?,
         ["halt", note @ ..] => set(&mut board, LoopStatus::Halt, note)?,
@@ -134,8 +137,11 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
         calibration::rescale(&mut board, used);
         let _ = writeln!(out, "lbo still counted {used}% used: estimates are raised to match");
     }
-    board.run.status = Some(LoopStatus::Wait);
-    board.run.wait_until = moment.map(|moment| number(moment.0.floor()));
+    let halted = board.is_halted();
+    if !halted {
+        board.run.status = Some(LoopStatus::Wait);
+        board.run.wait_until = moment.map(|moment| number(moment.0.floor()));
+    }
     if let Some(moment) = moment {
         ledger.wait_for(moment, now);
     }
@@ -152,6 +158,7 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
     }
     store.save(change)?;
     let _ = match moment {
+        _ if halted => writeln!(out, "loop: stays HALT ({}); the usage is recorded", board.run.note.as_deref().unwrap_or_default()),
         Some(moment) => writeln!(out, "loop: WAIT, the window resets in {}", moment.since(now).as_clock()),
         None => writeln!(out, "loop: WAIT, reset time unknown (lbo-loop tries again in 15 minutes)"),
     };

@@ -70,8 +70,8 @@ A small item normally needs one Worker and automated verification.
   the goal is open or the item is large; parallel Workers, each in its own worktree, when tasks
   write fully separate files; and a Merger only for exceptional integration work.
 
-The closing steps run in a fixed order that the script keeps (`lbo.sh gate`), so none is passed
-by silently. Every check runs through `lbo.sh exec`, which records the command's real exit
+The closing steps run in a fixed order that the script keeps (`lbo gate`), so none is passed
+by silently. Every check runs through `lbo exec`, which records the command's real exit
 code and stops a check that goes quiet for 5 minutes or runs past twice its usual time, so a
 hung test costs minutes instead of an hour. It runs the check in the worktree that has the change, not
 in your checkout. Three rules protect the tests themselves: a check
@@ -107,8 +107,8 @@ Use a Worker for implementation. The controller handles routine checks and local
 | Merger | Standard | Parallel path only | Integrates task branches | Guessed conflict fixes, pushes |
 | Decider | Standard, high effort | Unattended runs only | Answers what you would be asked, from the project's goals; every decision is logged as taken in your name | Accepting an idea or work with a risk, weakening a guard or a test to pass, deleting data, pushing, changing the skill, replacing your requirements |
 
-`lbo.sh roles <item>` shows exactly which roles will run for a requirement and why. Switch any
-role per item (`lbo.sh backlog set`), per project (`lbo.sh backlog project`), or globally
+`lbo roles <item>` shows exactly which roles will run for a requirement and why. Switch any
+role per item (`lbo backlog set`), per project (`lbo backlog project`), or globally
 (`config.json`); see [`references/roles.md`](../references/roles.md).
 
 ## Adding a requirement
@@ -146,7 +146,7 @@ Testing is deliberately light until the end: a Worker runs only the test for its
 alone, and its task's check once, with at most six check runs per task. Checks run once; only a
 fix for a failure that comes and goes is checked twice in a row. The listed checks and the
 architecture review run once per feature, on the integrated branch, before anything reaches your
-default branch; a slow suite may wait and run once for several features when the risk allows it. Nobody reads a log while its check runs: `lbo.sh watch` reports progress in one line.
+default branch; a slow suite may wait and run once for several features when the risk allows it. Nobody reads a log while its check runs: `lbo watch` reports progress in one line.
 
 ## What each part is for
 
@@ -157,9 +157,9 @@ default branch; a slow suite may wait and run once for several features when the
 | Agents re-open settled design decisions | Decisions are numbered and locked in a spec; only a failing command can re-open one |
 | Subagents inherit an expensive model for routine work | Eleven single-purpose roles, each pinned to a model tier, effort level, and turn limit, and switched on only when a requirement needs them |
 | A request quietly breaks or replaces something the product already does | Every request is checked against a map of objectives, features, rules and other requirements, and you confirm before it enters the backlog |
-| You cannot leave it running, because every decision waits for you | `loop.sh --unattended`: a Decider answers from the project's goals within hard limits, parks what needs you, and leaves a checkpoint per requirement you can roll back |
+| You cannot leave it running, because every decision waits for you | `lbo-loop --unattended`: a Decider answers from the project's goals within hard limits, parks what needs you, and leaves a checkpoint per requirement you can roll back |
 | Two sessions pick up the same task, or an agent hangs | Each task is marked running before its agent starts; a second agent on the same task or files is refused, and a task with no activity is flagged as stale |
-| A test run hangs or crawls and the session waits an hour on it | Every check has a kill switch: stopped after 5 minutes with no output or past twice its usual time. A running check is never mistaken for a stuck agent, and `lbo.sh watch` shows its progress without reading logs |
+| A test run hangs or crawls and the session waits an hour on it | Every check has a kill switch: stopped after 5 minutes with no output or past twice its usual time. A running check is never mistaken for a stuck agent, and `lbo watch` shows its progress without reading logs |
 | Tasks die mid-way when the window runs out | Every task is estimated first and does not start unless it fits the remaining window |
 | One subscription is used up while the other one is idle | `lbo-loop claude codex`: when one has no room, the other goes on from the board; when both are used up, it waits for the first reset |
 | Parallel agents edit the same files | Each task has Allowed Write Paths, its own git worktree, and a scripted check that rejects out-of-bounds changes |
@@ -194,7 +194,7 @@ flowchart LR
 
 ## How state is written
 
-`lbo.sh` finds the project and does the work with git and the agents. The Rust program, `lbo-core`, makes every change to
+The `lbo` script finds the project and does the work with git and the agents. The Rust program, `lbo-core`, makes every change to
 the state files and has the rules for them; [without it](setup.md#the-rust-program), commands that change the state refuse to run.
 The shell part writes only a new project's first files, the briefs and the check logs.
 
@@ -213,7 +213,7 @@ flowchart LR
 
 - **One lock.** One command at a time changes the state, in all projects together, because they share the quota ledger. The
   lock is `~/.agent-orchestrator/.lock` and names the process that holds it. Others wait up to a minute, then stop with
-  nothing changed and exit code 75; a waiting `loop.sh` tries again instead. `start` ends with 75 too when the quota or
+  nothing changed and exit code 75; a waiting `lbo-loop` tries again instead. `start` ends with 75 too when the quota or
   `max_parallel` has no room now: nothing is wrong, and it can succeed later. The lock of a killed command is cleared by the next
   one. A process counts as ended only when the system says so: what a sandbox does not let lbo ask about counts as running. Commands that only read do not wait, except for
   a change of several files that is being saved.

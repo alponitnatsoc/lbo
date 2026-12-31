@@ -33,6 +33,9 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     };
     let store = Store::open(folders)?;
     let mut board = Board::read(folders)?;
+    if args.option("session").is_some() && board.is_halted() {
+        return refuse(format!("the loop is halted ({}), so a session of lbo-loop starts nothing. End this session", board.run.note.as_deref().unwrap_or_default()));
+    }
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     if let Some(on_board) = board.active() {
         let is_active = backlog.item(on_board).is_none_or(|item| item.status == Some(ItemStatus::Active));
@@ -376,7 +379,12 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         let notes = [("parked", with(ItemStatus::Parked)), ("partial", with(ItemStatus::Partial)), ("cannot start, no checks and no acceptance list", unproven)];
         let mut notes: Vec<String> = notes.iter().filter(|(_, ids)| !ids.is_empty()).map(|(what, ids)| format!("{what}: {}", ids.join(" "))).collect();
         notes.extend(args.option("not-passed").map(|checks| format!("deferred, not passed: {checks}")));
-        board.run.note = Some(notes.join("; "));
+        if !board.is_halted() {
+            board.run.note = Some(notes.join("; "));
+        }
+    }
+    if board.is_halted() {
+        status = LoopStatus::Halt; // said while this was being finished: closing it does not start the next one
     }
     let _ = writeln!(out, "closed {id}: {count} tasks archived, {outcome}, loop {}", name(&status));
     out.push_str(&left);
@@ -475,9 +483,11 @@ pub fn park(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     };
     board.tasks.clear();
     board.steps.clear();
-    board.run.status = Some(LoopStatus::Run);
-    board.run.wait_until = None;
-    board.run.note = Some(format!("parked {id}: {reason}"));
+    if !board.is_halted() {
+        board.run.status = Some(LoopStatus::Run);
+        board.run.wait_until = None;
+        board.run.note = Some(format!("parked {id}: {reason}"));
+    }
     store.save(change.json(folders.board(), &board)?)?;
     let _ = writeln!(out, "parked {id}: {reason}.{outcome} Branch lbo/{id}/integration and parked/{id}.board.json are kept; the next requirement can start");
     Ok(())
