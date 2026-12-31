@@ -89,6 +89,10 @@ impl Ledger {
         amount(&self.window_start).map(|start| Seconds(start + WINDOW))
     }
 
+    pub fn set_used(&mut self, percent: f64) {
+        self.ledger_pct = Some(number(percent));
+    }
+
     pub fn clear(&mut self) {
         self.window_start = None;
         self.ledger_pct = Some(number(0.0));

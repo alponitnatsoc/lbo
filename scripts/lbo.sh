@@ -911,15 +911,18 @@ EOF
   impact)
     # What a set of files (or a draft) touches: requirements sharing files, features on them, rules in force.
     s=$(state); bl=$(backlog_file "$s")
-    if [ "${1:-}" = --files ]; then shift; files=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
+    if [ "${1:-}" = --files ]; then shift; [ -n "$*" ] || die "usage: lbo.sh impact --files <file>..."; files=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
     else d=$s/drafts/${1:?usage: lbo.sh impact <draft-id> | --files <file>...}.json; [ -f "$d" ] || die "no draft $d"; files=$(jq -c '.item.writes // []' "$d"); fi
+    # Which paths overlap is decided by the Rust program, by the rule `start` uses; a path that differs shows as `theirs ~ ours`.
+    r=$(root); hit=$(jq -c --argjson f "$files" '{files: $f, sets: [(.items // [])[] | (.writes // [])]}' "$bl" | core overlap -- -) || exit $?
     echo "requirements sharing files:"
-    jq -r --argjson f "$files" '.items[] | . as $it | [($it.writes // [])[] | select(. as $w | $f | index($w))] as $c
-        | select(($c | length) > 0) | "  \($it.id) (\($it.status)) \($it.title): \($c | join(", "))"' "$bl"
+    jq -r --slurpfile h <(printf '%s' "$hit") '(.items // []) | to_entries[] | . as $e | ($h[0][$e.key] | map(if .[0] == .[1] then .[0] else "\(.[0]) ~ \(.[1])" end) | unique) as $c
+        | select(($c | length) > 0) | "  \($e.value.id) (\($e.value.status)) \($e.value.title): \($c | join(", "))"' "$bl"
     if [ -f "$s/map.json" ]; then
+      hit=$(jq -c --argjson f "$files" '{files: $f, sets: [(.features // [])[] | (.modules // [])]}' "$s/map.json" | core overlap -- -) || exit $?
       echo "features on those files:"
-      jq -r --argjson f "$files" '(.features // [])[] | . as $ft | select([($ft.modules // [])[] | select(. as $m | $f | index($m))] | length > 0)
-          | "  \($ft.id) \($ft.name) (\($ft.status)) reqs: \(($ft.reqs // []) | join(","))"' "$s/map.json"
+      jq -r --slurpfile h <(printf '%s' "$hit") '(.features // []) | to_entries[] | select(($h[0][.key] | length) > 0) | .value
+          | "  \(.id) \(.name) (\(.status)) reqs: \((.reqs // []) | join(","))"' "$s/map.json"
       echo "rules in force (every requirement must respect these):"
       jq -r '(.nfr // [])[] | "  \(.id) \(.kind): \(.rule) [\((.reqs // []) | join(","))]"' "$s/map.json"
     fi

@@ -24,6 +24,7 @@ no() {   # $1 = text the refusal must have; a refused command must change nothin
   grep -qF -- "$want" "$T/out" || fail "lbo $* should say: $want"
   [ "$(everything)" = "$was" ] || fail "lbo $* was refused but changed the state"
 }
+no_says() { checks=$((checks + 1)); ! grep -qF -- "$1" "$T/out" || fail "the output should not have: $1"; }
 says() { checks=$((checks + 1)); grep -qF -- "$1" "$T/out" || fail "the output should have: $1"; }
 is() {   # $1 = file, $2 = a jq condition that must hold
   checks=$((checks + 1)); jq -e "$2" "$1" > /dev/null 2>&1 || { : > "$T/out"; fail "$(basename "$1") does not hold: $2, but is $(jq -c . "$1" 2>&1 | cut -c1-600)"; }
@@ -158,7 +159,7 @@ t_busy() {   # another command writes for long: a waiting loop tries again; any 
   cat > "$T/session" <<X
 #!/bin/sh
 if [ -e "$T/second" ]; then exec "$L" loop "done" finished; fi
-: > "$T/second"; "$L" loop wait 1700000000 && ln -s "$holder" "$LBO_HOME/.lock"
+: > "$T/second"; "$L" loop wait $(($(date +%s) + 2)) && ln -s "$holder" "$LBO_HOME/.lock"
 X
   chmod +x "$T/session"; : > "$T/out"
   LBO_LOCK_WAIT_MS=50 LBO_CMD=$T/session LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1 & loop=$!
@@ -542,6 +543,64 @@ t_loop_between_runs() {
   edit backlog.json '.items |= map(.status = "PARKED")'; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "DONE" and .note == "nothing"'
   ok request "a wish"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "DONE"'; ok loop begin claude decide; is "$S/board.json" '.loop.status == "RUN"'
   ok loop mode auto; is "$S/board.json" '.loop.autonomy == "decide"'; ok loop mode interactive; is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
+}
+t_small_wait() {   # a time that is not ahead is refused, and does not wake the ledger
+  working; local now; now=$(date +%s); no "seconds since 1970" loop wait 300; no "seconds since 1970" loop wait $((now - 5)); no "seconds since 1970" loop wait $((now + 9 * 86400))
+  ok loop wait $((now + 3600)); is "$S/board.json" ".loop.wait_until == $((now + 3600))"
+}
+t_small_rate_limit() {   # a real limit raises the estimates once, whatever the board said before
+  local now two='{t1: 1.667, t2: 1.667, t3: 1.667}'; working; now=$(date +%s); echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":60}" > "$LEDGER"
+  ok loop wait $((now + 600)) --rate-limit; is "$S/board.json" ".calib == $two"; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":60}" > "$LEDGER"   # a planned wait first, then the limit
+  ok loop wait; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; echo '{"ledger_pct":0}' > "$LEDGER"; ok loop wait $((now + 600)) --rate-limit; is "$LEDGER" '.ledger_pct == 100'   # a limit at 0% still fills the window
+  working; echo '{"ledger_pct":60}' > "$LEDGER"   # no reset time known
+  ok loop wait --rate-limit; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; ok loop wait $((now + 3600)); echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":50}" > "$LEDGER"; ok loop wait --rate-limit; is "$S/board.json" '.calib == {t1: 2, t2: 2, t3: 2}'   # room was shown during a planned wait
+  ok loop run; ok loop wait --rate-limit; is "$S/board.json" '.calib == {t1: 2, t2: 2, t3: 2}'
+}
+t_small_ids() {   # ids that git or a Mac cannot tell apart are refused
+  working
+  for id in integration Integration _INT T1.lock T1. a..b t1; do no "task $id:" tasks "{\"id\":\"$id\",\"title\":\"x\",\"writes\":[\"x\"]}"; done
+  no "differs only in capitals" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"t8","title":"x","writes":["y"]}]'
+  ok tasks '{"id":"T3.x","title":"x","writes":["x"]}'
+}
+t_small_closed() {   # no rows on a requirement that is closed
+  closing; no "lbo.sh close" tasks '{"id":"T9","title":"x","writes":["x"]}'; is "$S/board.json" '[.tasks[].id] == ["T1", "T2"]'
+}
+t_small_paths() {   # empty and "." parts of a path do not hide a shared file; braces are refused
+  working; no "{" tasks '{"id":"T8","title":"x","writes":["src/{a,b}.rs"]}'
+  ok tasks '{"id":"T7","title":"x","writes":["src/users_{id}.yaml"]}'; ok tasks '{"id":"T8","title":"x","writes":["src/a.rs"]}'; ok tasks '{"id":"T9","title":"x","writes":["src//a.rs"]}'
+  ok start T8; no "write path" start T9
+}
+t_small_accept() {   # accept does not change the requirement being built; the draft stays for later
+  working; draft R09; local a
+  for a in update replace remove; do
+    edit drafts/R09.json ".effects = [{\"id\":\"R01\",\"action\":\"$a\",\"why\":\"w\"}]"
+    no "R01 is being built" accept R09; no "R01 is being built" accept R09 --confirmed-replace; is "$S/backlog.json" '.items[0].status == "ACTIVE"'; [ -f "$S/drafts/R09.json" ] || fail "the draft was removed"
+  done
+  edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; no "an update does not reopen a finished requirement" accept R09
+  edit drafts/R09.json '.effects = [{"id":"R01","action":"reverify"}]'; ok accept R09
+  working; draft R09; edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; ok park why; ok accept R09; is "$S/backlog.json" '.items[0].status == "NEEDS_UPDATE"'
+  closing; ok close; draft R09; edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; ok accept R09
+}
+t_small_impact() {   # impact sees overlapping paths, not only equal ones; equal paths print as before
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[1].writes = ["docs/x.md"]'
+  ok impact --files src/a; says "R01 (PENDING) one: src/** ~ src/a"; ok impact --files src/**; says "R01 (PENDING) one: src/**"; no_says "~"
+  ok impact --files docs/x.md; says "R02 (PENDING) two: docs/x.md"; no_says "R01"
+  ok impact --files src/ab.rs; says "R01"; ok impact --files docs/x; no_says "R02"; ok impact --files docs/x.mdx; no_says "R02"
+  echo '{"features":[{"id":"F1","name":"Lib","status":"planned","modules":["lib/**","docs/x.md"]}]}' > "$S/map.json"
+  ok impact --files lib/a.rs; says "F1 Lib (planned)"; ok impact --files libx/a.rs; no_says "F1"; ok impact --files docs/x.md; says "F1 Lib"
+  mkdir -p "$S/drafts"; echo '{"item":{"id":"R09","title":"n","writes":["lib/a/b.rs"]}}' > "$S/drafts/R09.json"; ok impact R09; says "F1 Lib (planned)"
+  echo '{"item":{"id":"R09","title":"n"}}' > "$S/drafts/R09.json"; ok impact R09; no_says "F1"; rm "$S/map.json"; ok impact --files src/a; says "R01"
+}
+t_small_impact_big() {   # a backlog over 1.5 MB still gets an answer
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].writes = [range(0; 2000) | "gen/\(.)_" + ("p" * 800)] + ["src/**"] | .items[1].writes = ["src/**"] | .items[2].writes = ["src/**"]'
+  [ "$(wc -c < "$S/backlog.json")" -gt 1500000 ] || fail "the backlog should be over 1.5 MB"; ok impact --files $(for i in $(seq 1 9000); do echo src/generated/file_${i}_padding_padding.txt; done); [ "$(wc -c < "$T/out")" -gt 1000000 ] || fail "the answer should be over 1 MB"; says "R02"
+}
+t_small_impact_edges() {   # no files is a usage error; braces in drafts and imports are compared safely
+  fresh; ok backlog import "$ITEMS"; no "usage" impact --files; no "usage" impact --files ""; edit backlog.json '.items[1].writes = ["{{name}}/x"]'; ok impact --files docs/z; no_says "R02"; edit backlog.json '.items[1].writes = ["docs/z"]'; ok impact --files docs/z; says "R02"
+  ok impact --files "src/x"; no_says "R02"; edit backlog.json '.items[1].writes = ["docs/{a,b}.md"]'; ok impact --files docs/a.md; says "R02"
 }
 t_loop_script() {   # the real loop.sh, with a stand-in for the session
   fresh; ok backlog import "$ITEMS"; ok backlog project '{"land":"squash"}'; echo '{"objectives":["o"]}' > "$S/map.json"; ok loop "done" nothing

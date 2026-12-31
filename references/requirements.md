@@ -41,7 +41,7 @@ changed as a side effect.
   person, not something to fill in yourself. Every new requirement names the objective it serves;
   one that serves none is asked about before it is accepted.
 - The map is the dependency matrix. `lbo.sh impact` reads it together with the backlog and
-  prints, for a set of files: the requirements that share those files (done and pending), the
+  prints, for a set of files: the requirements that share or overlap those files (done and pending; `src/** ~ src/a` is a wildcard covering a path), the
   features on them, and every rule in force. Rules apply to every requirement.
 - You never edit `map.json` itself. `lbo.sh accept` updates it from a confirmed draft, and
   `lbo.sh map-set` installs a whole new one.
@@ -78,7 +78,7 @@ The Analyst gives every requirement that `lbo.sh impact` listed one effect:
 |---|---|---|
 | `none` | Shares files but not behaviour | Nothing |
 | `reverify` | A finished requirement could be broken by this one | Its checks are added to the new item's VERIFY step |
-| `update` | A pending requirement's text must change | Marks it `NEEDS_UPDATE`; it cannot start until revised through `add` |
+| `update` | A pending requirement's text must change | Marks it `NEEDS_UPDATE`; it cannot start until revised through `add`. Refused for the requirement being built: park it first, or draft again after it is closed, because an update does not reopen a finished requirement |
 | `replace` | The new requirement supersedes it | Marks it `REPLACED`, only with `--confirmed-replace` |
 | `remove` | It is no longer wanted | Marks it `REMOVED`, only with `--confirmed-replace` |
 
