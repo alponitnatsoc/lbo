@@ -1,8 +1,8 @@
 # Adding requirements: intake, project map, conflicts
 
 Read this for `add`, for a goal typed directly into a project that has a backlog or a map, and
-when `next` finds an item marked `NEEDS_UPDATE`. In an unattended run the person's confirmation
-and answers come from the Decider (`references/unattended.md`).
+when `next` finds an item marked `NEEDS_UPDATE`. An unattended run confirms only bugs and what came up in
+testing; every other request waits for the person (`references/unattended.md`).
 
 The aim: a person describes what they want in their own words, and it enters the backlog as a
 technical requirement only after it has been checked against everything the project already
@@ -58,6 +58,9 @@ changed as a side effect.
    - what will be built (`plain`) and how they will be able to tell it works (`accept`);
    - what was assumed (`assumptions`);
    - what it touches: each entry in `effects` that is not `none`, as one sentence;
+   - only when `data_risk` or `other_risk` is not `none`: what could be lost or damaged, the edge cases the
+     Analyst named, and how it is tested and first used for real (fake data, a rehearsal, then real). Agree on that with
+     them. Without a risk, do not bring it up;
    - its questions, at most 3.
    Do not show file names, sizes, or tags unless they ask.
 4. If the answers change anything, save them to `drafts/<id>.answers.md`, name that file in the prompt, and dispatch the Analyst
@@ -69,6 +72,26 @@ changed as a side effect.
    added at the end. "In place of" is `before` plus a `replace` effect, which needs its own yes.
 6. On a clear yes, run `lbo.sh accept <id>`. It adds the item as `PENDING`, updates the map, and
    applies the effects. Print its summary. Without a yes, leave the draft and stop.
+
+`accept` refuses an acceptance line that names no proof (`proof`: one of the item's `checks`, or `person`) or no `control`, and an
+item with a `data_risk` whose `data_checks` name no check. Send the refusal to the Analyst; do not fill in a proof yourself.
+
+**In the person's name.** A bug, or something that came up in testing, with a clear cause and effect needs no question:
+`lbo.sh accept <id> --delegated "<why>"`. It is recorded as delegated, never as the person's own yes, and `status`, `report` and
+`decisions` show it with the reason. It is refused unless the draft's `origin` is `bug` or `testing` and both risks are `none`, and
+when it replaces or removes something. What was only spoken out as an idea always waits for the person.
+
+## A requirement that is not finished: `PARTIAL`
+
+`close` marks an item `PARTIAL` when an acceptance line has no proof on what landed. It has landed, and can be rolled back, but what
+depends on it waits. `lbo.sh status` lists what is missing, each with an id. Two ways to `DONE`:
+
+- the person sees that the line holds: `lbo.sh decide --by person <that id> "<question>" "APPROVE" "<why>"`;
+- something has to be built: a new requirement whose draft says `"completes": "<id>"`, and does not depend on it. When that one closes `DONE`, the
+  first one is `DONE` too; when it is rolled back, the first one is `PARTIAL` again.
+
+`lbo.sh backlog partial <id> "<what is missing>"` corrects an item that counts as `DONE` and is not. Nothing that is `DONE`
+changes by itself.
 
 ## Effects on other requirements
 

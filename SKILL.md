@@ -3,7 +3,7 @@ name: lbo
 description: Run coding requirements as a context-efficient loop of fresh, quota-budgeted subagents with state kept outside the repo in ~/.agent-orchestrator. Turns a plain-language feature request into a confirmed requirement checked against the project's existing features, then builds it in small steps with switchable roles (analyst, worker, test validator, verifier, diagnostician, security, performance, docs, architect). Use to add a feature or requirement to a new or ongoing project, to work a backlog across one or more projects, or when the user says add, plan, next, resume, run, roles, status, report or setup for this workflow, on Claude Code or Codex. Not for single-file fixes or questions.
 license: PolyForm-Noncommercial-1.0.0
 metadata:
-  version: "0.9.0"
+  version: "0.9.1"
 ---
 
 # Loop-Budgeted Subagent Orchestration
@@ -18,7 +18,7 @@ In place of a goal the argument may be:
 - `map <objectives or document>`: record the product's top-level objectives and existing features.
 - `next [id]`: start the next backlog item, or the one named. `resume`: continue the active one.
 - `run <role> [item]`: run one role as a single step (for example `run validator`, `run security R07`).
-- `status`, `report`, `projects`, `coverage`, `roles [item]`, `gate`, `stale`, `watch`, `usage codex`,
+- `status`, `report`, `projects`, `coverage`, `roles [item]`, `gate`, `deferred`, `stale`, `watch`, `usage codex`,
   `usage <pct>`: run that `lbo.sh` command, print it, stop. `dash` and `help` are for the user's
   terminal (`lbo dash`, `lbo help`): point them there instead of running them.
 - `setup`. `mode=auto` marks a headless run.
@@ -103,7 +103,7 @@ then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
   the board and agent replies only. Do not open source files or requirement texts, run tests,
   review diffs, or design a solution or a fix. Agents reply in 10 lines or fewer.
 - **The graph.** `lbo.sh g def|callers|callees|importers|outline|tests|affected|god-nodes|cycles`
-  answers code questions at no quota cost. Never run the `/graphify` skill or any other graphify
+  answers code questions; an empty result proves nothing. Never run the `/graphify` skill or any other graphify
   command; those can call a model and are only for documents and images.
 
 Five things are never yours to decide, on any path:

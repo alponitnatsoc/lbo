@@ -45,7 +45,8 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 6. **CLOSED.** `lbo.sh close '{"quota_pct": 12, "blocked": 0, "human_stops": 1, "sessions": 2}'`,
    with the real figures; leave out one you do not know. `human_stops` counts each time the user
    had to step in beyond `next`. It archives the tasks, counts tasks, retries and fix rounds,
-   marks the item `DONE` and sets the loop's status. An item that was rolled back or replaced meanwhile keeps that status. If it was cut off, run it again. With
+   marks the item `DONE`, or `PARTIAL` when an acceptance line is not proven (`references/requirements.md`), and sets the loop's status. `gate` lists the
+   lines that only the person can confirm: ask before you close (unattended: leave them open). An item that was rolled back or replaced meanwhile keeps that status. If it was cut off, run it again. With
    `manual` landing, the user merges `lbo/<id>/integration`; once they confirm it, run `lbo.sh clean`. Both come before the
    next `lbo.sh next`: it starts from the checked-out commit. Then show `lbo.sh status`: it lists
    the requests still waiting for `add`.
@@ -68,12 +69,34 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 - **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
   the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
 - **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
-- **Every listed check passed on exactly this content.** `exec` records the content with each run, uncommitted changes
+- **Every listed check passed on exactly this content,** or waits for the full run (see "Tests by risk"). `exec` records the content with each run, uncommitted changes
   included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
   that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
   Runs that a version before this rule recorded do not count: run the checks once.
 - **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask, and record the yes as decision
   `<id>-checks` with the names of the tests. It holds for that content only. A new failure is never approved this way.
+
+## Tests by risk
+
+A small change lands on the tests of that change. A slow suite that is not about it can wait, and run once for a batch of landings. You decide that by
+weighing the risk, never by counting lines:
+
+- Can data that cannot be recovered be lost? Whatever deletes, overwrites or migrates data is tested on fake data **before** it lands.
+- Does the test use fake data or copies? No test ever runs on the person's real files.
+- Does the project have users? `has_users` in the project's settings says so; when it is missing, assume that it has.
+- What could the change break that its own tests do not see?
+
+When it may wait: `lbo.sh feature defer <number or text of the check> "<why>"`, before `VERIFY`; `feature defer none` takes it back. It is refused for a check in the
+`data_checks` of any item, for the proof of an acceptance line, while the item's `data_risk` is not stated, and when nothing would be left
+that tests the change. `lbo.sh feature check "<command>"` adds a narrower test. Not sure: ask; unattended: run it, or park the item and go on with others.
+
+The graph alone never picks the tests: an empty `tests` or `affected` result proves nothing. Search the tests for the names too.
+
+**The full run.** `lbo.sh deferred` lists what landings left for later and prints the commands; `status`, `report` and `next` show it too, until each check has
+run and passed on the project's branch with those landings in it. Run it once for all of them when enough has piled up, when something could really be broken, or when nothing
+else is left to start. A git release alone is no reason. The same check passing in a later requirement counts when that one lands. One that fails is
+a fault: save it with `lbo.sh request`, and `add` it as a bug that came up in testing, with that check among its checks. Only the person can drop one
+(`lbo.sh deferred drop <n> "<why>"`), for a check that no longer exists.
 
 ## Running checks
 

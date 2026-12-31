@@ -16,22 +16,27 @@ always and stop; the loop decides who goes on. Never start the other runtime you
 Wherever this skill says to ask the user, show them something for a yes, or `HALT` for their
 decision, settle it in this order, and log every decision so the person can find it later:
 
+Every decision taken here is recorded as taken in the person's name, never as theirs: `lbo.sh` refuses `--by person` in an unattended session.
+
 1. **You decide** a choice an agent put to you (options a, b, c in a reply, a handoff, a
    finding) when the reply itself is enough to choose: pick what serves the map's objectives at
    the lowest lasting cost, within the hard limits below. Log it:
    `lbo.sh decide <id> "<question>" "<decision>" "<why, naming the objective or measurement>"`.
    Do not read source or large files to decide; that is what the Decider is for.
 2. **The Decider** takes a choice whose evidence is large or whose effect outlasts this
-   requirement: a draft and its placement, a test proposal, a product defect, a `NEEDS_UPDATE`
+   requirement: the draft of a bug and its placement, a test proposal, a product defect, a `NEEDS_UPDATE`
    item. Write `findings/ask-<id>.md` (20 lines or fewer: the question first, the options one
    line each with the default first, the evidence paths), then `lbo.sh brief <id> decider`,
    `lbo.sh start <id> decider`, dispatch, `lbo.sh finish <id> decider DONE`, which logs it. Act
    on its `Decision:` line. One question per decision point: all of a test proposal's entries go
    in one question.
-3. **The person** gets only what no one can know from the goals, the map, the code or
-   measurements: taste, business, money, law, outside accounts. Log it as
-   `"ASK: <question in plain language>"` (yours through `decide`, the Decider's in its file),
-   park the requirement if it cannot go on without the answer, and continue with other work.
+3. **The person** gets only what is needed to do the work and is theirs to say: what no one can know from the goals, the map, the code or
+   measurements (taste, business, money, law, outside accounts); work that could damage something delicate (data that cannot be
+   recovered, production, privacy, users); and a requirement that was only spoken out as an idea. Log it as
+   `"ASK: <question in plain language>"` (yours through `decide`, the Decider's in its file) as soon as you know it: the loop
+   shows it in the terminal at once, in case they are there. Then set the item aside (`park`, or leave the request where it is) and
+   continue with other work. Only their own answer, recorded from their terminal, closes the question. When `lbo.sh decisions` shows it: a request whose
+   `<id>-accept` they approved can be accepted, a parked item goes back with `lbo.sh backlog requeue`.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
 `R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, `R18-files` and `R18-checks` when `land` names them. `lbo.sh decisions` shows the person the questions waiting for them
@@ -39,7 +44,7 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 
 | Decision point | What the Decider may approve |
 |---|---|
-| `add`: a draft and the Analyst's questions | Accepting it with its placement, when every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
+| `add`: the draft of a bug, or of something that came up in testing | Accepting it with its placement (`lbo.sh accept <id> --delegated "<why>"`), when cause and effect are clear, both risks are `none` and every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
 | `TESTS`: the Test Validator's entries | `add`, `rewrite`, and `remove` of a test the proposal shows is obsolete, to keep the suite lean |
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
 | Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
@@ -68,16 +73,19 @@ work at all, does the run still halt.
 
 Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
 result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, `lbo.sh close` keeps the
-loop running while an item can still start or a request waits for `add`; otherwise it sets `DONE`
-and notes the parked items. When later nothing is left to start: `lbo.sh loop done "<why>"`.
+loop running while an item can still start, a request waits for `add` (one with an open question does not count) or a deferred
+check has not run; otherwise it sets `DONE` and notes what is parked, partial or failed. An acceptance line that only the person can confirm
+stays open: close, the item is `PARTIAL`, and go on. When nothing is left to start: first the full run of what was deferred (`lbo.sh deferred`), its faults as bugs through
+`add`, then `lbo.sh loop done "<why>"`, which is refused before that.
 
 ## Waiting requests: the self-improvement loop
 
-After `CLOSED`, take the waiting requests oldest first through `add`
-(`references/requirements.md`): an Analyst draft, then a Decider step for the confirmation.
+After `CLOSED`, take the waiting requests that have no open question, oldest first, through `add`
+(`references/requirements.md`): an Analyst draft, then, for a bug or something that came up in testing, a Decider step for the confirmation.
 Each passes the quota gate like a task. The Decider keeps only what fixes a failure seen on a
-run or serves a stated objective, with a gain that can be measured and is worth its cost; the
-rest stays a request for the person.
+run, with a gain that can be measured and is worth its cost. Every other request, such as a feature the person asked for and has not confirmed,
+waits for them: draft it, record the question as `<id>-accept` (`lbo.sh decide <id>-accept "<question>" "ASK: <what will be built, and the
+Analyst's questions>" "<why>"`), and go on.
 
 ## Changes to the skill itself
 
@@ -93,7 +101,8 @@ counts them.
 `lbo.sh report` lists the finished requirements with their checkpoints, the parked ones with
 their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
 skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
-what was chosen, why, and where the detail is. The person answers a waiting question with
+what was chosen, why, and where the detail is. What was approved in their name is marked as such, and checks that were
+deferred and have not passed are listed first. The person answers a waiting question with
 `lbo.sh decide --by person <id> ...`; then `lbo.sh backlog requeue <item>` lets its
 parked item start again. `lbo.sh try <id>` opens the version that
 requirement left in a separate folder (`--before`: the one it started from), to test before

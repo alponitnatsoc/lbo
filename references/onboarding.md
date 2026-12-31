@@ -67,6 +67,9 @@ requirement text. To correct an item later: `lbo.sh backlog set <id> '{"size": "
 - Requirements finished before the skill was adopted go in as `DONE` with `"method": "manual"`
   and whatever figures the user reports in `result`, as the baseline for `lbo.sh report`.
 - A final audit or review requirement stays a normal item with `"review": true`.
+- Every open item needs `checks` or an acceptance list, or `next` refuses it; `lbo.sh doctor` lists those without. Take them from the source. An
+  acceptance line has the form in `lbo.sh ref draft`, with its proof.
+- Ask once whether the project has users: `lbo.sh backlog project '{"has_users": false}'` when it has none. It counts when tests are weighed by risk.
 - Ask the user once how finished work should land: `manual`, `ff`, or `squash` (one commit per
   requirement). It is `land` in the file, or later `lbo.sh backlog project '{"land": "squash"}'`.
 - If the person wants no files of coding agents in the repository: `lbo.sh backlog project '{"clean_repo": true}'`. `land`
@@ -76,8 +79,8 @@ Then `next`: continue with `references/starting.md`.
 
 **A goal typed with no backlog and no map** is imported the same way, as one item. Write the
 person's words, unedited, to `reqs/R01.md` in the state directory, then
-`lbo.sh backlog import '[{"id": "R01", "title": "<short title>", "size": "M"}]'` (with `writes` and
-`checks` if they named them) and `lbo.sh next`.
+`lbo.sh backlog import '[{"id": "R01", "title": "<short title>", "size": "M", "checks": ["<command>"]}]'` (with `writes` if they named
+them; without a check, an acceptance list) and `lbo.sh next`.
 
 ## Plans
 

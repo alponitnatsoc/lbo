@@ -2,38 +2,43 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.9.1] - not released
+## [0.9.1] - 2026-12-31
 
-Small faults from the review of 0.9.0, and much shorter testing and releasing: one release of 0.9.0 tested the same content four
-times, and one of its tests ran for 12 minutes.
+Slow tests no longer hold up every small change, an agent's yes is never mistaken for yours, and a requirement that is not finished says so.
+
+**When you update:** existing boards and backlogs load as they are, and nothing that is `DONE` changes. A requirement with neither checks nor an
+acceptance list does not start any more: `lbo doctor` lists them. Acceptance lines in the old form name no proof, so such a requirement closes
+as `PARTIAL` until you confirm those lines or give them a proof. An unattended run no longer accepts new features for you, only bugs.
 
 ### Added
 
-- `set-aside <task>` keeps the branch of a finished parallel task whose work is not needed under `lbo-old/`, so that the rest can
-  land. Before, `land` named a plain git command for it, which a headless session may not be allowed to run, and the run ended in parking.
+- **Tests by risk.** `feature defer` leaves a slow check for a later full run, once for several landings. `status`, `report`, `next` and the end
+  of an unattended run list it until it has passed, and `deferred` prints the commands. A check that protects data, or that proves an
+  acceptance line, cannot be left for later. In real use, small changes waited for a full suite that had nothing to do with them.
+- **`PARTIAL`.** Each acceptance line names its proof: a check, or you. `close` marks a requirement `PARTIAL` when a line has none, and what depends on it
+  waits. A later requirement can complete it, and `backlog partial` corrects an old one. In real use, requirements were `DONE` with parts missing.
+- **Approvals in your name.** `accept --delegated "<why>"` lets an agent accept a bug, or something that came up in testing, without risk. `status`,
+  `report` and `decisions` show it as such, with the reason.
+- An unattended run shows a question in its terminal at once, sets that work aside and goes on.
+- The draft of a requirement says what data could be lost and what else could be damaged. Where there is a risk, the Analyst names
+  the edge cases and proposes how it is tested and first used for real.
+- The project setting `has_users`, `feature check` to add a narrower check, and `set-aside <task>`, which keeps the branch of a finished parallel
+  task that is not needed, so that the rest can land.
 
 ### Fixed
 
-- A forgotten file in the worktree of a finished parallel task could not be committed as the refusal of `land` said: `commit` and
-  `brief` expected the branch of the new task's own id. Now a task whose `"wt"` is the folder of another task commits to the branch of
-  that folder, and `diffcheck` and `testdiff` look at that branch; `diffcheck` allows the files of every task that worked there.
-- `park` refused after a task's branch was renamed to `lbo-old/...`, so an unattended run could not go on. The unsaved work in that
-  worktree is now kept on the renamed branch.
-- A check that made thousands of new files ended with "Argument list too long" and was not recorded, so it could never count. `exec`,
-  `commit` and `park` now take any number of files.
+- An unattended session could record a yes as `--by person`. It is refused now, as are the other ways to approve in your place.
+- A forgotten file in the worktree of a finished parallel task can be committed as the refusal of `land` says.
+- `park` no longer refuses after a task's branch was renamed to `lbo-old/...`.
+- `exec`, `commit` and `park` take any number of files. A check that made thousands ended with "Argument list too long" and never counted.
 
 ### Changed
 
+- The instructions no longer call the code graph cheaper than a text search, which measurements did not show. `g tests` and `g affected`
+  say that an empty result proves nothing.
 - `exec` notices within a tenth of a second that a short check has ended. Before, every check took at least a second.
-- For work on lbo itself: `tests/state.sh` runs its tests at the same time, each in a process with its own home, state and temporary
-  folders (`JOBS=1`: one after another). A test that fails, ends early or is killed fails the run and is named.
-- `tests/all.sh` runs every check a release needs on one machine, and writes a full pass down in the git folder of the clone. The
-  pre-push hook and `packaging/release.sh` do not repeat it for exactly the same content, system and tools; for anything else they
-  run everything.
-- `packaging/release.sh` accepts the green Linux checks of the merged pull request when they looked at exactly the content of `main`,
-  and otherwise waits for those of `main` while the checks on the Mac have already run.
-- A pull request that changes only texts no longer runs the slow tests of the Rust program; its required check still reports. The
-  smoke test runs once on GitHub, no longer in two jobs.
+- For work on lbo itself: tests run at the same time, `tests/all.sh` runs everything a release needs, and a full pass is not repeated for the same
+  content, on the Mac or on GitHub. One release of 0.9.0 tested the same content four times.
 
 ## [0.9.0] - 2026-12-31
 
