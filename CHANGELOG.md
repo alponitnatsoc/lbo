@@ -87,6 +87,14 @@ state loads as it is, and no file moves.
   text checks alone. The Analyst's contract now says that a check prepares what it needs inside its own command, that an expected
   failure is recognised by its exit code and message, that a change in behaviour has a check that runs it, and that a finished
   requirement whose files or commands the change edits, calls or runs is `reverify`.
+- **A check could leave the worktree with its own `cd` to the main checkout** and test the old code. In a real run that parked a good
+  requirement. `accept`, `backlog set` and `backlog import` now refuse a check that names the main checkout, also through a link or
+  `~`, and say what to write instead. `.claude/` and `.agents/` in it, lbo's own path, and other worktrees below it may be named. A
+  check that is in the backlog already is not refused.
+- **`next` took the checks of `reverify` requirements that were not finished.** In the same run a requirement had to pass a check of one
+  that had been parked, and was parked too. Only the checks of `DONE` requirements count now.
+- **A diagnosis overwrote that of another requirement,** because both were `diag-F1.md`. The name now has the requirement in it:
+  `findings/diag-<requirement>-<id>.md`.
 - **That refused `chmod` halted the whole run**, although the next requirement could start. Only a refused write to git or to
   lbo's state halts now. For any other refused command the agent uses a way its contract allows or reports it, never another form of
   it; when the task needs it, lbo asks the person, and an unattended run parks the requirement with the command as the reason.

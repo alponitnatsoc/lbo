@@ -52,7 +52,8 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         return refuse("the repository has no commit yet; make one first, e.g. git commit --allow-empty -m init");
     };
     let mut checks = item.checks.clone();
-    for other in item.reverify.iter().filter_map(|id| backlog.item(id)) {
+    // What is not DONE is not in the base, so its checks could not pass here.
+    for other in item.reverify.iter().filter_map(|id| backlog.item(id)).filter(|other| other.is_done()) {
         checks.extend(other.checks.iter().cloned());
     }
     let mut seen = Vec::new();

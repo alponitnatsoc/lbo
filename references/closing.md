@@ -97,7 +97,7 @@ This covers a failing `VERIFY` check, a `TIMEOUT` (exit 124), and a Worker's `IN
 and then passed with no change, which is a failure, not a pass).
 
 1. `lbo.sh brief <fix-task-id> diagnostician`, with the failing test names and log path in the
-   prompt. It writes `findings/diag-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
+   prompt. It writes `findings/diag-<requirement>-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
    `Defect in: product | test | both`, and `Confirm with: <command>`. Skip the Diagnostician
    only when the first error line already names the cause (a compile error, a missing file).
 2. Create the fix task with `lbo.sh tasks` (row format: `references/starting.md`) and `"fix": <round>` (1 for the first fix task of the requirement, then

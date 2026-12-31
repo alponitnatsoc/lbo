@@ -276,7 +276,16 @@ t_next() {
   closing; ok close; ok start R09 analyst; ok start D1 decider; ok next R03; is "$S/board.json" '[.steps[].id] == ["R09", "D1"]'   # steps for what comes next go on
   no "R03 is still on the board" next R02; ok finish R09 analyst DONE 2; echo 'Decision: yes' > "$S/findings/decision-D1.md"; ok finish D1 decider DONE 1; is "$S/decisions.jsonl" '.id == "D1" and .decision == "yes"'
   working; ok tasks drop T2; ok tasks drop T1; ok start R01 validator; edit board.json '.feature.gate = "CLOSED"'; no "still on the board" next R03   # a step of an open requirement
-  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2].reverify = ["R01"]'; ok next R03; is "$S/board.json" '.feature.checks == ["make test"]'
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].status = "DONE" | .items[2].reverify = ["R01"]'; ok next R03; is "$S/board.json" '.feature.checks == ["make test"]'
+}
+t_reverify() {   # what is not DONE is not in the base: such a check could not pass, and in a real run it parked a good requirement
+  local st; fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2] += {checks: ["own"], reverify: ["R01", "R99"]}'; cp "$S/backlog.json" "$T/before"
+  for st in PENDING PARKED NEEDS_UPDATE ROLLED_BACK REPLACED REMOVED ACTIVE; do
+    cp "$T/before" "$S/backlog.json"; edit backlog.json ".items[0].status = \"$st\""; ok next R03; is "$S/board.json" '.feature.checks == ["own"]'; edit board.json '.feature.id = ""'
+  done
+  # the list is kept: when R01 is DONE by the time R03 starts again, its checks count
+  is "$S/backlog.json" '.items[2].reverify == ["R01", "R99"]'
+  edit backlog.json '.items[0].status = "DONE" | .items[2].status = "PARKED"'; ok backlog requeue R03; ok next R03; is "$S/board.json" '.feature.checks == ["own", "make test"]'
 }
 t_tasks() {
   fresh; ok backlog import "$ITEMS"; no "no active requirement" tasks "$ROWS"; ok next; ok tasks "$ROWS"; is "$S/board.json" '[.tasks[].status] == ["READY", "READY"]'
@@ -338,6 +347,85 @@ t_backlog() {
   ok backlog project '{"land":"squash"}'; is "$S/backlog.json" '.land == "squash" and .mine == "kept" and (.items | length) == 4'; no "land is" backlog project '{"land":"x"}'; no "items are added" backlog project '{"items":[]}'
   no "only a PARKED" backlog requeue R03; ok next R03; ok park "wait"; is "$S/backlog.json" '.items[2].status == "PARKED"'; no "requeue R03" next R03; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and (has("parked") | not)'; ok next R03
   fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2] += {status: "ROLLED_BACK", rolled_back_at: 1700000000, checkpoint: {before: "x"}}'; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and .checkpoint == null and .rolled_back_at == null'
+}
+t_checks_in_checkout() {   # a check that names the main checkout tests the code without the change: refused where it enters the backlog
+  rm -rf "$T/my repo" "$T/my repo old" "$T/my" "$T/repo-old" "$T/repo old" "$T/link" "$HOME/linked"; fresh; ok backlog import "$ITEMS"
+  local main=$T/repo c st
+  try() { jq -n --arg c "$1" '{checks: ["true", $c]}' > "$T/fields"; }
+  refused() { while IFS= read -r c; do try "$c"; no "check 2 of R03 names the main checkout" backlog set R03 "$T/fields"; done; }
+  taken() { while IFS= read -r c; do try "$c"; ok backlog set R03 "$T/fields"; done; }
+  mkdir sub; ln -s "$T" "$T/link"; ln -s "$main" "$HOME/linked"
+  refused <<EOF
+cd $main && make test
+cd $main
+cd "$main" && make test
+cd '$main/sub'; make test
+bash -c 'cd "$main" && make test'
+bash -c "cd \\"$main\\" && make test"
+(cd $main; make test)
+true;$main/run.sh
+DIR=$main make test
+make --directory=$main test
+PATH=/bin:$main/bin make test
+bash $main/tests/not-there-yet.sh
+cat file://$main/a
+cd $T/link/repo && make test
+cd $T/link/../${T##*/}/repo && make test
+cd ~/linked && make test
+cd \$HOME/linked/sub && make test
+cd "\${HOME}/linked" && make test
+cat $main/.claude/x $main/a
+cat $main/.claude-old
+$main/scripts/lbo.sh exec a 'cd $main && make test'
+$main/scripts/lbo.sh status
+EOF
+  case $main in /private/*) refused <<<"cd ${main#/private} && make test" ;; esac   # macOS: /var is a link to /private/var
+  mkdir "$T/repo-old" "$T/repo old"; git worktree add -q "$main/trees/w" -b below; git init -q "$main/other"; mkdir "$main/other/sub"
+  taken <<EOF
+make test
+cd sub && ./run.sh /dev/null
+cd $main-old && make test
+cd $main.old && make test
+cd ${main}2 && make test
+cd "$main old" && make test
+cd "$main old/sub" && make test
+bash -c 'cd "$main old" && make test'
+cd $main\\ old && make test
+cd $T/link/repo-old && make test
+cat /elsewhere$main/a ./$main/a \${X}$main/a
+grep -q "in $T there is no repo" a
+$main/.claude/skills/lbo/scripts/lbo.sh diffcheck R03
+cat $main/.agents/skills/x/SKILL.md "$main/.claude"
+$main/scripts/lbo.sh diffcheck R03
+$main/scripts/lbo.sh exec a 'make test'
+cd $main/trees/w && make test
+cd $main/other/sub && make test
+cd $S/wt/_int && make test
+cat $S/logs/x.log $LBO_HOME/config.json
+EOF
+  # accept and import refuse too, and say what to write
+  c="cd $main && make test"; draft R09; edit drafts/R09.json ".item.checks = [\"$c\"]"
+  no "check 1 of draft $S/drafts/R09.json names the main checkout ($main), which does not have the change" accept R09; says ": $c"; says "relative to that (Tests/run.sh, not $main/Tests/run.sh)"; says "nothing was saved"
+  edit drafts/R09.json '.item.checks = ["make test"]'; ok accept R09
+  for st in PENDING DONE; do no "check 2 of R10 names the main checkout" backlog import "[{\"id\":\"R10\",\"title\":\"x\",\"status\":\"$st\",\"checks\":[\"true\",\"$c\"]}]"; done
+  # one that is in the backlog already stops nothing, until its checks are set
+  edit backlog.json ".items[0].checks = [\"$c\"]"; ok backlog set R01 '{"size":"S"}'; ok backlog import '[{"id":"R11","title":"x"}]'
+  ok next R01; is "$S/board.json" ".feature.checks == [\"$c\"]"; ok park why; ok backlog requeue R01; ok backlog set R01 '{"checks":["make test"]}'
+  # a checkout with a space in its path
+  main="$T/my repo"; git init -q -b main "$main"; mkdir -p "$main/sub" "$main old" "$T/my"; cd "$main"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"
+  refused <<EOF
+cd "$main" && make test
+cd $T/my\\ repo && make test
+bash -c 'cd "$main/sub" && make test'
+bash $T/my\\ repo/run.sh
+EOF
+  taken <<EOF
+cd "$main old" && make test
+cd $T/my\\ repo\\ old && make test
+cd $T/my && make test
+cd "$S/wt/_int" && make test
+EOF
+  cd "$T/repo"
 }
 t_park() {   # also before the requirement has a worktree, where park stopped without a word up to 0.8.1
   working; [ ! -d "$S/wt/_int" ] || fail "this needs a requirement without a worktree"; ok park why; says "parked R01: why"; is "$S/board.json" '.feature.id == "" and .tasks == []'
@@ -571,6 +659,15 @@ t_brief_checks() {   # a brief prints each listed check as a complete exec comma
   # what the Worker is told about modes, listed checks and refused commands
   for c in "commit T1 '<message>'" "--executable <file>" "A listed check is not your own" "When a command is refused"; do checks=$((checks + 1)); grep -qF -- "$c" "$brief" || fail "the Worker's brief should say: $c"; done
   checks=$((checks + 1)); grep -qx "Check command: none" "$("$L" brief T2)" || fail "a task without a check should say so"
+}
+t_diagnosis_name() {   # F1 of one requirement must not write over the diagnosis of F1 of another
+  local id; fresh; ok backlog import "$ITEMS"
+  for id in R01 R03; do
+    ok next "$id"; ok tasks '[{"id":"F1","title":"a","role":"worker","writes":["src/a.x"],"fix":1}]'
+    checks=$((checks + 1)); grep -qxF "Write the finding to: $S/findings/diag-$id-F1.md" "$("$L" brief F1 diagnostician)" || fail "the file of the Diagnostician should have $id in its name"
+    checks=$((checks + 1)); grep -qF "Finding: $S/findings/diag-$id-F1.md" "$("$L" brief F1 architect)" || fail "the Architect should read the file that the Diagnostician of $id wrote"
+    ok park why
+  done
 }
 t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x

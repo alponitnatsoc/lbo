@@ -991,7 +991,7 @@ EOF
           echo "Impact command: $SKILL_DIR/scripts/lbo.sh impact --files <file> [<file> ...]   (run from $r)" ;;
         validator)     echo "Write the proposal to: $s/findings/tests-$fid.json   as [{\"test\", \"file\", \"action\", \"reason\", \"req\"}]"
                        echo "Project map: $s/map.json" ;;
-        diagnostician) echo "Write the finding to: $s/findings/diag-$id.md" ;;
+        diagnostician) echo "Write the finding to: $s/findings/diag-$fid-$id.md" ;;
         decider)       echo "Question, with its options and evidence: $s/findings/ask-$id.md"
                        echo "Write the decision to: $s/findings/decision-$id.md"
                        echo "Project map: $s/map.json   Backlog: $s/backlog.json (ids, titles, statuses)"
@@ -1004,7 +1004,7 @@ EOF
         case $role in worker|diagnostician) echo "Project rules. They must keep holding; never remove or bypass a guard or a rule to make a check pass:" ;; esac
         jq -r '(.nfr // [])[] | "Rule \(.id) (\(.kind)): \(.rule)"' "$s/map.json" ;; esac; fi
       if [ -n "$row" ] && [ "$role" = architect ]; then
-        echo "Task: review the diagnosis and the fix plan for $id before its last fix round. Finding: $s/findings/diag-$id.md"
+        echo "Task: review the diagnosis and the fix plan for $id before its last fix round. Finding: $s/findings/diag-$fid-$id.md"
         echo "Write the review to: $s/findings/fixreview-$id.md"
       fi
       fx=$(jq -r '.fix // 0' <<<"$rowj")

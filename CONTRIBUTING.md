@@ -84,7 +84,7 @@ to record the review.
 | `core/src/main.rs`, `args.rs` | The list of commands; the options and JSON they are given |
 | `core/src/folders.rs`, `model.rs`, `locate.rs` | Every path to a state file; one type per state file, unknown fields kept; the field a JSON error is about |
 | `core/src/store.rs`, `process.rs` | The lock, and the one way to save: whole files, and several together through a journal; whether a process has ended |
-| `core/src/work.rs`, `checks.rs`, `paths.rs` | `start`, `finish`, `handoff`, `tasks`; checks that are running; whether two tasks may write the same files |
+| `core/src/work.rs`, `checks.rs`, `paths.rs` | `start`, `finish`, `handoff`, `tasks`; checks that are running; whether two tasks may write the same files, and whether a check names the main checkout |
 | `core/src/requirement.rs` | `next`, `feature`, `gate`, `close`, `park`, and what `land` and `rollback` record |
 | `core/src/intake.rs`, `decisions.rs` | `request`, `accept`, `backlog`, `map-seed`, `map-set`; `decide` |
 | `core/src/driver.rs`, `ledger.rs`, `calibration.rs` | `loop` and usage readings; runtimes and their quota ledgers; the estimates and what corrects them |

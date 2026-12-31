@@ -11,10 +11,27 @@ use crate::Failure;
 use crate::args::{self, Args};
 use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Board, Gate, Item, ItemStatus, MapFeature, ProjectMap, Rule, name, or_default, shown};
+use crate::paths::names_checkout;
 use crate::store::{Change, Store};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
+}
+
+/// Checks run in the requirement's worktree. One that names the main checkout would test the code without the change.
+/// Asked of checks that enter the backlog; those already in it are left as they are.
+fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Failure> {
+    for (at, check) in checks.iter().enumerate() {
+        if let Some(named) = names_checkout(check, &folders.root) {
+            return refuse(format!(
+                "check {} of {of} names the main checkout ({named}), which does not have the change, so it would test the old code: {check}\n  \
+                 A check starts at the top of the requirement's worktree. Write its paths relative to that (Tests/run.sh, not {named}/Tests/run.sh) \
+                 and leave out a cd to it; nothing was saved",
+                at + 1
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Saves a request in the person's words under the next free id; `add <id>` turns it into a requirement.
@@ -129,6 +146,7 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
             return refuse(format!("cannot place {id} before {before}: {before} is {status} (it must still be pending)"));
         }
     }
+    check_checks(folders, &format!("draft {}", path.display()), &draft.item.checks)?;
     let ended: Vec<&Effect> = draft.effects.iter().filter(|effect| effect.action.ends_a_requirement()).collect();
     if !ended.is_empty() && !confirmed {
         for effect in ended {
@@ -273,6 +291,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
             ItemStatus::Pending | ItemStatus::Done => {}
             other => return refuse(format!("{id} is {}: an imported item is PENDING or DONE; nothing was saved", name(other))),
         }
+        check_checks(folders, &id, &item.checks)?;
         item.method.get_or_insert("skill".to_string());
         backlog.items.push(item);
     }
@@ -302,7 +321,11 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut S
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
     let changed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+    let new_checks = fields.contains_key("checks");
     *item = merge(item, fields, &format!("item {id}"))?;
+    if new_checks {
+        check_checks(folders, id, &item.checks)?;
+    }
     store.save(Change::default().json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id}: set {changed}");
     Ok(())
