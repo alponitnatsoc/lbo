@@ -66,7 +66,8 @@
 #   lbo.sh diff                 write the active feature's diff to a file for a reviewer
 #   lbo.sh statusline           Claude Code status line command; records the quota reading
 #   lbo.sh usage codex          read Codex's measured 5-hour usage and context from its session log (no model call)
-#   lbo.sh usage <pct> [runtime]   record the 5-hour usage read from /usage or /status
+#   lbo.sh usage <pct> [reset] [runtime]   record the 5-hour usage read from /usage or /status; reset: when the window
+#                               ends, in seconds since 1970
 #
 # graphify is used in code-only mode: `graphify update` (AST, no model), its git
 # hook (same code path), `graphify extract --code-only`, and read-only lookups.
@@ -747,7 +748,7 @@ EOF
         ((.steps // [])[] | "  \("\(.id)/\(.role)" | pad(20))\("IN_PROGRESS" | col) \((now - .started_at) / 60 | floor)m")' "$b"
       "$0" recover --check 2>/dev/null | grep '^ORPHAN' | sed "s/^/$R/; s/\$/$Z/" || true
       w=$("$0" watch 2>/dev/null); [ "$w" = "no check running" ] || { printf '%schecks%s\n' "$B" "$Z"; printf '%s\n' "$w" | sed -E 's/  log: .*//; s/^/  /'; }
-      [ -f "$acct" ] && jq -r --arg d "$D" --arg z "$Z" '"quota     ledger \(.ledger_pct // 0)% of the 5-hour window\(if .resume_at then "  \($d)resumes \(.resume_at | localtime | strftime("%H:%M"))\($z)" else "" end)"' "$acct"
+      [ -f "$acct" ] && jq -r --arg d "$D" --arg z "$Z" --arg u "$(core used -- 2>/dev/null)" '($u | split("\n")) as $u | "quota     \($u[0] // "?")% of the 5-hour window  \($d)\($u[1] // "")\($z)\(if .resume_at then "  \($d)resumes \(.resume_at | localtime | strftime("%H:%M"))\($z)" else "" end)"' "$acct"
       [ -f "$bl" ] && jq -r '"backlog   \([.items[] | select(.status == "PENDING")] | length) pending · \([.items[] | select(.status == "DONE")] | length) done · \([.items[] | select(.status == "PARKED")] | length) parked"' "$bl"
       if [ -s "$s/decisions.jsonl" ]; then
         jq -rs --arg y "$Y" --arg z "$Z" --arg d "$D" '([group_by(.id)[] | last | select(.decision | test("^(ASK|PARK)"))]) as $o
@@ -1478,7 +1479,7 @@ EOT
     else echo "lbo needs its Rust program: run lbo setup"; fi
     ;;
   usage)
-    u="usage: lbo.sh usage codex  |  lbo.sh usage <percent> [runtime]"
+    u="usage: lbo.sh usage codex  |  lbo.sh usage <percent> [reset, in seconds since 1970] [runtime]"
     s=$(state); r=$(root)
     if [ "${1:-}" = codex ]; then
       # Codex writes its measured rate limits and token counts to each session log. Usage is account-wide, so the
@@ -1498,11 +1499,13 @@ EOF
       [ -n "$used" ] || die "no Codex usage in a session log from the last 10 minutes under $d; give the figure from /status: lbo.sh usage <percent> codex"
       core reading --runtime codex --used "$(jq -r .used_pct <<<"$used")" --resets "$(jq -r .resets_at <<<"$used")" --ctx "$ctx" --source codex-session --
     else
-      p=${1:?$u}; rt=${2:-}
+      p=${1:?$u}; reset=""; case ${2:-} in ''|*[!0-9.]*) ;; *) reset=$2; shift ;; esac; rt=${2:-}; [ $# -le 2 ] || die "$u"
       if [ -z "$rt" ]; then rt=$(core runtime --); rt=${rt%%$'\n'*}; fi
       case $p in ''|*[!0-9.]*) die "$u" ;; esac
-      core reading --runtime "$rt" --used "$p" --source user -- >/dev/null
-      echo "recorded for $rt: $p% used"
+      core reading --runtime "$rt" --used "$p" --resets "$reset" --source user -- >/dev/null
+      until=$(core used --runtime "$rt" -- | jq -rRs 'split("\n")[2] | select(. != "") | tonumber | localtime | strftime("%H:%M")' || true)
+      echo "recorded for $rt: $p% used${until:+, counts until $until}"
+      [ -n "$reset" ] || echo "if the window resets earlier, give that time too: lbo.sh usage $p <reset, in seconds since 1970>"
     fi
     ;;
   "") help_text ;;

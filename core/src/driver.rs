@@ -7,8 +7,9 @@ use crate::Failure;
 use crate::args::Args;
 use crate::calibration;
 use crate::folders::Folders;
-use crate::ledger::{Config, Ledger, Reading, Runtime};
-use crate::model::{self, Backlog, Board, LoopStatus, amount, number};
+use crate::ledger::{Config, Ledger, RETRY, Reading, Runtime, is_within_window};
+use crate::model::{self, Backlog, Board, LoopStatus, number};
+use crate::quota::{self, Used};
 use crate::status::waiting_requests;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
@@ -45,7 +46,11 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
         }
         ["runtime", wanted] => {
             let config: Config = model::read(&folders.config())?;
-            board.run.runtime = Some(Runtime::find(folders, &config, Some(wanted), &board)?.name().to_string());
+            let (now_used, wanted) = (board.run.runtime.as_deref().unwrap_or("claude"), Runtime::find(folders, &config, Some(wanted), &board)?);
+            if wanted.name() != now_used && quota::is_any_running(&board) {
+                return Err(Failure::new(1, format!("work runs on {now_used} and is counted there. Finish it first, or run lbo.sh recover if its session has ended; then switch to {}", wanted.name())));
+            }
+            board.run.runtime = Some(wanted.name().to_string());
         }
         ["wait", rest @ ..] => {
             let limited = rest.contains(&"--rate-limit");
@@ -68,10 +73,10 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
     Ok(())
 }
 
-fn books(folders: &Folders, board: &Board) -> Result<(Runtime, Ledger), Failure> {
+fn books(folders: &Folders, board: &Board, now: Seconds) -> Result<(Runtime, Ledger), Failure> {
     let config: Config = model::read(&folders.config())?;
     let runtime = Runtime::find(folders, &config, None, board)?;
-    let ledger = Ledger::read(folders, &runtime)?;
+    let ledger = Ledger::read(folders, &runtime, now)?;
     Ok((runtime, ledger))
 }
 
@@ -81,27 +86,29 @@ fn save(folders: &Folders, store: &Store, board: &Board, runtime: &Runtime, ledg
 
 /// The window is used up: wait for its reset. Without a time given, the best one known is used.
 fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Seconds>, limited: bool, out: &mut String) -> Result<(), Failure> {
-    let (runtime, mut ledger) = books(folders, &board)?;
     let now = Seconds::now();
-    let is_ahead = |moment: &Seconds| *moment > now;
-    let measured = || -> Result<Option<Seconds>, Failure> {
-        Ok(Reading::read(folders, &runtime)?.and_then(|reading| amount(&reading.resets_at)).map(Seconds).filter(is_ahead))
-    };
-    let moment = match given.or(ledger.resume_at().filter(is_ahead)) {
-        Some(moment) => Some(moment),
-        None => measured()?.or(ledger.window_end().filter(is_ahead)),
-    };
-    let used = ledger.used();
+    let (runtime, mut ledger) = books(folders, &board, now)?;
+    let moment = given.or(ledger.resume_at()).or(ledger.window_end());
+    // The figure `start` uses; a damaged reading is replaced below.
+    let used = Used::read(folders, &runtime, &ledger, now).map_or(ledger.used(), |used| used.pct);
     if limited && used > 0.0 && used < 100.0 {
         calibration::rescale(&mut board, used);
-        let _ = writeln!(out, "the ledger still showed {used}% used: estimates are raised to match");
+        let _ = writeln!(out, "lbo still counted {used}% used: estimates are raised to match");
     }
     board.run.status = Some(LoopStatus::Wait);
     board.run.wait_until = moment.map(|moment| number(moment.0.floor()));
     if let Some(moment) = moment {
-        ledger.wait_for(moment);
+        ledger.wait_for(moment, now);
     }
-    save(folders, store, &board, &runtime, &ledger)?;
+    let mut change = Change::default().json(folders.board(), &board)?.json(folders.ledger(&runtime), &ledger)?;
+    if limited {
+        // A real limit is a measurement too: the window is full, whatever an earlier figure said.
+        let mut reading = Reading::read(folders, &runtime).unwrap_or_default().unwrap_or_default();
+        measure(&mut reading, Some(100.0), moment.map(|moment| moment.0), Some("rate-limit"), now);
+        note_ledger(&mut reading, &ledger, quota::running_pct(folders, &runtime));
+        change = change.json(folders.reading(&runtime), &reading)?;
+    }
+    store.save(change)?;
     let _ = match moment {
         Some(moment) => writeln!(out, "loop: WAIT, the window resets in {}", moment.since(now).as_clock()),
         None => writeln!(out, "loop: WAIT, reset time unknown (lbo-loop tries again in 15 minutes)"),
@@ -109,33 +116,43 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
     Ok(())
 }
 
+fn measure(reading: &mut Reading, used: Option<f64>, resets: Option<f64>, source: Option<&str>, now: Seconds) {
+    reading.used_pct = used.map(number);
+    reading.resets_at = resets.map(number);
+    reading.at = Some(number(now.0.floor()));
+    reading.source = source.map(String::from);
+    (reading.ledger_pct, reading.running_pct) = (None, None);
+}
+
+/// Saves the ledger's value next to the figure, so that what it gains later can be added to the figure.
+fn note_ledger(reading: &mut Reading, ledger: &Ledger, running: f64) {
+    reading.ledger_pct = Some(number(ledger.used()));
+    reading.running_pct = Some(number(running));
+}
+
 /// Whether a waiting loop may go on: prints `run <why>` or `wait <seconds>`. Several loops can wait on one account; the
 /// first to wake starts the new window, and the others go on without touching what the first has recorded since.
 fn wake(folders: &Folders, store: &Store, mut board: Board, out: &mut String) -> Result<(), Failure> {
-    let (runtime, mut ledger) = books(folders, &board)?;
     let now = Seconds::now();
+    let (runtime, mut ledger) = books(folders, &board, now)?;
     let moment = match (ledger.resume_at(), &board.run.wait_until) {
         (Some(moment), _) => moment,
         (None, Some(_)) => {
             board.run.status = Some(LoopStatus::Run);
             board.run.wait_until = None;
-            store.save(Change::default().json(folders.board(), &board)?)?;
-            let _ = writeln!(out, "run the {} usage window was already reset by another run", runtime.name());
-            return Ok(());
+            let how = if ledger.has_just_ended { "has reset" } else { "was already reset by another run" };
+            let _ = writeln!(out, "run the {} usage window {how}", runtime.name());
+            return save(folders, store, &board, &runtime, &ledger);
         }
-        (None, None) => Seconds(now.0.floor() + 900.0), // nobody knows the reset time: look again in 15 minutes
+        (None, None) => {
+            let moment = Seconds(now.0.floor() + RETRY);
+            ledger.retry_at(moment);
+            moment
+        }
     };
-    if moment <= now {
-        ledger.clear();
-        board.run.status = Some(LoopStatus::Run);
-        board.run.wait_until = None;
-        let _ = writeln!(out, "run the {} usage window has reset", runtime.name());
-    } else {
-        ledger.wait_for(moment);
-        board.run.wait_until = Some(number(moment.0.floor()));
-        let seconds = moment.since(now).0.ceil() + 60.0;
-        let _ = writeln!(out, "wait {}", seconds.min(18300.0));
-    }
+    board.run.wait_until = Some(number(moment.0.floor()));
+    let seconds = moment.since(now).0.ceil() + 60.0;
+    let _ = writeln!(out, "wait {}", seconds.min(18300.0));
     save(folders, store, &board, &runtime, &ledger)
 }
 
@@ -171,6 +188,10 @@ fn has_more(folders: &Folders, autonomy: &str) -> Result<bool, Failure> {
 /// may report none until the first reply), and a state that is being written is not waited for.
 pub fn reading(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let (used, resets, ctx) = (args.number("used")?, args.number("resets")?, args.number("ctx")?);
+    let now = Seconds::now();
+    if let Some(reset) = resets.filter(|reset| args.option("source") == Some("user") && !is_within_window(Seconds(*reset), now)) {
+        return Err(Failure::new(1, format!("the reset {reset} is not within the next 5 hours; it is the reset of the 5-hour window, in seconds since 1970 (date +%s)")));
+    }
     let shown = |value: Option<f64>| value.map_or("unknown".to_string(), |value| format!("{value}%"));
     let _ = writeln!(out, "5h {}  ctx {}", shown(used), shown(ctx));
     let keep = args.option("keep").is_some();
@@ -188,13 +209,35 @@ pub fn reading(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
     let old = Reading::read(folders, &runtime);
     let mut reading = if keep && used.is_none() { old.unwrap_or_default().unwrap_or_default() } else { Reading::default() };
     reading.ctx_pct = ctx.map(number);
+    let mut change = Change::default();
     if used.is_some() || !keep {
-        reading.used_pct = used.map(number);
-        reading.resets_at = resets.map(number);
-        reading.at = Some(number(Seconds::now().0.floor()));
-        reading.source = args.option("source").map(String::from);
+        measure(&mut reading, used, resets, args.option("source"), now);
+        match Ledger::read(folders, &runtime, now) {
+            Err(_) if keep => {} // the status line shows its figures anyway
+            ledger => {
+                let (mut ledger, running) = (ledger?, quota::running_pct(folders, &runtime));
+                ledger.learn(&reading, running, now);
+                note_ledger(&mut reading, &ledger, running);
+                change = change.json(folders.ledger(&runtime), &ledger)?;
+            }
+        }
     }
-    store.save(Change::default().json(folders.reading(&runtime), &reading)?)
+    store.save(change.json(folders.reading(&runtime), &reading)?)
+}
+
+/// What `start` counts as used, for the parts of lbo written in shell: the percentage, how it is known, and until when it
+/// counts (in seconds since 1970, or nothing).
+pub fn used(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let config: Config = model::read(&folders.config())?;
+    let runtime = match args.option("runtime") {
+        Some(name) => Runtime::named(folders, &config, name)?,
+        None => Runtime::find(folders, &config, None, &Board::read(folders)?)?,
+    };
+    let now = Seconds::now();
+    let used = Used::read(folders, &runtime, &Ledger::read(folders, &runtime, now)?, now)?;
+    let until = used.until.map_or(String::new(), |until| until.whole().0.to_string());
+    let _ = writeln!(out, "{}\n{}\n{until}", used.pct, used.source);
+    Ok(())
 }
 
 /// The runtime in use and its ledger file, for the parts of lbo written in shell.

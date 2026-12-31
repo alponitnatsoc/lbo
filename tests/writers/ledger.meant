@@ -1,0 +1,3 @@
+# the ledger keeps the last reset that has passed
+< {"ledger_pct":4,"mine":1,"t3_calls":0,"window_start":"TIME"}
+> {"last_reset":"TIME","ledger_pct":4,"mine":1,"t3_calls":0,"window_start":"TIME"}

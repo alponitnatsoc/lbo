@@ -1,0 +1,7 @@
+# usage says until when the figure counts
+< recorded for codex: 12.5% used
+> recorded for codex: 12.5% used, counts until TIME
+> if the window resets earlier, give that time too: lbo.sh usage 12.5 <reset, in seconds since 1970>
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":12.5}
+> {"at":"TIME","ledger_pct":6,"running_pct":1,"source":"user","used_pct":12.5}

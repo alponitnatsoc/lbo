@@ -1,6 +1,7 @@
 //! Where the files are. A project folder holds what the whole project shares; a lane folder holds one requirement's
 //! board and work. Today both are the same path. Every path to a state file is made here.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ledger::Runtime;
@@ -22,6 +23,11 @@ impl Folders {
     }
     pub fn board(&self) -> PathBuf {
         self.lane.join("board.json")
+    }
+    /// The boards of all projects, for what they share: the account.
+    pub fn every_board(&self) -> Vec<PathBuf> {
+        let projects = fs::read_dir(self.home.join("projects")).into_iter().flatten().flatten();
+        projects.map(|project| project.path().join("board.json")).filter(|board| board.is_file()).collect()
     }
     pub fn finding(&self, name: &str) -> PathBuf {
         self.lane.join("findings").join(name)

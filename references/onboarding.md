@@ -83,7 +83,9 @@ Usage readings differ by runtime and plan: Codex records measured usage in its s
 (`lbo.sh usage codex`); Claude Code's status line (`lbo.sh statusline`, installed by
 `lbo.sh setup --settings`) carries it on Pro and Max plans only. On a
 Team plan or an API key ask the person for the `/usage` figure at the start of a requirement and
-save it with `lbo.sh usage <pct>`; without it the gate runs on the ledger of estimates. Codex
+save it with `lbo.sh usage <pct> [reset]`. It counts until the window resets: lbo adds what the ledger gains after it.
+Ask for the reset time too, above all when the figure is high, and give it in seconds since 1970; without it the figure ends
+with the window lbo knows, at most 5 hours later (`usage` prints when). Without a figure the gate runs on the ledger of estimates. Codex
 must be started inside the git repository with `~/.agent-orchestrator` writable
 (`codex --add-dir ~/.agent-orchestrator`).
 

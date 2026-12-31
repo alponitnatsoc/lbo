@@ -111,7 +111,8 @@ Other keys in the same file:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `reserve_pct` | 10 | Share of the window never spent on tasks, kept for handoffs and closing |
+| `max_parallel` | 2 | Agents that may run at once, per runtime (inside `runtimes`). `start` refuses more. It counts per project: two projects on one account can each run that many. Left out: no limit |
+| `reserve_pct` | 10 | Share of the window kept for handoffs and closing. `start` lets a requirement use it only from `VERIFY` to `LAND`, fix tasks included |
 | `task_cap_pct` | 15 | A task estimated above this is split instead of dispatched |
 | `t3_calls_per_window` | 2 | Architect calls allowed per 5-hour window, per runtime (inside `runtimes`) |
 | `t3_cap_pct`, `t3_halt_pct` | 5, 10 | Target cost of one Architect call; at the second figure no more are made in that window |

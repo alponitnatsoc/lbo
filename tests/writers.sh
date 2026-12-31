@@ -19,7 +19,7 @@ T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 export HOME=$T/user; mkdir -p "$HOME"; NOW=$(date +%s)
 export LBO_OWNER_PID=$$   # the recordings have an owner; without this there is one only inside a Claude Code or Codex session
 
-plain() { sed -e "s|$S|STATE|g" -e "s|$LBO_HOME|HOME|g" -e "s|$T|TMP|g" -e 's/([0-9]*m)/(TIME)/'; }
+plain() { sed -e "s|$S|STATE|g" -e "s|$LBO_HOME|HOME|g" -e "s|$T|TMP|g" -e 's/([0-9]*m)/(TIME)/' -e 's/until [0-9][0-9]:[0-9][0-9]/until TIME/'; }
 NORMAL='def tidy: walk(if type == "number" then (. + 0 | if . > 1500000000 then "TIME" else . end)
   elif type == "object" then (if has("owner") then .owner = "OWNER" else . end | with_entries(select(.value != null and .value != [] and .value != {}))) else . end);
   if type == "object" then del(.calib, .telemetry) else . end | if (type == "object") and (.links | type) == "array" then .links |= sort else . end | tidy'

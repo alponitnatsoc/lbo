@@ -2,6 +2,32 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `lbo.sh usage <pct> [reset]` takes the time the 5-hour window resets, and prints until when the figure counts.
+
+### Changed
+
+- A usage figure counts until the window resets, not for 10 minutes. lbo adds the estimates of the work that ran then and what
+  its ledger gained since, in all projects. A real rate limit counts as 100% until the reset.
+- The quota ledger follows the real window. A measured or given reset ends it, also when lbo had guessed another time or missed a
+  reset; before, the loop could wait for hours in a fresh window, or go on past the limit. Work that runs across a reset counts
+  in the new window.
+- After a real rate limit, the estimates are raised by the figure `start` used, not by the ledger alone, which could make them
+  four times too high.
+- `loop runtime` refuses another runtime while work runs, because that work was then counted on the wrong account.
+- `lbo dash` shows the percentage that `start` uses.
+
+### Fixed
+
+- `start` enforces the quota and `max_parallel`; before, both were only text, and with a limit of 2 five agents were started and
+  the ledger went to 102%. It refuses with exit code 75, changes nothing, and shows the figures and the ways on. From `VERIFY` to
+  `LAND` the requirement's own work may use the reserve. Work larger than an empty window is refused with "split it", not "wait".
+- `start` refuses work on the integration branch while the Decider reads changed tests there. Its approval covered test changes
+  made meanwhile, which nobody had looked at.
+
 ## [0.9.0] - 2026-12-30
 
 The Rust program now makes every change to the state files, and is required for it. Until now those changes were made in

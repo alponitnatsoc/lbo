@@ -21,7 +21,7 @@
 | `... gate` | Which closing step the active requirement is on, and the commands for it |
 | `... stale` | Running tasks or steps with no activity past the limit |
 | `... watch` | One line per running check: time so far against its usual time, last output, tests passed and failed |
-| `... usage codex` or `... usage <pct>` | Record how much of the 5-hour window is used (see below) |
+| `... usage codex` or `... usage <pct> [reset]` | Record how much of the 5-hour window is used (see below) |
 
 The same commands work from a terminal inside the repo as `lbo status`, `lbo stale`, `lbo watch`,
 `lbo usage`, and so on. That is the way to check on a session while it is busy.
@@ -63,7 +63,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed); set the active requirement aside and free the board, with its unfinished work committed on its branches |
 | `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. After a `HALT` is settled: `loop run` |
 | `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given (in seconds since 1970). `--rate-limit`: a real limit came while lbo still saw room, so later estimates are raised |
-| `loop mode <auto or interactive>`, `loop runtime [name]` | How the board is worked, and by which runtime: a name under `runtimes` in `config.json` |
+| `loop mode <auto or interactive>`, `loop runtime [name]` | How the board is worked, and by which runtime: a name under `runtimes` in `config.json`. It cannot change while work runs |
 | `g`, `graph-int` | Read-only lookups in the local code graph; build the graph of the integration branch |
 | `usage`, `statusline` | Record or read the 5-hour usage; the Claude Code status line that records it |
 
@@ -74,6 +74,11 @@ session log, and `lbo.sh usage codex` reads it. Claude Code's status line provid
 and Max plans. On a Team plan or an API key there is none: read `/usage` yourself and run
 `lbo.sh usage <pct>` at the start and end of a requirement, or the gate runs on estimates and
 `report` shows no quota figure.
+
+A figure counts until the window resets. lbo adds what its ledger of estimates has gained since, in all projects, and the
+estimates of work that ran when you gave it. A newer figure replaces it, and a real rate limit counts as 100%. If you know
+when the window resets, add it in seconds since 1970: `lbo.sh usage 85 1798700000`. Without it the figure ends with the window
+lbo knows, at most 5 hours after you gave it; `usage` prints that time. `lbo dash` shows the percentage that `start` uses.
 
 A figure that is not known is shown as `unknown`, never as 0.
 
