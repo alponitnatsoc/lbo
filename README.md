@@ -53,7 +53,7 @@ See where things stand with `lbo dash`, and every command with `lbo help`.
 Without Homebrew, clone a release:
 
 ```bash
-git clone --branch v0.9.1 https://github.com/alponitnatsoc/lbo.git
+git clone --branch v0.10.0 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
 
@@ -80,7 +80,7 @@ the requirement needs them.
 
 - Used so far on a small scale: interactively in Claude Code, and in short unattended runs with Claude Code and with
   Codex. **Not yet verified in live sessions:** two subscriptions in turn, proof at landing, parallel tasks, and what is
-  new in 0.9.1: tests left for a later full run, approvals in your name, and `PARTIAL`.
+  new since 0.9.1: tests left for a later full run, approvals in your name, `PARTIAL`, and closing with `flow`, `verify` and `batch`.
 - One requirement at a time per project.
 - lbo records that each acceptance line has a proof, not that the proof is good. The risk of a requirement is what the Analyst states
   and you confirm; lbo does not find it out by itself.

@@ -2,7 +2,12 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [0.10.0] - 2026-12-31
+
+Routine checks and closing steps are run by lbo itself, and a check left for later counts only once it has passed.
+
+**When you update:** existing boards and backlogs load as they are. A requirement that lands with a deferred check now closes as `PARTIAL`, and what depends on
+it waits until `lbo batch` has passed that check. The backlog records which landing each deferred check belongs to. `init` no longer installs Git hooks.
 
 - `flow` prepares tasks, integrates clean branches, runs checks and advances routine closing steps. `verify` reuses exact check evidence. `batch` proves deferred checks on a detached checkout and clears only the covered gaps.
 - The unattended driver runs once per project, tracks durable progress, and respects quota waits and completion on its final turn.
