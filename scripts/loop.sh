@@ -26,6 +26,7 @@ set -u
 # to its stable opt path, so links and permission rules survive upgrades.
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 HERE=${LBO_SKILL_DIR:+$LBO_SKILL_DIR/scripts}; HERE=${HERE:-$(cd "$(dirname "$self")" && pwd)}
+case ${1:-} in --version|-v) exec "$HERE/lbo.sh" --version ;; esac
 AUTONOMY=halt; ARGS=()
 for a in "$@"; do if [ "$a" = --unattended ]; then AUTONOMY=decide; else ARGS+=("$a"); fi; done
 set -- ${ARGS[@]+"${ARGS[@]}"}
@@ -113,7 +114,8 @@ on_wait() {  # sleep until the usage window resets, then go on; another loop on 
 # ---- relay: two runtimes, one at a time ----------------------------------------------------------
 # The figures come from the CLIs themselves, without a model call. Each function prints "<5-hour %> <its reset> <week %>
 # <its reset>", resets in seconds since 1970, `-` for what is not known; nothing when the usage cannot be read.
-within() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }   # $1 = seconds: a CLI that hangs does not hold up the loop
+# Without fd 9: a process that a CLI leaves behind must not hold the driver's lock.
+within() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@" 9>&-; }   # $1 = seconds: a CLI that hangs does not hold up the loop
 claude_usage() {   # `/usage` is a local command
   local text zone five freset week wreset
   text=$(within 60 claude -p "/usage" --output-format json < /dev/null 2>/dev/null | jq -r '.result // empty' 2>/dev/null)
@@ -152,7 +154,7 @@ codex_usage() {   # keep stdin open for the response, within a single deadline f
     }
     alarm(1); # give the server time to exit after EOF without delaying the next session
     close $in; close $out; waitpid($pid, 0);
-  ' 2>/dev/null |
+  ' 2>/dev/null 9>&- |
     # Some plans have only one of the two limits, so its length says which it is.
     jq -r 'select(.id == 2) | .result.rateLimits | select(. != null)
       | [(.primary // {} | .windowDurationMins //= 300), (.secondary // {} | .windowDurationMins //= 10080)] | map(select(.usedPercent != null))
@@ -257,7 +259,7 @@ left_behind() {  # however the run ends, unless it is killed: the board no longe
   out=$("$HERE/lbo.sh" decisions open 2>/dev/null); case $out in ''|"no decisions"*) ;; *) echo "loop: $out" ;; esac
 }
 
-run_once() (   # subshell, so exec replaces it and not the loop
+run_once() {   # always with `&`: that process becomes the session. With ( ) there would be one more, and a signal would reach only the outer one
   LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); export LBO_OWNER_PID LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
   case $RUNTIME in
@@ -268,14 +270,28 @@ run_once() (   # subshell, so exec replaces it and not the loop
       exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
     codex) exec codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
   esac
-)
+}
 
-stop_session() {
-  local pid=$1 i
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
-  pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null
-  for i in 1 2 3; do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
-  pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
+descendants() {  # $@ = processes: they and everything they started, one per line
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$*" '{ kids[$2] = kids[$2] " " $1 }
+    END { n = split(roots, all, " "); for (i = 1; i <= n; i++) if (!seen[all[i]]++) { print all[i]; m = split(kids[all[i]], k, " "); for (j = 1; j <= m; j++) all[++n] = k[j] } }'
+}
+alive() { local p; for p in "$@"; do ! kill -0 "$p" 2>/dev/null || echo "$p"; done; }
+stop_session() {  # with all it started: a tool's shell and its `lbo flow` would go on, and land work after the driver has gone
+  local all left i
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 0
+  all=$(descendants "$1"); left=${all:-$1}
+  # shellcheck disable=SC2086  # lists of process numbers
+  kill -TERM $left 2>/dev/null
+  for i in 1 2 3 4 5 6; do   # their parents may be gone by now, so go by the list; look again for what they started meanwhile
+    # shellcheck disable=SC2086
+    left=$(alive $left); [ -n "$left" ] || return 0
+    sleep 0.5
+    # shellcheck disable=SC2086
+    left=$(descendants $left)
+  done
+  # shellcheck disable=SC2086
+  kill -KILL $left 2>/dev/null
 }
 
 watch() {  # $1 = session pid: stop it past the time limit, or when its task shows no activity
@@ -287,18 +303,20 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
     else why=$("$HERE/lbo.sh" stale 2>/dev/null | grep '^STALE' | head -1); fi
     [ -n "$why" ] || continue
     kill -0 "$1" 2>/dev/null || return 0
+    trap '' TERM HUP   # the session ends first, and run_turn then waits here until all it started has ended too
     echo "loop: stopping the session ($why)" >&2; stop_session "$1"; return 0
   done
 }
 
-run_turn() (  # keeps the project lock while this session runs, even if the driver is killed
+run_turn() {  # always with `&`, like run_once; keeps the project lock while this session runs, even if the driver is killed
   local pid="" wd=""
   trap 'kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null' EXIT
-  trap 'stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM
+  trap 'stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM HUP
   run_once 9>&- & pid=$!  # the CLI and any daemons it starts must not retain the driver lock
   watch "$pid" & wd=$!
-  wait "$pid"
-)
+  local rc=0; wait "$pid" || rc=$?
+  exit "$rc"   # said, not left to the end of the function: bash 3.2 runs the EXIT trap only then
+}
 
 if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt 0 ] 2>/dev/null; then   # removed in 0.8.1
   echo "loop: 'accounts' in $CFG is no longer used; this run uses the login and environment it was started with" >&2
@@ -357,6 +375,7 @@ turn='' began=0
 trap 'if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP   # the terminal was closed
 recovered
 if is_relay; then
   if [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ]; then

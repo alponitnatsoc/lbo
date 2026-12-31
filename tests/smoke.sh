@@ -35,6 +35,12 @@ cmds=$(commands)
 for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
   printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo.sh $c' is mentioned but is not a command"
 done
+for c in $(grep -ohE '`lbo [a-z][a-z-]*' "$D"/README.md "$D"/docs/*.md | awk '{print $2}' | grep -vxE 'is|needs' | sort -u); do   # those two are messages
+  printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo $c' is mentioned but is not a command"
+done
+# People type lbo and lbo-loop. The scripts are named only by their path, and once where docs/setup.md explains the messages of agents.
+out=$(grep -nE '(^|[^/a-z])(lbo|loop)\.sh' "$D"/README.md "$D"/docs/*.md | grep -v 'where one says `lbo.sh status`' || true)
+[ -z "$out" ] || fail "docs: write lbo or lbo-loop, not the name of the script: $out"
 for c in $cmds; do
   sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
   grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" <<<"$agent" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"

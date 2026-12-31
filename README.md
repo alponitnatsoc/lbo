@@ -53,7 +53,7 @@ See where things stand with `lbo dash`, and every command with `lbo help`.
 Without Homebrew, clone a release:
 
 ```bash
-git clone --branch v0.10.0 https://github.com/alponitnatsoc/lbo.git
+git clone --branch v0.10.1 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
 

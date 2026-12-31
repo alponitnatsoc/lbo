@@ -34,6 +34,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | Command | What it does |
 |---|---|
 | `help` | The commands grouped by purpose, with the banner; `lbo help <command>` for one command's arguments |
+| `version` | The version you run, where it runs from, and every `lbo` on your PATH: the first one is used. `lbo --version` prints only the version |
 | `setup`, `check` | Install or refresh the role agents and skill links; say whether they are current |
 | `init`, `doctor` | Initialize external state without hooks; report whether it is ready, with the command that fixes each problem |
 | `dash` | A live view: the active requirement and gate, tasks, running checks with test counts, quota, questions waiting for you, recent decisions (`q` quits; `--once` for one snapshot) |
@@ -48,7 +49,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `tasks <JSON>`, `tasks drop <id>` | Put task rows on the board, or replace unfinished ones; fills in a missing estimate and says which task is too big. Refuses ids that git or a Mac cannot keep apart, and brace lists (`{a,b}`) in write paths. Take an unfinished task off |
 | `feature path <serial or parallel>`, `feature baseline "<test>" ...` | How the active requirement's tasks run; tests that failed before it |
 | `feature defer <check> "<why>"`, `feature check "<command>"` | Leave a slow check of the active requirement for a later full run (`feature defer none` takes it back); add a narrower check. Checks that protect data, and checks that have failed on this content, are never left for later |
-| `deferred` | The checks that landings left for later and that have not passed yet, with the commands that run them. `status` and `report` show them too. `deferred drop <n> "<why>"` is yours alone, for a check that no longer exists |
+| `deferred` | The checks that landings left for later and that have not passed yet, with the commands that run them. `status` and `report` show them too. `deferred drop <n> "<why>"` is yours alone, for a check that no longer exists. It counts as no pass: a requirement that waits for it stays `PARTIAL` until you confirm that line |
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
 | `ref <name>` | Print one of the skill's reference files, or the draft format (`ref draft`): agents read their instructions this way, so they need no access to the skill's folder |
@@ -66,7 +67,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
 | `set-aside` | Land without the work of a finished parallel task, when `land` names it and you say it is not needed: `set-aside <task>` keeps its branch under `lbo-old/<id>/` |
 | `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed; `--done` only records that you undid it yourself); set the active requirement aside and free the board, with its unfinished work committed on its branches |
-| `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. After a `HALT` is settled: `loop run` |
+| `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. A `HALT` stays until it is settled, also when the work at hand closes: then `loop run` |
 | `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given. A time is in seconds since 1970 and within the next 8 days. `--rate-limit`: a real limit came, so the window counts as full; when lbo still saw room, later estimates are raised, once per limit |
 | `loop mode <auto or interactive>`, `loop runtime [name]` | How the board is worked, and by which runtime: a name under `runtimes` in `config.json`. It cannot change while work runs |
 | `g`, `graph-int` | Read-only lookups in the local code graph; build the graph of the integration branch |
@@ -75,15 +76,15 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 ## Usage readings
 
 The quota gate works best with a real figure. Codex records one in its
-session log, and `lbo.sh usage codex` reads it. Claude Code's status line provides one on Pro
+session log, and `lbo usage codex` reads it. Claude Code's status line provides one on Pro
 and Max plans. On a Team plan or an API key there is none: read `/usage` yourself and run
-`lbo.sh usage <pct>` at the start and end of a requirement, or the gate runs on estimates and
+`lbo usage <pct>` at the start and end of a requirement, or the gate runs on estimates and
 `report` shows no quota figure.
 
 A figure counts until the window resets. lbo adds what its ledger of estimates has gained since, in all projects, and the
 estimates of work that ran when you gave it. Work whose session has ended does not count as running, and
 work that began more than 5 hours ago is not carried into later windows. A refusal of `start` names what runs in other projects. A newer figure replaces it, and a real rate limit counts as 100%. If you know
-when the window resets, add it in seconds since 1970: `lbo.sh usage 85 1798700000`. Without it the figure ends with the window
+when the window resets, add it in seconds since 1970: `lbo usage 85 1798700000`. Without it the figure ends with the window
 lbo knows, at most 5 hours after you gave it; `usage` prints that time. `lbo dash` shows the percentage that `start` uses.
 
 A figure that is not known is shown as `unknown`, never as 0.
@@ -112,10 +113,10 @@ This shows that a proof exists, not that it is a good one.
 
 A session continues through related work. To stop after individual steps, ask for that explicitly.
 
-- `lbo.sh flow [task]` starts one ready task and prints its brief, or drives closing until it needs judgment.
+- `lbo flow [task]` starts one ready task and prints its brief, or drives closing until it needs judgment.
   When it prints Dispatch, send the brief to the role and call `finish` after the work is reviewed.
-- `lbo.sh verify` runs the outstanding listed checks without a model. It stops on the first failure.
-- `lbo.sh batch` checks deferred work against a disposable copy of HEAD. A failed batch keeps
+- `lbo verify` runs the outstanding listed checks without a model. It stops on the first failure.
+- `lbo batch` checks deferred work against a disposable copy of HEAD. A failed batch keeps
   its worktree and leaves the affected requirements incomplete.
 
 ### Choosing scope
@@ -153,7 +154,7 @@ To leave it running without you, see [Unattended runs](unattended.md).
   | `findings/`, `briefs/` | Role outputs (test proposals, reviews, diagnoses); agent briefs |
   | `logs/` | Check logs; `durations.json` (last passing time per command, which sets the time limit), `runs.jsonl` (every run with its command, result, commit and content, which `land` reads and the per-task limit counts), and a `<name>.log.run` record while a check runs |
   | `wt/` | Git worktrees where agents make changes |
-  | `kept/` | Old worktrees with files or commits that are saved nowhere else, without what git ignores. lbo never deletes them; `lbo.sh doctor` lists them with the command that does |
+  | `kept/` | Old worktrees with files or commits that are saved nowhere else, without what git ignores. lbo never deletes them; `lbo doctor` lists them with the command that does |
   | `spec.md`, `archive.jsonl` | Locked decisions when an Architect was used; finished tasks |
   | `decisions.jsonl`, `parked/` | The decision log; the board of each parked requirement (`<id>.board.json`; earlier ones are `<id>.board-<n>.json`) |
 

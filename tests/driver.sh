@@ -146,4 +146,36 @@ PATH=$T/bin:$PATH run 0 codex claude 2
 contains 'HALT stopped during usage'
 [ -e "$T/server-exited" ] && [ ! -e "$T/ran-unexpectedly" ] || fail "quota polling stalled or dispatched after HALT"
 status '.loop.status == "HALT"'
+
+# However a session is stopped, all that it started ends with it, also what ignores the first signal. Then the lock is free.
+cat > "$T/session" <<'SH'
+#!/bin/bash
+trap '' HUP INT
+bash -c 'trap "" TERM HUP INT; echo $$ > "$T/kid"; for i in $(seq 40); do sleep 1; done; true' &
+bash -c 'bash -c "echo \$\$ > \"\$T/grandkid\"; sleep 40; true"; true' &
+wait
+SH
+"$L" loop run >/dev/null
+for how in limit TERM HUP INT; do
+  rm -f "$T/kid" "$T/grandkid"; limit=600; [ "$how" != limit ] || limit=2
+  set -m; LBO_TIMEOUT_S=$limit "$LOOP" claude 1 > "$T/out" 2>&1 & parent=$!; set +m
+  for _ in $(seq 100); do [ ! -s "$T/kid" ] || [ ! -s "$T/grandkid" ] || break; sleep 0.1; done
+  [ "$how" = limit ] || kill "-$how" "$parent"
+  wait "$parent" 2>/dev/null || true; parent=
+  for x in kid grandkid; do ! kill -0 "$(cat "$T/$x")" 2>/dev/null || fail "$how: the $x of the session is still alive"; done
+  perl -MFcntl=:flock -e 'open my $f, ">>", $ARGV[0] or die $!; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$S/logs/loop-driver.lock" || fail "$how: the lock is still held"
+done
+
+# A process that a CLI leaves behind after a usage query does not hold the project.
+cat > "$T/bin/codex" <<'SH'
+#!/bin/bash
+[ "$1" = app-server ] || exit 0
+(exec sleep 30 < /dev/null > /dev/null 2>&1) & echo $! > "$T/daemon"
+while read -r line; do case $line in *'"id":2'*) echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":1}}}}' ;; esac; done
+SH
+printf '#!/bin/sh\nexit 0\n' > "$T/session"
+PATH=$T/bin:$PATH run 1 codex claude 1
+kill -0 "$(cat "$T/daemon")" || fail "the stand-in should still run"
+run 1 claude 1
+kill "$(cat "$T/daemon")"
 echo "ok   project driver, progress and quota"

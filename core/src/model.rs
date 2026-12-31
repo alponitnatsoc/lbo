@@ -185,6 +185,11 @@ pub struct Step {
 }
 
 impl Board {
+    /// Somebody stopped the loop. Work that goes on may finish, but only `loop run` or a person's `next` ends this.
+    pub fn is_halted(&self) -> bool {
+        self.run.status == Some(LoopStatus::Halt)
+    }
+
     pub fn read(folders: &Folders) -> Result<Board, Failure> {
         read(&folders.board())
     }

@@ -14,11 +14,23 @@ run_check() {
   (cd "$dir" && "$L" exec -n "$repeat" ${options[@]+"${options[@]}"} "${name:-$label}" "$command")
 }
 
-check_checkout() {
+check_checkout() {   # a new file that a listed check left behind is no change, as for `land` and `gate next`
   local dir=$1 tip=$2 branch=$3
+  unset made   # by_check remembers the files of earlier runs, and a check may just have run
   [ "$(git -C "$dir" rev-parse HEAD)" = "$tip" ] && [ "$(branch_in "$dir")" = "$branch" ] &&
-    [ "$(content "$dir")" = "$(tree_of "$tip")" ] ||
+    same_content "$(content "$dir")" "$tip" "$(tree_of "$tip")" ||
     die "check content changed or is uncommitted in $dir; inspect it before retrying"
+}
+
+leftovers() {   # $1 = batch or verify: the disposable checkout that a failed run kept. With commits that no branch has, it moves to kept/
+  local d
+  for d in "$s/build-$1".*; do
+    [ -d "$d" ] || continue
+    if [ ! -e "$d/.git" ]; then rmdir "$d" 2>/dev/null || true
+    elif [ -n "$(git -C "$r" for-each-ref --count=1 --contains "$(git -C "$d" rev-parse HEAD)" refs/heads refs/tags 2>/dev/null)" ]; then
+      git -C "$r" worktree remove --force "$d" && echo "removed the old checkout $d"
+    else set_aside "$d"; fi || echo "cannot remove the old checkout $d" >&2
+  done
 }
 
 verify_plan() {
@@ -32,6 +44,7 @@ verify_plan() {
   if jq -e '.feature.gate == "LAND" and (.feature.land // "manual") == "manual"' "$b" >/dev/null; then
     tip=$(landing_tip)
     if [ "$(tree_of "$tip")" != "$(tree_of "$branch")" ]; then
+      leftovers verify
       extra=$(mktemp -d "$s/build-verify.XXXXXX")
       git -C "$r" -c core.hooksPath=/dev/null worktree add -q --detach "$extra" "$tip"
       dir=$extra; branch=""
@@ -60,7 +73,7 @@ verify_plan() {
 # Only the deferral journal can authorize a command. Every eligible landing
 # must be in HEAD, including the actual squash commit if LBO made one.
 batch_plan() {
-  local head=$1 mode=${2:-run} file=$s/logs/runs.jsonl row req at check tree witnesses
+  local head=$1 mode=${2:-run} file=$s/logs/runs.jsonl row req at check tree witnesses unlisted=0
   [ -s "$file" ] || return 0
   witnesses=$(jq -cnR '[inputs | fromjson? | select(has("deferred"))]
     | group_by([.req, .commit, .check]) | map(last | select(.deferred == true))' "$file")
@@ -80,10 +93,13 @@ batch_plan() {
       die "batch refused: invalid landing tree for $req and $check"
     jq -e --arg id "$req" --arg check "$check" '
       ([.items[] | select(.id == $id)][0]) as $item |
-      any(.items[]; (.id == $id or (.id as $other | ($item.reverify // []) | index($other))) and ((.checks // []) | index($check)))' "$s/backlog.json" >/dev/null ||
-      die "batch refused: $req has a deferral for an unlisted check: $check"
+      any(.items[]; (.id == $id or (.id as $other | ($item.reverify // []) | index($other))) and ((.checks // []) | index($check)))' "$s/backlog.json" >/dev/null || {
+      # Never run it, but let the other checks go on.
+      echo "not run: $req has a deferral for a check that it does not list any more: $check. List it again, or: lbo.sh deferred drop <n> \"<why>\"" >&2
+      unlisted=1; continue; }
     printf '%s\n' "$row"
   done < <(jq -c '.[]' <<<"$witnesses")
+  [ "$mode" = reconcile ] || [ "$unlisted" = 0 ] || return 3
 }
 
 batch_reconcile() {   # caller holds the state lock; use only completed runs on this exact tree
@@ -114,20 +130,22 @@ batch_ready() {
 }
 
 verify_batch() {
-  local head tree dir="" plan check row index=0 covered rc wanted
+  local head tree dir="" plan check row index=0 covered rc=0 wanted unlisted=0
   [ -f "$s/backlog.json" ] || die "no backlog"
   head=$(git -C "$r" rev-parse HEAD)
   batch_ready "$head"
+  leftovers batch
   tree=$(tree_of "$head")
   wanted=$(waiting_checks | jq -cs 'map(.check)')
-  plan=$(batch_plan "$head") || return $?
+  plan=$(batch_plan "$head") || rc=$?
+  case $rc in 0) ;; 3) unlisted=1 ;; *) return "$rc" ;; esac
   # Reconcile new PARTIAL state even if a previous pass left the ledger
   # satisfied but the controller was interrupted before recording acceptance.
   plan=$(jq -c --argjson wanted "$wanted" --slurpfile backlog "$s/backlog.json" '
     . as $row | select(($wanted | index($row.check)) or
       any($backlog[0].items[]; .id == $row.req and .status == "PARTIAL" and
         any(.missing[]?; .deferred == {check: $row.check, landing: $row.commit})))' <<<"$plan")
-  [ -n "$plan" ] || { echo "No pending batch checks on this branch"; return; }
+  [ -n "$plan" ] || { [ "$unlisted" = 0 ] || return 1; echo "No pending batch checks on this branch"; return; }
   while IFS= read -r check; do
     index=$((index + 1))
     row=$(jq -c '{feature: {checks: [.]}}' <<<"$check" | check_lines)
@@ -143,12 +161,14 @@ verify_batch() {
         git -C "$r" -c core.hooksPath=/dev/null worktree add -q --detach "$dir" "$head"
         echo "Batch $head in $dir"
       fi
+      git -C "$dir" clean -fdq   # what the check before this one made
       check_checkout "$dir" "$head" ""
       if run_check "$row" "$dir" "batch-$index"; then :; else
         rc=$?
         echo "Batch stopped. Retained checkout: $dir" >&2
         return "$rc"
       fi
+      git -C "$dir" clean -fdq
       check_checkout "$dir" "$head" ""
     fi
     (
@@ -159,20 +179,37 @@ verify_batch() {
     )
   done < <(jq -s 'map(.check) | unique[]' <<<"$plan")
   [ -z "$dir" ] || git -C "$r" worktree remove --force "$dir"
+  [ "$unlisted" = 0 ] || { echo "Batch at $head: every listed check passed; the others are named above" >&2; return 1; }
   echo "Batch verification complete at $head"
+}
+
+settled() {   # $1 = a worktree: nothing in it still has to be committed. Build output outside the allowed paths does not count
+  local f
+  f=$(git -C "$1" status --porcelain --untracked-files=no) && [ -z "$f" ] || return 1
+  while IFS= read -r f; do [ -z "$f" ] || by_check "$f" || return 1; done <<<"$(loose "$1")"
+}
+outside() {   # is there finished work, such as a fix task's, that the integration branch does not have?
+  local wt branch int=lbo/$fid/integration
+  git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}" >/dev/null || return 1
+  while IFS= read -r wt; do
+    branch=$(branch_of "$wt")
+    [ -n "$wt" ] && git -C "$r" rev-parse -q --verify "refs/heads/$branch^{commit}" >/dev/null || continue
+    brought_in "$branch" "$int" || brought_in "$branch" HEAD || return 0
+  done <<<"$(jq -r '[.tasks[] | .wt // .id | select(. != "_int")] | unique[]' "$b")"
+  return 1
 }
 
 # Merge only clean task branches into a clean, isolated integration checkout.
 # Keep completed merges on retry. A conflict requires a real resolution.
 integrate_clean() {
   local w wt tip branch
+  unset made
   w=$("$L" wt _int)
-  [ "$w" = "$s/wt/_int" ] && [ "$(branch_in "$w")" = "$(branch_of _int)" ] &&
-    [ -z "$(git -C "$w" status --porcelain)" ] || die "inspect integration before merging"
+  [ "$w" = "$s/wt/_int" ] && [ "$(branch_in "$w")" = "$(branch_of _int)" ] && settled "$w" || die "inspect integration before merging"
   while IFS= read -r wt; do
     [ -n "$wt" ] || continue
     branch=$(branch_of "$wt")
-    [ "$(branch_in "$s/wt/$wt")" = "$branch" ] && [ -z "$(git -C "$s/wt/$wt" status --porcelain)" ] ||
+    [ "$(branch_in "$s/wt/$wt")" = "$branch" ] && settled "$s/wt/$wt" ||
       die "$wt needs a clean worktree on $branch"
     tip=$(git -C "$r" rev-parse --verify "refs/heads/$branch^{commit}")
     if git -C "$w" merge-base --is-ancestor "$tip" HEAD; then continue; fi
@@ -226,14 +263,18 @@ controller() {
   fi
   if jq -e '(.tasks|length)==0' "$b" >/dev/null; then echo "Plan $fid with lbo.sh tasks"; return; fi
   while :; do
+    # A check can take long. Somebody may have halted the loop meanwhile, or the session that asked for this has ended.
+    if [ "$(jq -r '.loop.status' "$b")" = HALT ]; then echo "loop: HALT $(jq -r '.loop.note // ""' "$b")"; return; fi
+    ! session_over || die "the session that started this has ended; nothing more is done for it"
     gate=$(jq -r '.feature.gate // "WORK"' "$b")
     case $gate in
       WORK|OPEN)
         if jq -e 'any(.tasks[]; (.wt // .id) != "_int")' "$b" >/dev/null; then
           integrate_clean
         fi ;;
-      VERIFY) verify_plan ;;
+      VERIFY) ! outside || integrate_clean; verify_plan ;;
       LAND)
+        if outside; then integrate_clean; verify_plan; continue; fi   # new content; and look again whether to go on
         mode=$(jq -r '.feature.land // "manual"' "$b")
         case $mode in
           ff) "$L" land ff ;;

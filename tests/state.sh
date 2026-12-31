@@ -1766,11 +1766,40 @@ t_deferred_by_later() {   # the same check passing in a later requirement counts
 t_deferred_ends() {   # undone with its landing, or dropped by the person, and by nobody else
   local how; for how in "" --reset; do landed_early ff; ok rollback R01 $how; listed no "$SLOW"; done
   landed_early ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
-  no "still decides acceptance" deferred drop 1 "the script is gone"
-  is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and (.missing[0].deferred != null)'
-  # An older item that was already DONE still has the explicit drop option.
-  edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
+  # What it was to prove is not proven by dropping it: that waits for the person's own yes.
+  no "only the person leaves" backlog release-check "$SLOW"; no "has not passed yet" backlog set R01 "$(jq -n --arg c "$CHECK" '{checks: [$c]}')"
+  ok deferred drop 1 "the script is gone"; says "R01 stays PARTIAL"; is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and .missing[0].deferred == null'
+  ok decide --by person R01-deferred-1 q APPROVE seen; is "$S/backlog.json" '.items[0].status == "DONE"'
+  # An older item that was already DONE has nothing that waits.
+  landed_early ff; edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
   ok deferred drop 1 "the script is gone"; listed no "$SLOW"; is <(tail -1 "$S/decisions.jsonl") '.by == "person" and .why == "the script is gone"'
+}
+t_halt_stays() {   # somebody halts the loop while a session works: what is finished may close, and nothing new starts
+  local said='.loop.status == "HALT" and .loop.note == "person says stop"'
+  closing; ok loop begin claude decide; ok loop halt "person says stop"; ok close; says "loop HALT"; is "$S/board.json" "$said"
+  local -x LBO_LOOP_SESSION=1; no "the loop is halted (person says stop)" next; no "the loop is halted" loop run; no "the loop is halted" loop "done" x
+  ok loop wait; says "stays HALT"; is "$S/board.json" "$said"; unset LBO_LOOP_SESSION
+  working; ok loop halt "person says stop"; ok park "why"; is "$S/board.json" "$said"; ok next R03; is "$S/board.json" '.loop.status == "RUN"'   # a person who starts one has settled it
+}
+t_diffcheck_and() {   # a test behind a diffcheck is a test
+  proving "$L diffcheck R01 && test -s none"; no "never ran" land ff; proving "diffcheck R01; false"; no "never ran" land ff
+  proving "$L diffcheck R01"; ok land ff; proving "diffcheck _int"; ok land ff
+}
+t_squash_hook() {   # a hook changes what is committed, after the checks have passed on something else
+  local was; proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); hook pre-commit 'echo b > src/a.x; git add src/a.x'
+  no "a hook changed files while git committed R01" land squash one; says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"
+  is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; rm .git/hooks/pre-commit; ok land squash one
+  proving; ok exec x "$CHECK"; hook pre-commit 'mkdir -p docs; echo b > docs/n.md; git add docs'; ok land squash one   # no check is about documents
+}
+t_session_over() {   # what a session of the loop left running does not land after it
+  local gone_one; sh -c : & gone_one=$!; wait $gone_one
+  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one; no "has ended" land ff; no "has ended" flow
+  LBO_OWNER_PID=$$; ok land ff
+}
+t_version() {
+  local v; v=$(sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL/SKILL.md"); fresh
+  same "lbo $v" "$("$L" --version)" "--version"; same "lbo $v" "$("$L" -v)" "-v"; same "lbo $v" "$("$SKILL/scripts/loop.sh" --version)" "lbo-loop --version"
+  same "lbo $v" "$("$L" version | head -1)" "version"; ok version; says "$SKILL"; (cd / && LBO_HOME=$T/none "$L" version) > "$T/out" || fail "version works outside a repository"; [ ! -e "$T/none" ] || fail "version should create no state"
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass
   risky; ok backlog set R02 '{"deps":["R09"]}'; ok feature defer 2 why; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok loop begin claude decide
@@ -2002,7 +2031,8 @@ begin() {   # report every exit to the collector, including a timed-out or kille
       my $pid = fork();
       die "fork: $!" unless defined $pid;
       if (!$pid) {
-        POSIX::setpgid(0, 0) or die "setpgid: $!";
+        POSIX::setpgid(0, 0); # the parent does the same, and the second of the two can be refused
+        getpgrp() == $$ or die "setpgid: $!";
         exec @cmd or die "$cmd[0]: $!";
       }
       POSIX::setpgid($pid, $pid);

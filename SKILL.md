@@ -3,7 +3,7 @@ name: lbo
 description: Run coding requirements as a context-efficient loop of fresh, quota-budgeted subagents with state kept outside the repo in ~/.agent-orchestrator. Turns a plain-language feature request into a confirmed requirement checked against the project's existing features, then builds it in small steps with switchable roles (analyst, worker, test validator, verifier, diagnostician, security, performance, docs, architect). Use to add a feature or requirement to a new or ongoing project, to work a backlog across one or more projects, or when the user says add, plan, next, resume, run, roles, status, report or setup for this workflow, on Claude Code or Codex. Not for single-file fixes or questions.
 license: PolyForm-Noncommercial-1.0.0
 metadata:
-  version: "0.10.0"
+  version: "0.10.1"
 ---
 
 # Loop-Budgeted Subagent Orchestration
@@ -19,7 +19,7 @@ In place of a goal the argument may be:
 - `next [id]`: start the next backlog item, or the one named. `resume`: continue the active one.
 - `run <role> [item]`: run one role as a single step (for example `run validator`, `run security R07`).
 - `status`, `report`, `projects`, `coverage`, `roles [item]`, `gate`, `deferred`, `stale`, `watch`, `usage codex`,
-  `usage <pct>`: run that `lbo.sh` command, print it, stop. `dash` and `help` are for the user's
+  `usage <pct>`, `version`: run that `lbo.sh` command, print it, stop. `dash` and `help` are for the user's
   terminal (`lbo dash`, `lbo help`): point them there instead of running them.
 - `setup`. `mode=auto` marks a headless run.
 

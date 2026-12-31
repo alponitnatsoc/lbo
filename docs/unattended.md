@@ -73,7 +73,7 @@ noticed within a minute.
 
 ## Let it work through the backlog
 
-On its own, `loop.sh` stops at the first decision that needs you (accepting a request, approving
+On its own, `lbo-loop` stops at the first decision that needs you (accepting a request, approving
 test changes, a product defect, a circuit breaker). **To leave it working through the whole
 backlog**, add `--unattended`:
 
@@ -102,41 +102,42 @@ lbo-loop claude 200 --unattended
   passes, deleting data, pushing, changing the skill, replacing or removing your requirements,
   changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
   is kept on its branches), and the run moves to the next one that does not depend on it.
-- **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo.sh report` names the
+- **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo report` names the
   command. Agents never try it in another form. Only a refused write to git or to lbo's own state halts the run.
 - **Local integration:** a requirement whose checks, tasks or changed files are [not proven](how-it-works.md) is not landed.
   When that cannot be solved, it is parked.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
-  `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
+  `lbo try <id>`, in its own folder; `lbo rollback <id>` undoes one locally.
 - **Self-improvement:** bugs that agents saved as requests along the way are drafted, decided and built; other requests are drafted and wait
   for your yes. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
   with the incident and its measured cost; the skill is never changed without you.
-- **When you return**, `lbo.sh report` shows what landed with its checkpoints, what was parked
-  and why, and the skill proposals waiting. `lbo.sh decisions` lists every decision in plain
+- **To stop it,** press Ctrl-C in its terminal, or run `lbo loop halt "<why>"` in another one: what is being checked at that moment
+  does not land, and nothing new starts. `lbo loop run` lets it go on.
+- **When you return**, `lbo report` shows what landed with its checkpoints, what was parked
+  and why, and the skill proposals waiting. `lbo decisions` lists every decision in plain
   words: questions waiting for you first, then each requirement's decisions (question, choice,
   why, where the detail is) with its checkpoint and the command to undo it. Answer a waiting
-  question with `lbo.sh decide --by person <id> ...`, then let a parked requirement start again with
-  `lbo.sh backlog requeue <id>`, and start `lbo-loop` again. Do not open an interactive session on the project while the
+  question with `lbo decide --by person <id> ...`, then let a parked requirement start again with
+  `lbo backlog requeue <id>`, and start `lbo-loop` again. Do not open an interactive session on the project while the
   loop runs: the loop would then stop at questions instead of deciding.
 
 It needs a project map with objectives, and `squash` or `ff` landing:
-`lbo.sh backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
+`lbo backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
 
 ## Permissions
 
 ### Claude Code
 
-Headless sessions cannot answer permission prompts. For Claude
-Code, add rules for `lbo.sh` to `permissions.allow` in your settings first. Rules match the path
-as typed, so `lbo.sh` needs two: one for the skill link (`~/.claude/skills/lbo/scripts/lbo.sh`)
-and one for where the skill is installed. Every check runs through `lbo.sh exec` and every commit
-through `lbo.sh commit`, which can also make a file executable, so none of these needs a rule of its own. `loop.sh` checks for both `lbo.sh`
-rules before starting and prints the exact lines to add. Claude Code loop sessions cannot edit
+Headless sessions cannot answer permission prompts. For Claude Code, add two rules to `permissions.allow` in your settings
+first. Rules match a path as typed, and agents call lbo by the path of its script: once through the skill link
+(`~/.claude/skills/lbo/scripts/lbo.sh`), once where the skill is installed. Every check runs through `lbo exec` and every commit
+through `lbo commit`, which can also make a file executable, so none of these needs a rule of its own. `lbo-loop` looks for both
+rules before it starts and prints the exact lines to add. Claude Code loop sessions cannot edit
 the skill's own folder, even when your settings allow the directory it is in.
 
 A check that uses a variable, such as `$UDID`, needs it in the environment: set it (`export UDID=...`) before you start the
-loop. `lbo.sh exec` runs nothing when it is not set, and the requirement is parked.
+loop. `lbo exec` runs nothing when it is not set, and the requirement is parked.
 
 ### Codex
 

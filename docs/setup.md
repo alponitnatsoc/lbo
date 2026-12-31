@@ -2,8 +2,9 @@
 
 [Back to the README](../README.md)
 
-In these guides `lbo` and `lbo.sh` are the same command, and so are `lbo-loop` and `loop.sh`. The short names are on your
-PATH; the scripts are in the skill's `scripts/` folder.
+There are two commands: `lbo`, and `lbo-loop` for unattended runs. Agents call the same programs by their path in the skill,
+`scripts/lbo.sh` and `scripts/loop.sh`, so that name shows in their messages: where one says `lbo.sh status`, type `lbo status`.
+Which version you run, and from where: `lbo version`.
 
 - [What you need](#what-you-need)
 - [Install](#install), and [the Rust program](#the-rust-program)
@@ -117,11 +118,11 @@ Other keys in the same file:
 | `task_cap_pct` | 15 | A task estimated above this is split instead of dispatched |
 | `t3_calls_per_window` | 2 | Architect calls allowed per 5-hour window, per runtime (inside `runtimes`) |
 | `t3_cap_pct`, `t3_halt_pct` | 5, 10 | Target cost of one Architect call; at the second figure no more are made in that window |
-| `stale_minutes` | 20 | A running task with no commit, file change or running check for this long is reported by `lbo.sh stale` |
-| `check_quiet_min` | 5 | `lbo.sh exec` stops a check that prints nothing for this long (exit 124, `TIMEOUT`) |
-| `check_max_min` | 30 | `lbo.sh exec` stops a check that runs longer than this; once a command has passed, the limit is twice its last passing time (at least 5) |
+| `stale_minutes` | 20 | A running task with no commit, file change or running check for this long is reported by `lbo stale` |
+| `check_quiet_min` | 5 | `lbo exec` stops a check that prints nothing for this long (exit 124, `TIMEOUT`) |
+| `check_max_min` | 30 | `lbo exec` stops a check that runs longer than this; once a command has passed, the limit is twice its last passing time (at least 5) |
 | `check_runs_max` | 6 | Check runs allowed per task; `exec` refuses more and the Worker hands off |
-| `iteration_timeout_min` | 90 | `loop.sh` stops a headless session that runs longer than this; a Claude Code session also waits this long for a check in the background |
+| `iteration_timeout_min` | 90 | `lbo-loop` stops a headless session that runs longer than this; a Claude Code session also waits this long for a check in the background |
 | `models`, `turns`, `roles` | see the template | Model per tier, turn limits, and when each optional role runs |
 
 Run `lbo setup` again after changing model names or roles. How finished work lands
@@ -162,8 +163,7 @@ requests automatic rebuilds. Existing hooks survive upgrades.
 
 1. `git init`, then make one commit. An empty one is enough:
    `git commit --allow-empty -m "init"`. Worktrees need a commit to start from.
-2. `lbo.sh init`. There is no code yet, so no graph is built; the hook is installed and the graph
-   will grow with the code.
+2. `lbo init`. It makes the project's state folder and changes nothing in the repository.
 3. Start: `/lbo <what to build>`.
 
 What happens: your goal goes through `add` first if the project has a backlog or a map; otherwise it
@@ -177,8 +177,8 @@ is a single scaffold task that creates the skeleton, manifests, and test setup.
    cannot see anything uncommitted. `doctor` warns you when there is any.
 2. If the unfinished work is on a branch, check that branch out. The feature starts from whatever
    is checked out.
-3. `lbo.sh init`. This builds the code graph from the existing code (seconds to a minute, no
-   model use).
+3. `lbo init`. It makes the project's state folder. A code graph is optional: `lbo graph update` builds one from the
+   existing code (seconds to a minute, no model use).
 4. Start: `/lbo <what is left to do>`. Describe the remaining work, not
    the whole project.
 
