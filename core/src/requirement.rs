@@ -359,10 +359,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     if !left.is_empty() {
         let _ = writeln!(left, "  It has landed, but does not count as finished: what depends on {id} waits. When the person sees that a line holds: \
                                 lbo.sh decide --by person <its id> \"<question>\" \"APPROVE\" \"<why>\". What has to be built: a new requirement with \"completes\": \"{id}\"");
-    } else if is_active {
-        if let Some(other) = backlog.complete_predecessor(&id) {
-            let _ = writeln!(left, "  {other} is DONE now: {id} completes it");
-        }
+    } else if is_active && let Some(other) = backlog.complete_predecessor(&id) {
+        let _ = writeln!(left, "  {other} is DONE now: {id} completes it");
     }
     let count = board.tasks.len();
     board.tasks.clear();
