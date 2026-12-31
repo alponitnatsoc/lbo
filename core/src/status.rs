@@ -6,8 +6,9 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use crate::Failure;
+use crate::decisions;
 use crate::folders::Folders;
-use crate::model::{Backlog, Board, ItemStatus, name, shown};
+use crate::model::{Backlog, Board, Item, ItemStatus, name, shown};
 use crate::time::{Minutes, Seconds};
 
 pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
@@ -70,9 +71,23 @@ fn minutes(now: Seconds, started: Seconds) -> i64 {
 
 fn show_backlog(backlog: &Backlog, out: &mut String) {
     let count = |status: ItemStatus| backlog.items.iter().filter(|item| item.status.as_ref() == Some(&status)).count();
-    let _ = writeln!(out, "backlog: {} pending, {} done", count(ItemStatus::Pending), count(ItemStatus::Done));
+    let partial = count(ItemStatus::Partial);
+    let partial = if partial > 0 { format!(", {partial} partial") } else { String::new() };
+    let _ = writeln!(out, "backlog: {} pending, {} done{partial}", count(ItemStatus::Pending), count(ItemStatus::Done));
     for item in backlog.items.iter().filter(|item| !item.is_done()) {
-        let _ = writeln!(out, "  {}  {}  {}", item.id, shown(&item.status.as_ref().map(name)), shown(&item.title));
+        let _ = writeln!(out, "  {}  {}  {}{}", item.id, shown(&item.status.as_ref().map(name)), shown(&item.title), in_your_name(item));
+        show_missing(item, out);
+    }
+}
+
+/// Who said yes to a requirement, when it was not the person.
+pub fn in_your_name(item: &Item) -> String {
+    item.delegated.as_ref().map_or(String::new(), |yes| format!("  (approved in your name by {}: {})", yes.by, yes.why))
+}
+
+pub fn show_missing(item: &Item, out: &mut String) {
+    for line in item.missing.iter().filter(|_| item.status == Some(ItemStatus::Partial)) {
+        let _ = writeln!(out, "    missing {}: {}{}", line.id, line.text, line.why.as_ref().map_or(String::new(), |why| format!(" ({why})")));
     }
 }
 
@@ -88,6 +103,14 @@ pub fn waiting_requests(folders: &Folders, backlog: &Backlog) -> Vec<String> {
         .collect();
     ids.sort();
     ids
+}
+
+/// The waiting requests that an unattended run can go on with: one with an open question for the person is set aside.
+pub fn requests_to_add(folders: &Folders, backlog: &Backlog) -> Result<Vec<String>, Failure> {
+    let decisions = decisions::all(folders)?;
+    let mut ids = waiting_requests(folders, backlog);
+    ids.retain(|id| decisions::open_questions(&decisions, id).is_empty());
+    Ok(ids)
 }
 
 fn show_requests(ids: &[String], out: &mut String) {

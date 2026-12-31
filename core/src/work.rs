@@ -9,7 +9,7 @@ use crate::args::{self, Args};
 use crate::calibration;
 use crate::checks::{self, Watchdog};
 use crate::decisions;
-use crate::folders::{Folders, is_plain_name};
+use crate::folders::{FULL_RUN, Folders, is_plain_name};
 use crate::ledger::{Config, Ledger, Runtime};
 use crate::model::{self, Board, Gate, Step, Task, TaskStatus, amount, name, number};
 use crate::paths;
@@ -206,7 +206,7 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
                 Failure::new(1, format!("{id}/{role} is not running; a role step must be started (lbo.sh start {id} {role}) before it is dispatched"))
             })?;
             if role == "decider" && status == TaskStatus::Done {
-                decision = Some(decisions::from_decider(folders, board, id, now, out)?);
+                decision = Some(decisions::from_decider(folders, args, board, id, now, out)?);
             }
             board.steps.remove(place);
             if role == "architect" && status == TaskStatus::Done && let Some(task) = board.task_mut(id) {
@@ -252,10 +252,12 @@ fn finish_task(board: &mut Board, id: &str, status: &TaskStatus, actual: Option<
 /// A check still running where this work happens means its agent has not really finished: refuse DONE, warn otherwise.
 fn refuse_running_checks(folders: &Folders, board: &Board, id: &str, role: Option<&str>, status: &TaskStatus, now: Seconds) -> Result<(), Failure> {
     let place = match role {
+        Some(_) if id == FULL_RUN => FULL_RUN,
         Some(_) => "_int",
         None => board.task(id).map_or("_int", Task::worktree),
     };
-    let Ok(worktree) = folders.worktree(place).canonicalize() else { return Ok(()) };
+    let folder = role.map_or_else(|| folders.worktree(place), |_| folders.worktree_of_step(id));
+    let Ok(worktree) = folder.canonicalize() else { return Ok(()) };
     for check in checks::running(folders, now).iter().filter(|check| check.folder.starts_with(&worktree)) {
         let (check_name, group) = (&check.name, check.process_group);
         if *status == TaskStatus::Done {

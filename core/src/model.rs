@@ -98,6 +98,12 @@ pub struct Feature {
     pub checks: Vec<String>,
     #[serde(default, deserialize_with = "or_default")]
     pub baseline_fail: Vec<String>,
+    /// Checks that wait for the full run of a batch: they stop no landing, and are no pass either.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<String>,
+    /// When `next` started it: a person's yes from an earlier build of the same requirement does not count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub land: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -244,6 +250,8 @@ pub enum ItemStatus {
     NeedsUpdate,
     Active,
     Done,
+    /// It has landed, but not every acceptance line is proven. Only DONE lets other items start.
+    Partial,
     Parked,
     RolledBack,
     Replaced,
@@ -289,8 +297,45 @@ pub struct Item {
     pub checkpoint: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rolled_back_at: Option<Number>,
+    /// What a PARTIAL item still lacks. It stays when another item completes it, for a rollback of that one.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Missing>,
+    /// The PARTIAL item that this one makes DONE when it closes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_by: Option<String>,
+    /// Set when an agent confirmed the requirement in the person's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated: Option<Delegated>,
     #[serde(flatten)]
     pub other: Other,
+}
+
+/// An acceptance line without proof. `id` is what `decide --by person <id>` confirms it with.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Missing {
+    pub id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Delegated {
+    pub by: String,
+    pub why: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+/// One line of an item's `accept` list. Up to 0.9.0 it was only a text, and named no proof.
+pub struct AcceptLine {
+    pub text: String,
+    /// One of the item's checks, or "person".
+    pub proof: Option<String>,
+    /// Where a user starts it, or "none".
+    pub control: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -330,6 +375,36 @@ impl Backlog {
 impl Item {
     pub fn is_done(&self) -> bool {
         self.status == Some(ItemStatus::Done)
+    }
+
+    /// DONE or PARTIAL: its work is in the project.
+    pub fn has_landed(&self) -> bool {
+        matches!(self.status, Some(ItemStatus::Done | ItemStatus::Partial))
+    }
+
+    pub fn accept_lines(&self) -> Vec<AcceptLine> {
+        let line = |value: &Value| {
+            let field = |name: &str| value.get(name).filter(|field| !field.is_null()).map(text).filter(|text| !text.trim().is_empty());
+            let is_object = value.is_object();
+            AcceptLine { text: if is_object { field("text").unwrap_or_default() } else { text(value) }, proof: field("proof"), control: field("control") }
+        };
+        match self.other.get("accept") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(lines)) => lines.iter().map(line).collect(),
+            Some(one) => vec![line(one)],
+        }
+    }
+
+    /// A field that says what could be damaged: None when nobody has said it yet, "" for "none".
+    pub fn risk(&self, field: &str) -> Option<String> {
+        let said = self.other.get(field).filter(|value| !value.is_null()).map(text)?;
+        let said = said.trim();
+        if said.is_empty() { None } else { Some(if said.eq_ignore_ascii_case("none") { String::new() } else { said.to_string() }) }
+    }
+
+    /// The checks that show, on fake data, that nothing is lost.
+    pub fn data_checks(&self) -> Vec<String> {
+        self.other.get("data_checks").and_then(Value::as_array).map_or(Vec::new(), |checks| checks.iter().map(text).collect())
     }
 }
 
@@ -410,6 +485,20 @@ pub struct Decision {
 impl Decision {
     pub fn waits_for_person(&self) -> bool {
         self.decision.starts_with("ASK") || self.decision.starts_with("PARK")
+    }
+
+    pub fn is_by_person(&self) -> bool {
+        self.by.as_deref() == Some("person")
+    }
+
+    /// It begins with APPROVE or APPROVED, also as "a. APPROVE", and crossed no limit: the rule that `approved` in lbo.sh has.
+    pub fn is_yes(&self) -> bool {
+        let text = self.decision.to_ascii_lowercase();
+        let mut letters = text.chars();
+        let is_option = letters.next().is_some_and(|c| c.is_ascii_lowercase()) && letters.next().is_some_and(|c| ".):".contains(c));
+        let text = if is_option { text.get(2..).unwrap_or_default().trim_start_matches(' ') } else { &text };
+        let rest = text.strip_prefix("approve").map(|rest| rest.strip_prefix('d').unwrap_or(rest));
+        rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')) && self.limit.as_deref() == Some("none")
     }
 }
 

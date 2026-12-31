@@ -24,7 +24,7 @@ struct Work {
 /// Where the work shows activity: a task in its worktree, a role step in the shared worktree or the state folders.
 enum Place {
     Task(PathBuf),
-    Step,
+    Step(PathBuf),
 }
 
 pub fn run(folders: &Folders, limit: Option<&str>, out: &mut String) -> Result<ExitCode, Failure> {
@@ -68,7 +68,7 @@ fn running_work(board: &Board, folders: &Folders, now: Seconds) -> Vec<Work> {
     let steps = board.steps.iter().map(|step| Work {
         label: format!("{}/{}", step.id, step.role),
         running: running(step.started()),
-        place: Place::Step,
+        place: Place::Step(folders.worktree_of_step(&step.id)),
     });
     tasks.chain(steps).collect()
 }
@@ -81,11 +81,7 @@ fn report_if_stale(
     limit: Minutes,
     out: &mut String,
 ) -> bool {
-    let shared = folders.worktree("_int");
-    let worktree = match &work.place {
-        Place::Task(worktree) => worktree,
-        Place::Step => &shared,
-    };
+    let (Place::Task(worktree) | Place::Step(worktree)) = &work.place;
     // A running check counts as activity: its watchdog already stops a hung command.
     if show_checks(&work.label, worktree, checks, out) {
         return false;
@@ -100,10 +96,10 @@ fn report_if_stale(
             }
             format!(", no commit or file change in its worktree for {minutes}m")
         }
-        Place::Step => {
+        Place::Step(worktree) => {
             let lane = ["logs", "findings", "spec.md"].map(|name| folders.lane.join(name));
             let project = ["drafts", "reqs"].map(|name| folders.project.join(name));
-            if is_active(&shared, now, limit) || lane.iter().chain(&project).any(|path| is_active(path, now, limit)) {
+            if is_active(worktree, now, limit) || lane.iter().chain(&project).any(|path| is_active(path, now, limit)) {
                 return false;
             }
             format!(", no log, finding or file change for {minutes}m")

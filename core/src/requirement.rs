@@ -9,9 +9,11 @@ use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{self, Args};
+use crate::decisions;
 use crate::folders::{Folders, git};
-use crate::model::{self, Backlog, Board, Feature, Gate, Item, ItemStatus, LoopStatus, Parked, name, number, shown};
-use crate::status::waiting_requests;
+use crate::intake::{check_checks, is_diffcheck};
+use crate::model::{self, Backlog, Board, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
+use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
 
@@ -44,6 +46,7 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         }
     }
     let item = choose(&backlog, wanted)?.clone();
+    refuse_without_proof(&item)?;
     if args.option("check").is_some() {
         let _ = writeln!(out, "{}", item.id); // lbo.sh does git work for this item before it is started
         return Ok(());
@@ -52,8 +55,8 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         return refuse("the repository has no commit yet; make one first, e.g. git commit --allow-empty -m init");
     };
     let mut checks = item.checks.clone();
-    // What is not DONE is not in the base, so its checks could not pass here.
-    for other in item.reverify.iter().filter_map(|id| backlog.item(id)).filter(|other| other.is_done()) {
+    // What has not landed is not in the base, so its checks could not pass here.
+    for other in item.reverify.iter().filter_map(|id| backlog.item(id)).filter(|other| other.has_landed()) {
         checks.extend(other.checks.iter().cloned());
     }
     let mut seen = Vec::new();
@@ -66,6 +69,7 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
         path: Some("serial".to_string()),
         writes: item.writes.clone(),
         checks,
+        started_at: Some(number(Seconds::now().0.floor())),
         land: Some(land.clone()),
         gate: Some(Gate::Work),
         ..Feature::default()
@@ -79,8 +83,24 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     let _ = writeln!(out, "ACTIVE {}: {}", item.id, shown(&item.title));
     let size = item.other.get("size").map_or("M".to_string(), model::text);
     let _ = writeln!(out, "  size {size}  land {land}  base {}  checks {}", base.get(..9).unwrap_or(&base), board.feature.checks.len());
+    let unproven = item.accept_lines().iter().filter(|line| line.proof.is_none()).count();
+    if unproven > 0 {
+        let _ = writeln!(out, "  {unproven} acceptance lines name no proof, so it would close PARTIAL. Name one for each now, with its text unchanged: lbo.sh backlog set {} '{{\"accept\": [{ACCEPT_FORM}]}}'", item.id);
+    }
     let _ = writeln!(out, "  now slice it and save the task rows: lbo.sh tasks <file>   (lbo.sh ref starting)");
     store.save(Change::default().json(folders.backlog(), &backlog)?.json(folders.board(), &board)?)
+}
+
+/// How a line of `accept` is written.
+pub const ACCEPT_FORM: &str = r#"{"text": "what a person can see", "proof": "<one of its checks> | person", "control": "<where a user starts it> | none"}"#;
+
+/// Without a check or an acceptance line nothing could ever show that it is finished.
+fn refuse_without_proof(item: &Item) -> Result<(), Failure> {
+    if !item.checks.is_empty() || !item.accept_lines().is_empty() {
+        return Ok(());
+    }
+    let id = &item.id;
+    refuse(format!("{id} has no checks and no acceptance list, so nothing could show that it is finished. Add them first: lbo.sh backlog set {id} '{{\"checks\": [\"<command>\"], \"accept\": [{ACCEPT_FORM}]}}'"))
 }
 
 fn choose<'a>(backlog: &'a Backlog, wanted: Option<&str>) -> Result<&'a Item, Failure> {
@@ -106,13 +126,40 @@ fn choose<'a>(backlog: &'a Backlog, wanted: Option<&str>) -> Result<&'a Item, Fa
     if missing.is_empty() { Ok(item) } else { refuse(format!("{id} waits on {}", missing.join(", "))) }
 }
 
-/// The two facts about the active requirement that are found out while working on it.
+/// Facts about the active requirement that are found out while working on it.
 pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
     let store = Store::open(folders)?;
     let mut board = Board::read(folders)?;
     let id = active(&board)?;
+    let mut change = Change::default();
+    let mut said = String::new();
     match words.as_slice() {
+        ["defer", "none"] => board.feature.deferred.clear(),
+        ["defer", check, why] if !why.trim().is_empty() => {
+            let check = defer(folders, &mut board, &id, check)?;
+            let mut entry = decisions::entry(folders, &board, &format!("{id}-defer"), Seconds::now());
+            entry.by = Some("orchestrator".to_string());
+            entry.question = Some("Which checks may wait for the full run of the batch?".to_string());
+            entry.decision = format!("DEFER: {check}");
+            entry.why = Some(why.to_string());
+            entry.limit = Some("none".to_string());
+            change = change.append(folders.decisions(), &[entry])?;
+            let users = match Backlog::read(folders)?.unwrap_or_default().other.get("has_users") {
+                Some(Value::Bool(false)) => "the project has no users yet",
+                Some(Value::Bool(true)) => "the project has users: a fault that lands reaches them",
+                _ => "nobody said whether the project has users, so weigh it as if it had (lbo.sh backlog project '{\"has_users\": false}')",
+            };
+            let _ = writeln!(said, "  {users}");
+            let _ = writeln!(said, "  waits for the full run: {check}\n  that is no pass: it stays listed (lbo.sh deferred) until it has run and passed with this in it");
+        }
+        ["check", check] if !check.trim().is_empty() => {
+            check_checks(folders, &id, &[check.to_string()])?;
+            if !board.feature.checks.iter().any(|known| known == check) {
+                board.feature.checks.push(check.to_string());
+            }
+            let _ = writeln!(said, "  check {}: {check}", board.feature.checks.len());
+        }
         ["path", path @ ("serial" | "parallel")] => board.feature.path = Some(path.to_string()),
         ["baseline", failing @ ..] if !failing.is_empty() => {
             for test in failing {
@@ -121,11 +168,53 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
                 }
             }
         }
-        _ => return refuse("usage: lbo.sh feature path <serial | parallel>  |  lbo.sh feature baseline \"<failing test>\" ..."),
+        _ => return refuse("usage: lbo.sh feature path <serial | parallel>  |  lbo.sh feature baseline \"<failing test>\" ...  |  lbo.sh feature check \"<command>\"  |  lbo.sh feature defer <number or text of a check> \"<why it may wait>\"  |  lbo.sh feature defer none"),
     }
-    store.save(Change::default().json(folders.board(), &board)?)?;
+    store.save(change.json(folders.board(), &board)?)?;
     let _ = writeln!(out, "{id}: path {}, {} tests known to fail before it", shown(&board.feature.path), board.feature.baseline_fail.len());
+    out.push_str(&said);
     Ok(())
+}
+
+/// Marks a check of the active requirement as one that waits for the full run. The orchestrator weighs the risk; what is
+/// refused here may never wait, whatever it thinks.
+fn defer(folders: &Folders, board: &mut Board, id: &str, wanted: &str) -> Result<String, Failure> {
+    let checks = &board.feature.checks;
+    let by_number = wanted.parse::<usize>().ok().and_then(|n| checks.get(n.checked_sub(1)?));
+    let Some(check) = by_number.or(checks.iter().find(|check| *check == wanted)).cloned() else {
+        let list: Vec<String> = checks.iter().enumerate().map(|(at, check)| format!("\n  {} {check}", at + 1)).collect();
+        return refuse(format!("{id} has no check {wanted}. Its checks:{}", list.concat()));
+    };
+    if is_diffcheck(&check) {
+        return refuse("diffcheck takes no time and always counts; it cannot wait");
+    }
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
+    if let Some(owner) = backlog.items.iter().find(|item| !matches!(item.status, Some(ItemStatus::Replaced | ItemStatus::Removed)) && item.data_checks().contains(&check)) {
+        return refuse(format!("this check shows that {} loses no data. It runs before every landing and can never wait", owner.id));
+    }
+    let Some(item) = backlog.item(id) else { return refuse(format!("{id} is not in the backlog")) };
+    match item.risk("data_risk") {
+        None => return refuse(format!(
+            "nobody has said yet whether {id} can lose data that cannot be recovered. Weigh it first: does it delete, overwrite or migrate anything? \
+             lbo.sh backlog set {id} '{{\"data_risk\": \"none\"}}', or '{{\"data_risk\": \"<what could be lost>\", \"data_checks\": [\"<the check on fake data>\"]}}'. \
+             Not sure: ask the person; unattended: let the check run"
+        )),
+        Some(risk) if !risk.is_empty() && item.data_checks().is_empty() => {
+            return refuse(format!("{id} could lose data ({risk}) and names no data_checks, so no check of it may wait"));
+        }
+        Some(_) => {}
+    }
+    if item.accept_lines().iter().any(|line| line.proof.as_deref() == Some(check.as_str())) {
+        return refuse(format!("this check is the proof of an acceptance line of {id}, so it runs before landing. When a faster one proves the same: \
+                               lbo.sh feature check \"<command>\", and name it as the proof with lbo.sh backlog set {id}"));
+    }
+    if !board.feature.deferred.contains(&check) {
+        board.feature.deferred.push(check.clone());
+    }
+    if !board.feature.checks.iter().any(|other| !is_diffcheck(other) && !board.feature.deferred.contains(other)) {
+        return refuse(format!("then nothing would show that {id} works. Add the tests of this change first: lbo.sh feature check \"<command>\""));
+    }
+    Ok(check)
 }
 
 /// Moves the gate. lbo.sh works out which step comes next, from the roles that are on.
@@ -143,6 +232,9 @@ pub fn gate(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
             let step: Gate = model::parse(json!(step).to_string().as_bytes(), "the closing step")?;
             let _ = writeln!(out, "gate: {}", name(&step));
             board.feature.gate = Some(step);
+            if let Some(commit) = args.option("proved") {
+                board.feature.other.insert("proved".to_string(), json!(commit));
+            }
         }
         ["skip", step] => {
             if !board.feature.skipped.iter().any(|known| known == step) {
@@ -197,27 +289,52 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     result.extend(given);
     // One that was rolled back or replaced meanwhile keeps that status: closing it only frees the board.
     let mut outcome = "item DONE".to_string();
+    let mut left = String::new();
     match backlog.item_mut(&id) {
         Some(item) if is_active => {
-            item.status = Some(ItemStatus::Done);
+            let missing = missing_lines(folders, args, &board, item)?;
+            item.status = Some(if missing.is_empty() { ItemStatus::Done } else { ItemStatus::Partial });
+            if !missing.is_empty() {
+                outcome = "item PARTIAL".to_string();
+            }
+            for line in &missing {
+                let _ = writeln!(left, "  missing {}: {} ({})", line.id, line.text, shown(&line.why));
+            }
+            item.missing = missing;
             item.result = Some(result);
         }
         Some(item) => outcome = format!("item stays {}", shown(&item.status.as_ref().map(name))),
         None => {}
     }
+    if !left.is_empty() {
+        let _ = writeln!(left, "  It has landed, but does not count as finished: what depends on {id} waits. When the person sees that a line holds: \
+                                lbo.sh decide --by person <its id> \"<question>\" \"APPROVE\" \"<why>\". What has to be built: a new requirement with \"completes\": \"{id}\"");
+    } else if is_active {
+        // It has done what an earlier one lacked. `missing` stays there: a rollback of this one needs it.
+        let completes = backlog.item(&id).and_then(|item| item.completes.clone());
+        let other = completes.and_then(|other| backlog.item_mut(&other)).filter(|other| other.status == Some(ItemStatus::Partial));
+        if let Some(other) = other {
+            other.status = Some(ItemStatus::Done);
+            other.completed_by = Some(id.clone());
+            let _ = writeln!(left, "  {} is DONE now: {id} completes it", other.id);
+        }
+    }
     let count = board.tasks.len();
     board.tasks.clear();
     let mut status = LoopStatus::Done;
     if board.run.autonomy.as_deref() == Some("decide") {
-        let requests = waiting_requests(folders, &backlog);
-        if backlog.items.iter().any(|item| backlog.can_start(item)) || !requests.is_empty() {
+        let requests = requests_to_add(folders, &backlog)?;
+        if backlog.items.iter().any(|item| backlog.can_start(item)) || !requests.is_empty() || args.option("not-run").is_some() {
             status = LoopStatus::Run;
         }
-        let parked = backlog.items.iter().filter(|item| item.status == Some(ItemStatus::Parked)).map(|item| item.id.as_str());
-        let parked: Vec<&str> = parked.collect();
-        board.run.note = Some(if parked.is_empty() { String::new() } else { format!("parked: {}", parked.join(" ")) });
+        let with = |status: ItemStatus| -> Vec<&str> { backlog.items.iter().filter(|item| item.status.as_ref() == Some(&status)).map(|item| item.id.as_str()).collect() };
+        let notes = [("parked", with(ItemStatus::Parked)), ("partial", with(ItemStatus::Partial))];
+        let mut notes: Vec<String> = notes.iter().filter(|(_, ids)| !ids.is_empty()).map(|(what, ids)| format!("{what}: {}", ids.join(" "))).collect();
+        notes.extend(args.option("not-passed").map(|checks| format!("deferred, not passed: {checks}")));
+        board.run.note = Some(notes.join("; "));
     }
     let _ = writeln!(out, "closed {id}: {count} tasks archived, {outcome}, loop {}", name(&status));
+    out.push_str(&left);
     if is_active && board.feature.land.as_deref().unwrap_or("manual") == "manual" {
         let _ = writeln!(out, "  after the person has merged lbo/{id}/integration: lbo.sh clean");
     }
@@ -229,12 +346,35 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     store.save(change.json(folders.board(), &board)?)
 }
 
+/// The acceptance lines that nothing proves. lbo.sh says in `--met` which ones have a check that passed on what landed
+/// ("1 3"); the others need the person's own yes, given since this build began.
+fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> Result<Vec<Missing>, Failure> {
+    let met: Vec<usize> = args.option("met").unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+    let decisions = decisions::all(folders)?;
+    let began = amount(&board.feature.started_at).unwrap_or(0.0);
+    let is_confirmed = |id: &str| decisions::latest(&decisions, id).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began);
+    let mut missing = Vec::new();
+    for (at, line) in item.accept_lines().into_iter().enumerate() {
+        let id = format!("{}-line-{}", item.id, at + 1);
+        if met.contains(&(at + 1)) || is_confirmed(&id) {
+            continue;
+        }
+        let why = match line.proof.as_deref() {
+            None => "it names no proof".to_string(),
+            Some("person") => "the person has not confirmed it".to_string(),
+            Some(check) => format!("not passed on what landed: {check}"),
+        };
+        missing.push(Missing { id, text: line.text, why: Some(why) });
+    }
+    Ok(missing)
+}
+
 /// Whether an item becomes PARKED when it is set aside. One that was replaced, removed, rolled back or needs an update
 /// keeps that status, and only the board is freed.
 fn becomes_parked(item: &Item) -> Result<bool, Failure> {
     let id = &item.id;
     match item.status {
-        Some(ItemStatus::Done) => refuse(format!("{id} is DONE, so there is nothing to park")),
+        Some(ItemStatus::Done | ItemStatus::Partial) => refuse(format!("{id} is {}, so there is nothing to park", shown(&item.status.as_ref().map(name)))),
         Some(ItemStatus::Active) if item.checkpoint.is_some() => {
             refuse(format!("{id} has landed: finish it (lbo.sh gate, then lbo.sh close) or undo it (lbo.sh rollback {id})"))
         }
@@ -319,13 +459,23 @@ pub fn landed(folders: &Folders, args: &Args) -> Result<(), Failure> {
     store.save(Change::default().json(folders.backlog(), &backlog)?)
 }
 
-pub fn rolled_back(folders: &Folders, args: &Args) -> Result<(), Failure> {
+pub fn rolled_back(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let [id] = args.words.as_slice() else { return refuse("rolled-back needs a requirement") };
     let store = Store::open(folders)?;
     let mut backlog: Backlog = model::read(&folders.backlog())?;
     if let Some(item) = backlog.item_mut(id) {
         item.status = Some(ItemStatus::RolledBack);
         item.rolled_back_at = Some(number(Seconds::now().0.floor()));
+        item.missing.clear();
+        item.completed_by = None;
+    }
+    // What it had completed lacks the same things again.
+    for item in backlog.items.iter_mut().filter(|item| item.completed_by.as_ref() == Some(id)) {
+        item.completed_by = None;
+        if item.is_done() && !item.missing.is_empty() {
+            item.status = Some(ItemStatus::Partial);
+            let _ = writeln!(out, "{} is PARTIAL again: {id} had completed it", item.id);
+        }
     }
     store.save(Change::default().json(folders.backlog(), &backlog)?)
 }

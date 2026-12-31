@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::ledger::Runtime;
 
+/// The step id of the full run for a batch of landings, and the name of its folder: what has landed, on no branch.
+pub const FULL_RUN: &str = "full";
+
 pub struct Folders {
     /// The state home, shared by every project: config.json, accounts/, the lock.
     pub home: PathBuf,
@@ -34,6 +37,10 @@ impl Folders {
     }
     pub fn worktree(&self, name: &str) -> PathBuf {
         self.lane.join("wt").join(name)
+    }
+    /// The folder a role step works in.
+    pub fn worktree_of_step(&self, id: &str) -> PathBuf {
+        if id == FULL_RUN { self.lane.join(FULL_RUN) } else { self.worktree("_int") }
     }
     pub fn backlog(&self) -> PathBuf {
         self.project.join("backlog.json")

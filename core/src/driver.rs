@@ -10,7 +10,7 @@ use crate::folders::Folders;
 use crate::ledger::{Config, Ledger, RATE_LIMIT, RETRY, Reading, Runtime, is_within_window};
 use crate::model::{self, Backlog, Board, LoopStatus, number};
 use crate::quota::{self, Quota, Used};
-use crate::status::waiting_requests;
+use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
 
@@ -35,7 +35,21 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
     match words.as_slice() {
         ["run", note @ ..] => set(&mut board, LoopStatus::Run, note)?,
         ["halt", note @ ..] => set(&mut board, LoopStatus::Halt, note)?,
-        ["done", note @ ..] => set(&mut board, LoopStatus::Done, note)?,
+        ["done", note @ ..] => {
+            // The end of an unattended run must not leave checks behind that nobody has run.
+            if board.run.autonomy.as_deref() == Some("decide") && let Some(checks) = args.option("not-run") {
+                return Err(Failure::new(1, format!("not done yet: these checks were deferred to the full run, and it has not run on what is there now: {checks}. lbo.sh deferred has the commands")));
+            }
+            if note.len() > 1 {
+                return Err(usage());
+            }
+            let left = args.option("not-passed").map(|checks| format!("deferred, not passed: {checks}"));
+            let note: Vec<String> = note.iter().map(|note| note.to_string()).chain(left).collect();
+            set(&mut board, LoopStatus::Done, &[])?;
+            if !note.is_empty() {
+                board.run.note = Some(note.join("; "));
+            }
+        }
         ["note", note] => board.run.note = Some(note.to_string()),
         ["mode", mode @ ("auto" | "interactive")] => {
             board.run.mode = Some(mode.to_string());
@@ -62,7 +76,7 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
             return wait(folders, &store, board, moment, limited, out);
         }
         // The next three are for loop.sh.
-        ["begin", runtime, autonomy @ ("halt" | "decide")] => begin(folders, &mut board, runtime, autonomy, out)?,
+        ["begin", runtime, autonomy @ ("halt" | "decide")] => begin(folders, args, &mut board, runtime, autonomy, out)?,
         ["wake"] => return wake(folders, &store, board, out),
         ["relay", order @ ..] if !order.is_empty() => return relay(folders, &store, board, order, out),
         _ => return Err(usage()),
@@ -243,7 +257,7 @@ fn out_of_room(quota: &Quota, ledger: &Ledger, is_closing: bool, now: Seconds) -
 }
 
 /// A new run of loop.sh. A halt it set itself (failed or unchanged sessions) belongs to its previous run.
-fn begin(folders: &Folders, board: &mut Board, runtime: &str, autonomy: &str, out: &mut String) -> Result<(), Failure> {
+fn begin(folders: &Folders, args: &Args, board: &mut Board, runtime: &str, autonomy: &str, out: &mut String) -> Result<(), Failure> {
     let config: Config = model::read(&folders.config())?;
     board.run.runtime = Some(Runtime::find(folders, &config, Some(runtime), board)?.name().to_string());
     board.run.mode = Some("auto".to_string());
@@ -254,7 +268,7 @@ fn begin(folders: &Folders, board: &mut Board, runtime: &str, autonomy: &str, ou
         board.run.status = Some(LoopStatus::Run);
         board.run.note = Some(String::new());
     }
-    if board.run.status == Some(LoopStatus::Done) && has_more(folders, autonomy)? {
+    if board.run.status == Some(LoopStatus::Done) && (has_more(folders, autonomy)? || (autonomy == "decide" && args.option("not-run").is_some())) {
         let _ = writeln!(out, "loop: was DONE, goes on: there is work that can start");
         board.run.status = Some(LoopStatus::Run);
         board.run.wait_until = None;
@@ -266,7 +280,7 @@ fn begin(folders: &Folders, board: &mut Board, runtime: &str, autonomy: &str, ou
 /// Whether a run has something to start, by the rule `close` has. Only an unattended run takes up waiting requests by itself.
 fn has_more(folders: &Folders, autonomy: &str) -> Result<bool, Failure> {
     let Some(backlog) = Backlog::read(folders)? else { return Ok(false) };
-    let requests = autonomy == "decide" && !waiting_requests(folders, &backlog).is_empty();
+    let requests = autonomy == "decide" && !requests_to_add(folders, &backlog)?.is_empty();
     Ok(requests || backlog.items.iter().any(|item| backlog.can_start(item)))
 }
 

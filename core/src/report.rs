@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::Failure;
 use crate::folders::Folders;
+use crate::status::{in_your_name, show_missing};
 use crate::model::{self, Backlog, Decision, Item, ItemStatus, shown, text};
 
 pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
@@ -45,8 +46,15 @@ fn show_row(cells: &[&str; 9], out: &mut String) {
 
 fn show_items(backlog: &Backlog, out: &mut String) {
     let with_status = |status: ItemStatus| backlog.items.iter().filter(move |item| item.status.as_ref() == Some(&status));
-    for item in with_status(ItemStatus::Done) {
+    for item in with_status(ItemStatus::Done).chain(with_status(ItemStatus::Partial)) {
         show_finished(item, out);
+    }
+    for item in with_status(ItemStatus::Partial) {
+        let _ = writeln!(out, "partial  {}: landed, not finished", item.id);
+        show_missing(item, out);
+    }
+    for item in backlog.items.iter().filter(|item| item.delegated.is_some()) {
+        let _ = writeln!(out, "delegated  {}{}", item.id, in_your_name(item));
     }
     for item in with_status(ItemStatus::Parked) {
         let reason = shown(&item.parked.as_ref().and_then(|parked| parked.reason.as_ref()));
@@ -56,7 +64,7 @@ fn show_items(backlog: &Backlog, out: &mut String) {
         let _ = writeln!(out, "rolled back  {}", item.id);
     }
     let checkpoints: Vec<String> =
-        with_status(ItemStatus::Done).filter(|item| item.checkpoint.is_some()).map(|item| item.id.clone()).collect();
+        backlog.items.iter().filter(|item| item.has_landed()).filter(|item| item.checkpoint.is_some()).map(|item| item.id.clone()).collect();
     if !checkpoints.is_empty() {
         let _ = writeln!(out, "checkpoints (lbo.sh rollback <id>): {}", checkpoints.join(" "));
     }
