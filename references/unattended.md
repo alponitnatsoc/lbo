@@ -90,3 +90,4 @@ parked item start again. `lbo.sh try <id>` opens the version that
 requirement left in a separate folder (`--before`: the one it started from), to test before
 undoing anything. `lbo.sh rollback <id>` undoes a landed requirement locally with one
 revert commit, or with `--reset` moves the branch back when nothing landed after it and it was not pushed.
+`--done` is only for the person: never run it unattended.

@@ -10,7 +10,9 @@
 | Agents not found, or wrong model | `lbo.sh setup` (also after editing `config.json`) |
 | Permission prompts on `~/.agent-orchestrator` | `lbo.sh setup --settings` |
 | Loop stopped with `HALT` | `lbo.sh status` shows the reason in the first line. Once it is settled: `lbo.sh loop run`, then `resume` |
-| Leftover worktrees | `lbo.sh clean` (branches are kept) |
+| Leftover worktrees | `lbo.sh clean` (branches are kept). Those under `kept/` have work that is saved nowhere else: take what you need, then remove them with the command that `lbo.sh doctor` shows |
+| `status` or `doctor` says `UNFINISHED` | A landing or a rollback was stopped halfway. Run the command it names; it finishes the rest |
+| `rollback` says that lines or files like it are still there, but you see that nothing of it is left | Later work can have a line in common with it. `lbo.sh rollback <id> --done` records it as undone and changes nothing in git |
 | A test fails only sometimes | It is treated as a failure, not as flaky: the Diagnostician runs, and the fix is checked with the full command that failed, twice. Apart from that, checks run once; a requirement may ask for two runs of the full suite, and then it happens once, at `VERIFY` |
 | `loop.sh` stops at once: "permission rules must allow both paths of the lbo script" | Add the lines it prints to `permissions.allow` in `~/.claude/settings.json` and run it again |
 | A requirement is `PARKED` after an unattended run | `lbo.sh report` gives the reason; its work is on `lbo/<id>/integration`, that of an unfinished task on `lbo/<id>/<task>`, and its board in `parked/<id>.board.json`. Decide, then `lbo.sh backlog requeue <id>` and `next <id>` |

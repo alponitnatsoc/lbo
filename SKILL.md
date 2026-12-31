@@ -89,6 +89,7 @@ then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
     spec.md       locked decisions D1..Dn, only when an Architect was used
     archive.jsonl one line per finished task; never read unless a new task changes that module
     briefs/ logs/ wt/   generated briefs, command logs, git worktrees
+    kept/         old worktrees with unsaved work
 ```
 
 - **Zero pollution.** Never create or edit a file in the user's checkout. Code changes happen in

@@ -57,10 +57,10 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files; list changed lines in existing tests; write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE` |
-| `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`; remove its worktrees |
+| `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
 | `decide`, `decisions` | Log a decision (the orchestrator's, or your answer); show the decision log, questions waiting for you first |
 | `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
-| `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed); set the active requirement aside and free the board, with its unfinished work committed on its branches |
+| `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed; `--done` only records that you undid it yourself); set the active requirement aside and free the board, with its unfinished work committed on its branches |
 | `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. After a `HALT` is settled: `loop run` |
 | `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given (in seconds since 1970). `--rate-limit`: a real limit came while lbo still saw room, so later estimates are raised |
 | `loop mode <auto or interactive>`, `loop runtime [name]` | How the board is worked, and by which runtime: a name under `runtimes` in `config.json` |
@@ -107,6 +107,7 @@ To leave it running without you, see [Unattended runs](unattended.md).
   | `findings/`, `briefs/` | Role outputs (test proposals, reviews, diagnoses); agent briefs |
   | `logs/` | Check logs; `durations.json` (last passing time per command, which sets the time limit), `runs.jsonl` (every run, for the per-task limit), and a `<name>.log.run` record while a check runs |
   | `wt/` | Git worktrees where agents make changes |
+  | `kept/` | Old worktrees with files or commits that are saved nowhere else, without what git ignores. lbo never deletes them; `lbo.sh doctor` lists them with the command that does |
   | `spec.md`, `archive.jsonl` | Locked decisions when an Architect was used; finished tasks |
   | `decisions.jsonl`, `parked/` | The decision log; the board of each parked requirement (`<id>.board.json`; earlier ones are `<id>.board-<n>.json`) |
 
@@ -119,5 +120,5 @@ To leave it running without you, see [Unattended runs](unattended.md).
   its sandbox; move it out and give the runtime write access to `~/.agent-orchestrator`.
 - When a requirement finishes, the result is on `lbo/<requirement>/integration`. By default merging it is
   your decision. Merge it and run `lbo clean` before you start the next one, which begins from what is checked out. If you choose `ff` or `squash` landing for a project, the skill merges it
-  locally into your checked-out branch, removes its worktrees and branches, and never pushes.
+  locally into your checked-out branch, removes its worktrees and branches, and never pushes. What did not land is kept and named.
   graphify's hook then refreshes the graph.

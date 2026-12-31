@@ -32,13 +32,19 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
    `manual` (default: report the integration branch and let the user merge), `ff`, or `squash`.
    For the last two, run `lbo.sh land ff` or `lbo.sh land squash "<id>: <title>"`. It merges
    locally into the user's checked-out branch, refuses if that checkout is dirty or has moved,
-   removes the feature's worktrees and branches, and never pushes.
+   removes the feature's worktrees and branches, and never pushes. What did not land stays and is
+   named; a worktree with unsaved files moves to `kept/` in the state folder.
+   - `nothing to land`: the requirement needed no commit, or was merged by hand. LAND is done: `lbo.sh gate next`.
+   - `has commits that did not`: the rest landed. Ask the person to merge that branch; unattended, record it with
+     `lbo.sh decide` as an `ASK:` that names the branch, then `lbo.sh gate next`.
+   - `uncommitted changes`: they are the person's. Never commit, stash or discard them: ask the person;
+     unattended, `lbo.sh park "<reason>"`.
 6. **CLOSED.** `lbo.sh close '{"quota_pct": 12, "blocked": 0, "human_stops": 1, "sessions": 2}'`,
    with the real figures; leave out one you do not know. `human_stops` counts each time the user
    had to step in beyond `next`. It archives the tasks, counts tasks, retries and fix rounds,
    marks the item `DONE` and sets the loop's status. An item that was rolled back or replaced meanwhile keeps that status. If it was cut off, run it again. With
    `manual` landing, the user merges `lbo/<id>/integration`; once they confirm it, run `lbo.sh clean`. Both come before the
-   next `lbo.sh next`: it starts from the checked-out commit, and an old `_int` worktree would be used again. Then show `lbo.sh status`: it lists
+   next `lbo.sh next`: it starts from the checked-out commit. Then show `lbo.sh status`: it lists
    the requests still waiting for `add`.
 
 Every role dispatch here is wrapped like a task: `lbo.sh start <id> <role>` after the brief,

@@ -2,6 +2,33 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `rollback <id> --done` records that you undid a landing yourself, for when lbo cannot prove it: later work can have a line in
+  common with it, such as an import. lbo names this command when it applies, and refuses it while the landing is still there.
+
+### Changed
+
+- `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
+  state folder, without what git ignores there (build output). It ends with an error when the integration branch has commits that did not land.
+- `land` says "nothing to land" and ends well when a requirement needed no commit or was merged by hand, instead of writing an
+  empty checkpoint. It refuses when work is not committed or not merged, or no branch is checked out.
+- `next` and `wt` no longer reuse a worktree of an earlier requirement: they remove it when nothing can be lost, else move it to
+  `kept/`, also when it has submodules. `clean` does not delete `kept/`; `doctor` lists it.
+
+### Fixed
+
+- `land` can be repeated after it was stopped: it records the landing with the right checkpoint. A landing that 0.9.0 left
+  unrecorded is recorded too, if 0.9.0 had written its tag; stopped before that, there is still no checkpoint. `status` and
+  `doctor` show an unfinished landing; `close`, `park` and `gate next` refuse until it is finished.
+- When a hook refuses the squash commit, `land` puts your checkout back; files changed meanwhile go to `git stash`. For
+  uncommitted changes in your checkout it says to ask you, or to park.
+- `rollback` can be repeated after it was stopped, records what was already undone, refuses when later work moved the code
+  elsewhere, and never touches a revert, merge or rebase that you started. `doctor` names a requirement that was undone but is
+  still `DONE`.
+
 ## [0.9.0] - 2026-12-30
 
 The Rust program now makes every change to the state files, and is required for it. Until now those changes were made in

@@ -458,7 +458,7 @@ git checkout -q shared.txt
 jq '.items = ((.items // []) | map(select(.id != "f1"))) + [{"id":"f1","title":"f","status":"ACTIVE","deps":[]}]' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
 "$L" land ff | grep -q '^landed f1' || fail "land"
 [ "$(git log -1 --format=%s)" = serial ] || fail "land did not fast-forward"
-[ -z "$(git branch --list 'lbo/*')" ] || fail "land left branches behind"
+[ "$(git for-each-ref --format='%(refname:short)' refs/heads/lbo)" = lbo/f1/T1 ] || fail "land should keep only the task branch that was never merged"
 "$L" projects | grep -q 'loop=' || fail "projects"
 pass "serial path, land, projects"
 

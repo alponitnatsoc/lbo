@@ -435,7 +435,7 @@ t_requeue_stopped() {   # stopped after the git work and before the state is sav
   printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
   for f in tests/main_test.py src/a.x; do
     parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
-    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; ok land ff
+    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ok land ff
   done
 }
 t_requeue_git_fails() {   # git refuses halfway: `next` fails, nothing is lost, and it works once the cause is gone
@@ -461,6 +461,227 @@ t_loop_script() {   # the real loop.sh, with a stand-in for the session
   printf '#!/bin/sh\njq -r .loop.autonomy "%s/board.json" > "%s/ran"\n"%s" loop done finished\n' "$S" "$T" "$L" > "$T/session"; chmod +x "$T/session"
   checks=$((checks + 1)); LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
   same decide "$(cat "$T/ran" 2>/dev/null)" "autonomy in the session that loop.sh starts after DONE"
+}
+# ---- land and rollback stopped halfway, left-over worktrees ---------------------------------------
+stops() {   # $1 = the point of LBO_STOP_AT, then the command that is killed there
+  local at=$1 rc=0; shift; checks=$((checks + 1)); { LBO_STOP_AT=$at "$L" "$@" > "$T/out" 2>&1 || rc=$?; } 2> /dev/null; [ "$rc" = 137 ] || fail "lbo $* should be stopped at $at, ended with $rc"
+}
+land_as() { case $1 in ff) LAND=(land ff) ;; *) LAND=(land squash "R01 in one") ;; esac; }
+all_of() { picture; refs; git ls-tree -r HEAD; }
+checkpoint() { is "$S/backlog.json" ".items[0].checkpoint | .before == \"$1\" and .after == \"$2\" and .branch == \"${4:-main}\" and .mode == \"$3\""; }
+t_land_stopped() {   # stopped at each point, then run again: the same state, branches, tags and files as without the stop
+  local how at want; local -x GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z
+  for how in ff squash; do
+    land_as $how; two_tasks; ok "${LAND[@]}"; want=$(all_of)
+    for at in tagged staged merged moved recorded cleaned; do
+      [ "$how $at" != "ff staged" ] || continue
+      two_tasks; stops $at "${LAND[@]}"; ok status
+      case $at in
+        merged|moved) says "UNFINISHED: R01 is merged into main, but that is not recorded. Finish it: lbo.sh land"; no "is merged into main" park why
+          edit board.json '.feature.gate = "LAND" | .tasks = []'; no "is merged into main" gate next; edit board.json '.feature.gate = "CLOSED"'; no "is merged into main" close
+          two_tasks; stops $at "${LAND[@]}" ;;
+        staged) says "is staged on main, not committed"; no "is staged on main" park why ;;
+        *) checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "nothing to finish at $at" ;;
+      esac
+      ok "${LAND[@]}"; same "$want" "$(all_of)" "$how stopped at $at, then run again"
+      ok rollback R01; undone
+    done
+  done
+}
+t_land_stopped_then() {   # what a person may do between the stop and the second run
+  local how base tip
+  for how in ff squash; do
+    land_as $how
+    two_tasks; base=$(git rev-parse HEAD); stops merged "${LAND[@]}"; tip=$(git rev-parse HEAD); put . after.x after after; ok land; says "finished an interrupted landing"; checkpoint "$base" "$tip" $how; ok rollback R01; undone; holds after.x
+    two_tasks; base=$(git rev-parse HEAD); stops merged "${LAND[@]}"; tip=$(git rev-parse HEAD); git checkout -q -b side "$base"; echo mine > junk; ok land; checkpoint "$base" "$tip" $how
+    same "side ?? junk" "$(git symbolic-ref --short HEAD) $(git status --porcelain)" "the checkout"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"
+    two_tasks; stops merged "${LAND[@]}"; echo mine > "$S/wt/T1/junk"; ok land; says "$S/kept/R01-T1"; holds "$S/kept/R01-T1/junk"; gone_from "$S/wt/T1"; gone_from "$S/wt/T2"
+    ok land; says "has landed already"; holds "$S/kept/R01-T1/junk"
+    two_tasks; stops tagged "${LAND[@]}"; put . late.x late late; tip=$(git rev-parse HEAD); no "Look at: git show $tip" "${LAND[@]}"; ok status; says "UNFINISHED: a landing of R01 on main was interrupted"
+    git merge -q --no-ff -m "by hand" lbo/R01/integration; ok land; says "finished an interrupted landing"; ok rollback R01; undone; holds late.x
+    two_tasks; ok "${LAND[@]}"; ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int; put "$S/wt/_int" src/c.x c again; base=$(git rev-parse HEAD); ok status
+    checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "the old tag is taken for a landing"
+    stops merged "${LAND[@]}"; ok land; checkpoint "$base" "$(git rev-parse HEAD)" $how; ok rollback R01; undone; gone_from src/c.x
+  done
+  two_tasks; base=$(git rev-parse HEAD); stops merged land ff; put "$S/wt/_int" src/c.x c more; ok land ff; checkpoint "$base" "$(git rev-parse HEAD)" ff; ok rollback R01; undone; gone_from src/c.x
+  two_tasks; stops merged land squash one; put "$S/wt/_int" src/c.x c more; tip=$(git rev-parse lbo/R01/integration); if "$L" land > "$T/out" 2>&1; then fail "land should not end well with work left"; fi; says "lbo/R01/integration has commits that did not"; kept "$tip" "that did not land"; is "$S/backlog.json" '.items[0].checkpoint.after != null'
+  two_tasks; stops staged land squash one; echo mine >> src/a.x; no "Ask the person to commit or stash" land squash one; says "part of them may be lbo's"; git stash -q -u; echo other > mine.x; git tag -d lbo/R01 > /dev/null; no "refuses to touch it. Ask" land squash one; rm mine.x; git stash pop -q; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the edit"; git stash -q -u; ok land squash one; ok rollback R01; undone
+}
+hook() { mkdir -p .git/hooks; printf '#!/bin/sh\n%s\n' "$2" > ".git/hooks/$1"; chmod +x ".git/hooks/$1"; }
+t_land_hooks() {
+  local was tip
+  two_tasks; was=$(git rev-parse HEAD); hook pre-commit "exit 1"; no "git refused the commit" land squash one; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; ok rollback R01; undone
+  two_tasks; hook pre-commit "echo f >> src/a.x; exit 1"; no 'in git stash, as "lbo land R01"' land squash one; same "" "$(git status --porcelain)" "the checkout"
+  no "in git stash" land squash one; ok park hook; same "" "$(git status --porcelain)" "the checkout after park"; same "a f" "$(git show 'stash@{0}:src/a.x' | tr '\n' ' ' | sed 's/ $//')" "what was set aside"; ok backlog requeue R01; ok next R01; rm .git/hooks/pre-commit; ok land squash one
+  two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops merged land squash one; no "git show $(git rev-parse HEAD)" land squash one; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; says "was interrupted"; ok close
+  two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops moved land squash one; ok land; says "finished"; ok rollback R01; undone
+  two_tasks; was=$(refs); git config tag.gpgSign true; git config gpg.program false; no "could not write the tag" land ff; same "$was" "$(refs)" "after a tag that failed"
+}
+t_land_refuses() {   # also without a stop: nothing to land, or nowhere to land it; no empty checkpoint is written
+  two_tasks; git checkout -q --detach; no "no branch is checked out" land ff; git checkout -q main; git merge -q lbo/R01/integration; ok land ff; says "nothing to land; go on with: lbo.sh gate next"
+  is "$S/backlog.json" '.items[0].checkpoint == null'; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; ok close
+  two_tasks; ok land ff; ok rollback R01; no "was rolled back" land ff
+}
+t_rollback_stopped() {
+  local how want base back; local -x GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z
+  for how in ff squash; do
+    land_as $how; two_tasks; ok "${LAND[@]}"; ok rollback R01; want=$(all_of)
+    for at in reverted undone; do two_tasks; ok "${LAND[@]}"; stops $at rollback R01; ok rollback R01; undone; same "$want" "$(all_of)" "$how, rollback stopped at $at, then run again"; done
+    no "ROLLED_BACK already" rollback R01
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01 --reset; ok rollback R01 --reset; undone
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01 --reset; put . after.x after after; ok rollback R01; undone; holds after.x
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01; put . src/a.x other later; base=$(git rev-parse HEAD); ok rollback R01; same "$base" "$(git rev-parse HEAD)" "nothing more to undo"; same other "$(cat src/a.x)" "the later work"
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01; back=$(git rev-parse HEAD); git revert --no-edit HEAD > /dev/null; holds src/a.x; ok rollback R01; undone; [ "$back" != "$(git rev-parse HEAD)" ] || fail "it was brought back, so it had to be undone again"
+  done
+}
+t_rollback_refuses() {
+  two_tasks; ok land ff; edit backlog.json '.items[0].checkpoint |= (.before = .after)'; no "is empty" rollback R01
+  local was; two_tasks; put . x.x 1 one; put . x.x 2 two; git -C "$S/wt/_int" merge -q main; ok land ff; put . y.x 1 y; put . x.x 3 three
+  git revert --no-edit HEAD~3 > /dev/null 2>&1 || true; [ -e .git/REVERT_HEAD ] || git revert --no-commit HEAD; was=$(refs; cat .git/REVERT_HEAD); no "in the middle of a revert" rollback R01; same "$was" "$(refs; cat .git/REVERT_HEAD)" "the revert that the person started"
+  two_tasks; ok land ff; stops reverted rollback R01; echo mine > a; no "in the middle of a revert" rollback R01; same mine "$(cat a)" "the unsaved file"
+}
+t_doctor_unfinished() {
+  two_tasks; stops merged land ff; "$L" doctor > "$T/out" 2>&1 || true; says "UNFINISHED: R01 is merged into main"; ok land; edit backlog.json '.items[0].status = "DONE"'
+  "$L" doctor > "$T/out" 2>&1 || true; checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "it has landed and is recorded"
+  stops undone rollback R01; "$L" doctor > "$T/out" 2>&1 || true; says "UNFINISHED: nothing of R01 is left on main"; ok rollback R01; "$L" doctor > "$T/out" 2>&1 || true; ! grep -q UNFINISHED "$T/out" || fail "the rollback is recorded"
+  two_tasks; ok land ff; finished; git rm -q src/a.x src/b.x; git commit -qm "not needed any more"; doctor; silent "later work removed it, nobody rolled it back"
+  two_tasks; ok land ff; finished; stops undone rollback R01 --reset; doctor; says "UNFINISHED: nothing of R01 is left on main"
+}
+by_hand() { two_tasks; git merge -q lbo/R01/integration; edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; edit backlog.json '.items[1].deps = []'; }   # landed by hand, and nobody ran clean
+t_left_over() {
+  local w; by_hand; w=$S/wt; echo mine > "$w/T1/junk"; git -C "$w/T2" checkout -q --detach; git -C "$w/T2" commit -q --allow-empty -m loose; ok next
+  says "removed the old worktree $w/_int"; says "$S/kept/R01-T1"; says "$S/kept/T2"; holds "$S/kept/R01-T1/junk"; same loose "$(git -C "$S/kept/T2" log -1 --format=%s)" "the commit on no branch"; git rev-parse -q --verify lbo/R01/integration > /dev/null || fail "next deleted a branch"
+  ok wt _int; same lbo/R02/integration "$(git -C "$w/_int" symbolic-ref --short HEAD)" "the branch of R02's _int"
+  ok wt T1; ok wt T2; git -C "$w/T1" checkout -q -b other; git -C "$w/T2" checkout -q --detach; ok wt T1; git -C "$w/T2" commit -q --allow-empty -m loose2; ok wt T2; says "$S/kept/T2-2"; same loose2 "$(git -C "$S/kept/T2-2" log -1 --format=%s)" "the second commit on no branch"
+  same "lbo/R02/T1 lbo/R02/T2" "$(git -C "$w/T1" symbolic-ref --short HEAD) $(git -C "$w/T2" symbolic-ref --short HEAD)" "the branches"
+  echo work > "$w/T1/junk"; ok wt T1; holds "$w/T1/junk"
+  ok recover; ok stale; "$L" doctor > "$T/out" 2>&1 || true; says "kept worktree: $S/kept/T2-2"; ok clean; says "not removed: $S/kept/R01-T1"; holds "$S/kept/R01-T1/junk"; gone_from "$w/T1"
+}
+doctor() { "$L" doctor > "$T/out" 2>&1 || true; }
+silent() { checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "$1"; }
+finished() { edit backlog.json '.items[0].status = "DONE"'; }
+function_only() { working; ok wt _int; put "$S/wt/_int" a "$(printf 'a\nfunction one')" one; ok "${LAND[@]}"; finished; }   # R01 only adds a function to a file that was there
+refused() {   # $1 = text: rollback refuses, and neither the branches nor the checkout change
+  local was; was=$(refs); no "$1" rollback R01; same "$was" "$(refs)" "after the refused rollback"; doctor; silent "R01 is still there"
+}
+move_all() { mkdir -p lib; git mv src/a.x src/b.x lib/; git commit -qm moved; }
+on_top_of() { git checkout -q -b up "$1"; put . up.x up up; git checkout -q main; git rebase -q up; }   # what git pull --rebase does
+t_rollback_moved() {   # later work moved what landed: that is not undone
+  local how base
+  for how in ff squash; do
+    land_as $how
+    two_tasks; ok "${LAND[@]}"; finished; move_all; refused "conflicts with later work"; holds lib/a.x
+    function_only; echo a > a; git add a; put . other "$(printf 'x\n    function one')" "function moved"; refused "is not where it landed"
+    two_tasks; base=$(git rev-parse HEAD); ok "${LAND[@]}"; finished; on_top_of "$base"; refused "no longer on main"; move_all; refused "no longer on main"
+    function_only; on_top_of HEAD~1; echo a > a; git add a; put . other "function one" "function moved"; refused "is not where it landed"
+    function_only; put . a a "undone by hand"; ok rollback R01; says "undone earlier"
+  done
+}
+t_rollback_brought_back() {   # undone, the record is missing, and the person brings the work back
+  local how
+  for how in cherry-pick revert; do
+    for more in no yes; do
+      two_tasks; ok land squash one; finished; stops undone rollback R01
+      if [ $how = revert ]; then git -c revert.reference=true revert --no-edit HEAD > /dev/null; else git cherry-pick HEAD~1 > /dev/null; fi
+      doctor; silent "it was brought back"; holds src/a.x
+      if [ $more = no ]; then ok rollback R01; undone; else put . src/a.x "$(printf 'a\nmore')" more; refused "conflicts with later work"; fi
+    done
+  done
+  working; git rm -q a; put . b "$(printf 'one\ntwo')" b; git -C "$S/wt/_int" status > /dev/null 2>&1 || ok wt _int   # a landing that only removes lines
+  git -C "$S/wt/_int" merge -q main; put "$S/wt/_int" b one less; ok land squash less; stops undone rollback R01; git cherry-pick HEAD~1 > /dev/null; put . b three more; refused "conflicts with later work"
+}
+t_land_leftover_work() {   # commits after the landing; branches and files that were never merged
+  local how tip
+  for how in ff squash; do
+    land_as $how
+    two_tasks; ok "${LAND[@]}"; ok wt _int; put "$S/wt/_int" src/f.x f fix; no "lbo/R01/integration has commits that did not" "${LAND[@]}"; git merge -q --no-ff -m "by hand" lbo/R01/integration; ok "${LAND[@]}"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"
+    two_tasks; put "$S/wt/T2" src/late.x late late; tip=$(git rev-parse lbo/R01/T2); echo mine > "$S/wt/T2/junk"; ok "${LAND[@]}"; says "did not land: lbo/R01/T2"; same "$tip" "$(git rev-parse lbo/R01/T2)" "the branch that was not merged"; holds "$S/kept/R01-T2/junk"; gone_from "$S/wt/T2"
+    ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int
+  done
+}
+t_land_nothing() {   # a requirement that needed no commit goes through to the next one, whatever its check left behind
+  local how
+  for how in ff squash; do
+    land_as $how
+    working; ok wt _int; echo x > "$S/wt/_int/.coverage"; edit board.json '.feature.gate = "LAND" | .tasks[].status = "DONE"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
+    holds "$S/kept/R01-integration/.coverage"; same "" "$(git for-each-ref refs/heads/lbo refs/tags)" "branches and tags"; ok gate next; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
+    working; ok wt T1; put "$S/wt/T1" src/a.x a t1; no "not in it: lbo/R01/T1" "${LAND[@]}"
+    working; ok wt T1; mkdir "$S/wt/T1/src"; echo a > "$S/wt/T1/src/a.x"; no "not in it: $S/wt/T1" "${LAND[@]}"
+    working; ok wt _int; echo a >> "$S/wt/_int/a"; no "not in it: $S/wt/_int" "${LAND[@]}"
+    working; ok "${LAND[@]}"; says "nothing to land"   # no worktree was ever made
+  done
+  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
+}
+t_land_old_tag() {   # stopped by 0.9.0 after it had removed the branches; and an old tag of a landing that was undone
+  local base tip; two_tasks; base=$(git rev-parse HEAD); git merge -q lbo/R01/integration; tip=$(git rev-parse HEAD); ok clean; git branch -q -D lbo/R01/integration lbo/R01/T1 lbo/R01/T2
+  git tag -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base"; ok status; says "UNFINISHED: R01 is merged into main"; ok land; checkpoint "$base" "$tip" ff; ok rollback R01; undone
+  ok park again; ok backlog requeue R01; ok next R01; ok status; silent "it was undone, and has no branch yet"
+  two_tasks; base=$(git rev-parse HEAD); ok land squash one; ok rollback R01; ok park again; ok backlog requeue R01; git checkout -q -b side "$base"; ok next R01; ok wt _int; put "$S/wt/_int" src/c.x c again; ok status; silent "the old landing on main was undone"
+}
+t_land_stopped_more() {
+  local base tip; two_tasks; base=$(git rev-parse HEAD); stops merged land squash one; on_top_of "$base"; no "may still have landed after it: check git log main" land
+  two_tasks; base=$(git rev-parse HEAD); stops merged land ff; tip=$(git rev-parse HEAD); move_all; ok status; says "UNFINISHED: R01 is merged"; ok land; checkpoint "$base" "$tip" ff
+  two_tasks; stops merged land ff; rm -f "$LBO_HOME/.lock"; ln -s $$ "$LBO_HOME/.lock"; ok status; silent "a living command holds the lock"; doctor; silent "a living command holds the lock"; rm "$LBO_HOME/.lock"; ok status; says UNFINISHED
+  two_tasks; stops staged land squash one; echo mine >> src/a.x; git add src/a.x; ok status; silent "the person staged more"; no "uncommitted changes" land squash one; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the staged edit"
+}
+old_tag() {   # R01 has just started, and the tag is of an earlier round: no landing is seen, and the new one is recorded right
+  local base; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; ok "${LAND[@]}"; says "nothing to land"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  ok wt _int; ok status; silent "an old tag, nothing committed yet"; put "$S/wt/_int" src/n.x new new; ok status; silent "an old tag, new work"
+  base=$(git rev-parse HEAD); ok "${LAND[@]}"; checkpoint "$base" "$(git rev-parse HEAD)" "${LAND[1]}" "$(git symbolic-ref --short HEAD)"; ok rollback R01; gone_from src/n.x
+}
+new_state() { rm -rf "$LBO_HOME"; S=$("$L" path); ok backlog import "$ITEMS"; }   # another computer, or a deleted LBO_HOME: the tags are still there
+t_land_old_tag_same_line() {   # later work has a line in common with the old landing, or the old landing is still there
+  local how more base
+  for how in ff squash; do
+    land_as $how
+    working; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; ok rollback R01; ok park again; put . other.x "$(printf 'import x\ntwo')" other; ok backlog requeue R01; ok next R01; old_tag
+    for more in no yes; do
+      two_tasks; ok "${LAND[@]}"; [ $more = no ] || put . other.x more more; new_state; ok next R01; old_tag; holds src/a.x
+    done
+    two_tasks; base=$(git rev-parse HEAD); ok "${LAND[@]}"; new_state; git checkout -q -b side "$base"; ok next R01; old_tag   # started from an older commit
+  done
+  two_tasks; base=$(git rev-parse HEAD); ok land ff; ok rollback R01; ok park again; put . other.x a other; ok backlog requeue R01; git tag -f -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base" 'lbo/R01^{commit}' > /dev/null; git checkout -q -b side "$base"; ok next R01; LAND=(land ff); old_tag
+  two_tasks; base=$(git rev-parse HEAD); ok land ff; git tag -f -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base" 'lbo/R01^{commit}' > /dev/null; new_state; ok next R01; edit board.json '.feature.base = ""'; ok status; silent "lbo cannot tell when it started"
+}
+with_submodule() {   # R01 has one commit in _int, where the submodule is checked out
+  rm -rf "${T:?}/sub"; git init -q -b main "$T/sub"; put "$T/sub" s s s
+  fresh; git -c protocol.file.allow=always submodule --quiet add "$T/sub" sub; git commit -qm sub; ok backlog import "$ITEMS"; ok next R01; ok wt _int
+  git -C "$S/wt/_int" -c protocol.file.allow=always submodule --quiet update --init; put "$S/wt/_int" src/a.x a a
+}
+next_starts() {   # R01 is closed, and R02 gets its own worktree
+  edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
+}
+t_left_over_submodule() {   # git neither removes nor moves such a worktree by itself
+  local k
+  with_submodule; ok land ff; gone_from "$S/wt/_int"; gone_from "$S/kept"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"; next_starts
+  with_submodule; k=$S/kept/R01-integration; echo mine > "$S/wt/_int/sub/junk"; ok land ff; says "$k"; holds "$k/sub/junk"; same "?? junk" "$(git -C "$k/sub" status --porcelain)" "the submodule in kept/"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"; next_starts
+  with_submodule; k=$S/kept/R01-integration; put "$S/wt/_int/sub" c.x c "only here"; git -C "$S/wt/_int" commit -qam "sub moved"; ok land ff; same "only here" "$(git -C "$k/sub" log -1 --format=%s)" "the commit in the submodule"
+  with_submodule; k=$S/kept/R01-integration; echo mine >> "$S/wt/_int/sub/s"; git -C "$S/wt/_int/sub" stash -q; ok land ff; same 1 "$(git -C "$k/sub" stash list | wc -l | tr -d ' ')" "the stash in the submodule"
+}
+t_left_over_no_git() {   # git was killed while it removed a worktree, so the folder has no .git; for _int git has forgotten it too
+  local w; by_hand; w=$S/wt; echo mine > "$w/_int/junk"; rm "$w/_int/.git"; git worktree prune; git -C "$w/T2" checkout -q --detach; git -C "$w/T2" commit -q --allow-empty -m loose; rm "$w/T1/.git" "$w/T2/.git"
+  ok next; holds "$S/kept/_int/junk"; same loose "$(git -C "$S/kept/T2" log -1 --format=%s)" "the commit on no branch"; ok wt _int; ok wt T1; ok wt T2
+  same "lbo/R02/integration lbo/R02/T1 lbo/R02/T2" "$(for i in _int T1 T2; do git -C "$w/$i" symbolic-ref --short HEAD; done | xargs)" "the branches"
+}
+t_kept_small() {   # what git ignores does not go to kept/, and everything else does
+  local k; two_tasks; k=$S/kept/R01-T2; echo build/ >> .git/info/exclude; mkdir "$S/wt/T2/build"; echo big > "$S/wt/T2/build/big"; echo mine > "$S/wt/T2/junk"; echo more >> "$S/wt/T2/src/b.x"; ok land ff
+  holds "$k/junk"; same "b more" "$(xargs < "$k/src/b.x")" "the unsaved edit"; gone_from "$k/build"
+}
+t_rollback_done() {   # lbo cannot prove that it was undone, because later work has a line in common: the person can say so
+  local how at base
+  for how in ff squash; do
+    for at in "" --reset; do
+      land_as $how; working; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; finished; stops undone rollback R01 $at; put . other.x "$(printf 'import x\ntwo')" other; base=$(git rev-parse HEAD)
+      no "nothing of it is left: lbo.sh rollback R01 --done" rollback R01; [ -n "$at" ] || { doctor; says "look: R01 is DONE, but was undone on main"; }
+      ok rollback R01 --done; undone; same "$base" "$(git rev-parse HEAD)" "main"; doctor; checks=$((checks + 1)); ! grep -q "look: R01" "$T/out" || fail "the rollback is recorded"
+    done
+    two_tasks; ok "${LAND[@]}"; finished; no "R01 is still on main" rollback R01 --done; same "" "$(git status --porcelain)" "the checkout"; ok rollback R01; undone
+  done
+}
+t_close_input() {   # `close -` does not hold the lock while it waits for its input
+  closing; mkfifo "$T/close-input"; "$L" close - < "$T/close-input" > "$T/closed" 2>&1 & local i pid=$!; exec 9> "$T/close-input"
+  for i in $(seq 1 20); do [ ! -L "$LBO_HOME/.lock" ] || break; sleep 0.1; done; checks=$((checks + 1)); [ "$i" = 20 ] || fail "close holds the lock while it waits"
+  ok loop note free; echo '{"quota_pct":12}' >&9; exec 9>&-; wait "$pid" || fail "close - should end well"; rm "$T/close-input"; is "$S/backlog.json" '.items[0] | .status == "DONE" and .result.quota_pct == 12'
 }
 t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without it no session can commit
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"
