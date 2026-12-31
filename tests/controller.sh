@@ -133,6 +133,12 @@ if "$L" flow; then echo "FAIL: a failing check passed"; exit 1; fi
 echo good > "$S/wt/F/src"; echo o > "$S/wt/F/build.o"; "$L" commit F fix; "$L" finish F DONE; "$L" flow
 state_is '.items[0].status=="DONE"'; test "$(cat src)" = good
 
+# A check that passed and was renamed afterwards is no failure of later batches.
+project renamed '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test -e src"]},{"id":"B","title":"b","data_risk":"none","writes":["two"],"checks":["test -s two","test -e two"]}]}'
+begin A src later; work src one; "$L" flow; "$L" batch; state_is '.items[0].status=="DONE"'
+"$L" backlog set A '{"checks":["test -s src","test -f src"]}'
+begin B two later; work two one; "$L" flow; "$L" batch; state_is '.items[1].status=="DONE"'
+
 # Halted while a check runs: nothing lands after that.
 project halted '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["touch \"$T/runs\"; while [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
 export T; begin A src; work src one; "$L" flow > "$T/halted.log" 2>&1 & flow=$!

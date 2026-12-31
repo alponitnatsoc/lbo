@@ -41,7 +41,7 @@ verify_plan() {
   dir=$s/wt/_int
   if [ "$(branch_in "$dir")" != "$branch" ]; then dir=$("$L" wt _int); fi
   tip=$(git -C "$dir" rev-parse HEAD)
-  if jq -e '.feature.gate == "LAND" and (.feature.land // "manual") == "manual"' "$b" >/dev/null; then
+  if jq -e '.feature.gate == "LAND"' "$b" >/dev/null; then
     tip=$(landing_tip)
     if [ "$(tree_of "$tip")" != "$(tree_of "$branch")" ]; then
       leftovers verify
@@ -94,7 +94,9 @@ batch_plan() {
     jq -e --arg id "$req" --arg check "$check" '
       ([.items[] | select(.id == $id)][0]) as $item |
       any(.items[]; (.id == $id or (.id as $other | ($item.reverify // []) | index($other))) and ((.checks // []) | index($check)))' "$s/backlog.json" >/dev/null || {
-      # Never run it, but let the other checks go on.
+      # Never run it, but let the other checks go on. Nobody waits for one that has passed since.
+      jq -e --arg id "$req" --arg check "$check" --arg at "$at" --argjson wanted "${wanted:-[]}" '($wanted | index($check)) != null or
+        any(.items[]; .id == $id and .status == "PARTIAL" and any(.missing[]?; .deferred == {check: $check, landing: $at}))' "$s/backlog.json" >/dev/null || continue
       echo "not run: $req has a deferral for a check that it does not list any more: $check. List it again, or: lbo.sh deferred drop <n> \"<why>\"" >&2
       unlisted=1; continue; }
     printf '%s\n' "$row"

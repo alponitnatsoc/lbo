@@ -1793,13 +1793,36 @@ t_squash_hook() {   # a hook changes what is committed, after the checks have pa
 }
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
-  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one; no "has ended" land ff; no "has ended" flow
-  LBO_OWNER_PID=$$; ok land ff
+  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow
+  # A sandbox with process numbers of its own cannot see the session: that is no sign that it ended.
+  local -x LBO_OWNER_NS="pid:[1]"; ok land ff; unset LBO_LOOP_SESSION LBO_OWNER_PID LBO_OWNER_NS
+  proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$$ LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; ok land ff
+}
+t_halt_session() {   # after a halt, a session of the loop lands nothing and starts nothing, whichever command it uses
+  proving; ok exec x "$CHECK"; ok loop halt "person says stop"
+  local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$$; no "R01 was not landed" land ff; no "nothing new starts" start review security
+  is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; unset LBO_LOOP_SESSION; ok land ff
+}
+t_gate_unlanded() {   # LAND is not passed by proving work that is not on the branch
+  local how; for how in ff squash; do
+    proving; edit board.json ".feature.land = \"$how\""; ok exec x "$CHECK"; no "has not landed" gate next; is "$S/board.json" '.feature.gate == "LAND"'
+    if [ $how = ff ]; then ok land ff; else ok land squash one; fi; ok gate next; is "$S/board.json" '.feature.gate == "CLOSED"'
+  done
+}
+t_squash_two_hooks() {   # one hook changes the content and another adds a commit, so it cannot be taken back: what is there must pass
+  proving; edit board.json '.feature.land = "squash"'; ok exec x "$CHECK"
+  hook pre-commit 'echo b > src/a.x; git add src/a.x'; hook post-commit '[ -e .git/once ] || { : > .git/once; git commit -q --no-verify --allow-empty -m extra; }'
+  "$L" land squash one > "$T/out" 2>&1 || true; rm -f .git/hooks/pre-commit .git/hooks/post-commit
+  no "" gate next; is "$S/board.json" '.feature.gate == "LAND"'
 }
 t_version() {
   local v; v=$(sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL/SKILL.md"); fresh
   same "lbo $v" "$("$L" --version)" "--version"; same "lbo $v" "$("$L" -v)" "-v"; same "lbo $v" "$("$SKILL/scripts/loop.sh" --version)" "lbo-loop --version"
   same "lbo $v" "$("$L" version | head -1)" "version"; ok version; says "$SKILL"; (cd / && LBO_HOME=$T/none "$L" version) > "$T/out" || fail "version works outside a repository"; [ ! -e "$T/none" ] || fail "version should create no state"
+  # Homebrew's wrapper sets LBO_SKILL_DIR: another copy on the PATH still says its own version. One that is broken says none.
+  mkdir -p "$T/v1" "$T/v2" "$T/v3"; printf '#!/bin/sh\nLBO_SKILL_DIR="%s" exec "%s" "$@"\n' "$SKILL" "$L" > "$T/v1/lbo"
+  printf '#!/bin/sh\n[ -z "$LBO_SKILL_DIR" ] || { echo "lbo inherited"; exit; }\n[ "$1" = help ] && echo "loop-budgeted orchestration v0.9.1"\n' > "$T/v2/lbo"; printf '#!/bin/sh\ncat\nexit 1\n' > "$T/v3/lbo"
+  chmod +x "$T"/v?/lbo; PATH=$T/v1:$T/v3:$T/v2:$PATH "$T/v1/lbo" version > "$T/out"; says "v1/lbo  (lbo $v)"; says "v2/lbo  (lbo 0.9.1)"; says "v3/lbo  (version unknown)"
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass
   risky; ok backlog set R02 '{"deps":["R09"]}'; ok feature defer 2 why; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok loop begin claude decide

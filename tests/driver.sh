@@ -166,6 +166,15 @@ for how in limit TERM HUP INT; do
   perl -MFcntl=:flock -e 'open my $f, ">>", $ARGV[0] or die $!; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$S/logs/loop-driver.lock" || fail "$how: the lock is still held"
 done
 
+# Ctrl-C and a closed terminal reach the whole process group: a session that would end first leaves nothing either.
+printf '#!/bin/bash\nperl -MPOSIX -e "setsid(); exec @ARGV" sleep 40 & echo $! > "$T/kid"\nwait\n' > "$T/session"
+for how in HUP INT TERM; do
+  rm -f "$T/kid"; perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV' bash "$LOOP" claude 1 > "$T/out" 2>&1 & parent=$!
+  for _ in $(seq 100); do [ ! -s "$T/kid" ] || break; sleep 0.1; done
+  kill "-$how" -- "-$parent"; wait "$parent" 2>/dev/null || true; parent=
+  ! kill -0 "$(cat "$T/kid")" 2>/dev/null || fail "$how to the group: what the session started is still alive"
+done
+
 # A process that a CLI leaves behind after a usage query does not hold the project.
 cat > "$T/bin/codex" <<'SH'
 #!/bin/bash

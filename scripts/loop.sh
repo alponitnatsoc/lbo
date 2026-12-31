@@ -260,15 +260,19 @@ left_behind() {  # however the run ends, unless it is killed: the board no longe
 }
 
 run_once() {   # always with `&`: that process becomes the session. With ( ) there would be one more, and a signal would reach only the outer one
-  LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); export LBO_OWNER_PID LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
-  [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
+  LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null); export LBO_OWNER_PID LBO_OWNER_NS LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
+  # In a process group of its own: Ctrl-C and a terminal that closes reach only the driver, which then stops the session with all it
+  # started. Otherwise the session could end first, and nobody would know what it left. Signals are as in a new terminal again.
+  local own=(perl -e 'setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM); exec { $ARGV[0] } @ARGV or exit 127')
+  # shellcheck disable=SC2086  # the command and its arguments
+  [ -n "${LBO_CMD:-}" ] && exec "${own[@]}" $LBO_CMD "$PROMPT"
   case $RUNTIME in
     claude)
       # `claude -p` stops what still runs in the background 10 minutes after its last turn, so a longer check never
       # finished. A session that hangs is stopped by `watch` below, at the same limit or when `stale` reports it.
       export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-$((TIMEOUT * 1000))}"
-      exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
-    codex) exec codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
+      exec "${own[@]}" claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
+    codex) exec "${own[@]}" codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
   esac
 }
 
@@ -310,8 +314,10 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
 
 run_turn() {  # always with `&`, like run_once; keeps the project lock while this session runs, even if the driver is killed
   local pid="" wd=""
+  trap '' INT   # bash 5 would end this one before it has stopped the session
   trap 'kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null' EXIT
-  trap 'stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM HUP
+  # One signal is enough: a second one, from the group and from the driver, would run this inside itself.
+  trap 'trap "" TERM HUP; stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM HUP
   run_once 9>&- & pid=$!  # the CLI and any daemons it starts must not retain the driver lock
   watch "$pid" & wd=$!
   local rc=0; wait "$pid" || rc=$?

@@ -113,7 +113,8 @@ lbo-loop claude 200 --unattended
   for your yes. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
   with the incident and its measured cost; the skill is never changed without you.
 - **To stop it,** press Ctrl-C in its terminal, or run `lbo loop halt "<why>"` in another one: what is being checked at that moment
-  does not land, and nothing new starts. `lbo loop run` lets it go on.
+  does not land, and nothing new starts. To go on: `lbo loop run`, then
+  start `lbo-loop` again.
 - **When you return**, `lbo report` shows what landed with its checkpoints, what was parked
   and why, and the skill proposals waiting. `lbo decisions` lists every decision in plain
   words: questions waiting for you first, then each requirement's decisions (question, choice,

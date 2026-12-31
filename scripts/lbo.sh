@@ -287,7 +287,13 @@ gone() {
   return 1
 }
 session_over() {   # did a session of lbo-loop start this, and has it ended? Then the driver may have started another one
-  [ -n "${LBO_LOOP_SESSION:-}" ] && [ -n "${LBO_OWNER_PID:-}" ] && gone "$LBO_OWNER_PID"
+  [ -n "${LBO_LOOP_SESSION:-}" ] && [ -n "${LBO_OWNER_PID:-}" ] || return 1
+  # Codex's sandbox on Linux has process numbers of its own: there, not finding the session proves nothing.
+  [ "$(readlink /proc/self/ns/pid 2>/dev/null)" = "${LBO_OWNER_NS:-}" ] && gone "$LBO_OWNER_PID"
+}
+not_halted() {   # $1 = what is refused. Somebody halted the loop: its session finishes what runs, and starts and lands nothing
+  [ -z "${LBO_LOOP_SESSION:-}" ] || [ "$(jq -r '.loop.status' "$s/board.json")" != HALT ] ||
+    die "the loop is halted ($(jq -r '.loop.note // ""' "$s/board.json")), so $1. End this session"
 }
 owner_gone() {   # $1 "pid|start": true only when that session has certainly ended (a reused pid has another start time)
   local was now
@@ -614,9 +620,11 @@ baseline_approved() {   # one named check that failed on the reviewed content
   same_content "$at" "$yes" "$(tree_of "$tip")"
 }
 landing_tip() {   # manual merges prove what is checked out, including the merge resolution
-  local int=lbo/$fid/integration head tip
+  local int=lbo/$fid/integration head tip rc=0
   head=$(git -C "$r" rev-parse HEAD) || return
   tip=$(git -C "$r" rev-parse -q --verify "$int^{commit}") || { echo "$head"; return; }
+  # An interrupted landing whose content is not that of the integration branch: a hook changed it. What is there must pass.
+  landing "$fid" || rc=$?; [ "$rc" != 2 ] || { echo "$head"; return; }
   if [ "$(jq -r '.feature.land // "manual"' "$b")" = manual ] &&
     { holds "$tip" "$head" || [ "$(tree_of "$tip")" = "$(tree_of "$head")" ]; }; then
     echo "$head"
@@ -1355,7 +1363,9 @@ EOT
     if [ -x "$CORE" ]; then echo "  Rust program: $CORE"; else echo "  Rust program: missing or older than its source; run: lbo setup"; fi
     x=""; while IFS= read -r c; do
       [ -n "$c" ] || continue
-      y=$("$c" --version 2>/dev/null | head -1); case $y in "lbo "*) ;; *) y="lbo $("$c" help 2>/dev/null | sed -n 's/.*orchestration v//p')" ;; esac   # before 0.10.1
+      # Each says its own version: Homebrew's wrapper has set LBO_SKILL_DIR for this one.
+      y=$(env -u LBO_SKILL_DIR "$c" --version 2>/dev/null </dev/null | head -1)
+      case $y in "lbo "*) ;; *) y=$(env -u LBO_SKILL_DIR "$c" help 2>/dev/null </dev/null | sed -n 's/.*orchestration v/lbo /p'); y=${y:-version unknown} ;; esac   # before 0.10.1
       [ -n "$x" ] || { x=1; echo "  on the PATH, the first one is used:"; }
       echo "    $c  ($y)"
     done <<<"$(type -ap lbo | awk '!seen[$0]++')"
@@ -1678,7 +1688,7 @@ EOT
   start)
     # Mark a task or a role step as running before its agent is dispatched, so no other session dispatches it again.
     # The estimate goes into the quota ledger. The owner is the session, so `recover` can tell when it has ended.
-    s=$(state); r=$(root); need_core; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
+    s=$(state); r=$(root); need_core; not_halted "nothing new starts"; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
     ;;
   finish)
     # The older full verifier entry point can settle exactly the checks it proved.
@@ -2109,6 +2119,11 @@ EOT
           finish_landing_first "$fid"
           at=$(landing_tip)
           if must_prove; then
+            x=lbo/$fid/integration
+            if [ "$(jq -r '.feature.land // "manual"' "$b")" != manual ] && [ "$at" != "$(git -C "$r" rev-parse HEAD)" ] &&
+              git -C "$r" rev-parse -q --verify "refs/heads/$x^{commit}" >/dev/null && ! brought_in "$x" HEAD; then
+              die "$fid has not landed: $x is not in $(branch_in "$r"). Land it first: lbo.sh land $(jq -r '.feature.land' "$b")   (squash needs a message)"
+            fi
             proof_tip=$at prove "$fid cannot leave LAND"
             record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
@@ -2213,7 +2228,7 @@ EOT
       0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; reconcile_checks; after_landing "$fid" "$after"
          echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
       2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
-  If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
+  If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh verify, which checks what is there now, then lbo.sh gate next. There is no checkpoint, so rollback will not work.
   If it is other work, $fid may still have landed after it: check git log $on. If it did not, merge $int into $on by hand, then lbo.sh land records it" ;;
       3) git -C "$r" reset -q --merge || die "git could not take back the staged landing of $fid (see: git status)" ;;   # it is all in $int
     esac
@@ -2238,6 +2253,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
   If $fid needs such a file, or one is still named after that task: ask the person; unattended: lbo.sh park \"<reason>\""
     fi
     prove "$fid cannot land"
+    not_halted "$fid was not landed"
     ! session_over || die "the session that started this has ended; $fid was not landed"
     [ -n "$before" ] && [ "$on" = "$here" ] || before=$(git -C "$r" rev-parse HEAD)
     on=$here; tag "$tip"; stop_at tagged
