@@ -213,6 +213,6 @@ flowchart LR
   changed. A write that fails (a full disk, a folder that refuses it) changes nothing: files already replaced are put back.
 - **Checked content.** A value of the wrong type stops the command, with the file and the field in the message. Fields that lbo
   does not know are kept.
-- **Not covered:** `exec` keeps its own records of check runs in `logs/`, without this lock. `land`, `park` and `rollback` hold
-  the lock while they do their git work, but the journal covers only the state files: killed between the two, git has
-  changed and the state has not.
+- **Not covered:** `exec` keeps its own records of check runs in `logs/`, without this lock. `land`, `park`, `rollback`, `next` and `close` hold
+  the lock while they look at git or change it, but the journal covers only the state files: killed between the two, git has
+  changed and the state has not. For `land` and `rollback`, `status` or `doctor` says so, and the same command run again finishes it.

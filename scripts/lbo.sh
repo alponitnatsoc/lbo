@@ -47,7 +47,8 @@
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
 #   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE
 #   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint
-#   lbo.sh rollback <id> [--reset]  undo a landed requirement locally: revert its commits, or reset when nothing came after
+#   lbo.sh rollback <id> [--reset | --done]  undo a landed requirement locally: revert its commits, or reset when nothing came
+#                             after; --done only records that the person undid it
 #   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
 #   lbo.sh try --done           remove that folder
 #   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
@@ -244,6 +245,138 @@ owner_gone() {   # $1 "pid|start": true only when that session has certainly end
   [ -n "$was" ] && [ -n "$now" ] && [ "$now" != "$was" ] || return 1
   now=$(ps -o lstart= -p "${1%%|*}" 2>/dev/null | xargs) || now=""   # up to 0.8.1 it was saved in the language of the shell
   [ "$now" != "$was" ]
+}
+
+# ---- landing and undoing: how far git got when a command was stopped -----------------------------
+stop_at() { [ "${LBO_STOP_AT:-}" != "$1" ] || kill -9 $$; }   # for tests/state.sh: stop at this point
+holds() { git -C "$r" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # commit $1 is in $2
+tree_of() { git -C "$r" rev-parse -q --verify "$1^{tree}"; }
+branch_in() { git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null || true; }   # the branch of a folder; empty when it is on none
+only_staged() { ! git -C "$r" status --porcelain | grep -qv '^[MADRT]  '; }
+put_away() {   # $1 = a worktree: remove it when nothing in it can be lost
+  local h; h=$(git -C "$1" rev-parse -q --verify HEAD 2>/dev/null) || return 1
+  [ -n "$(git -C "$r" for-each-ref --count=1 --contains "$h" refs/heads refs/tags 2>/dev/null)" ] || return 1
+  git -C "$r" worktree remove "$1" 2>/dev/null && return 0
+  # Git removes no worktree with submodules without --force, so look first, in them too: also for commits and stashes made there.
+  git -C "$1" ls-files -s | grep -q '^160000 ' && h=$(git -C "$1" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null) && [ -z "$h" ] &&
+    h=$(git -C "$1" submodule foreach -q --recursive 'git log -1 --format=%H HEAD --branches --not --remotes; git stash list' 2>/dev/null) && [ -z "$h" ] &&
+    git -C "$r" worktree remove --force "$1" 2>/dev/null
+}
+set_aside() {   # $1 = a worktree that `put_away` refuses: move it to kept/, on no branch, so that it stops nothing
+  local n name to sub
+  [ -e "$1/.git" ] || git -C "$r" worktree repair >/dev/null 2>&1 || true   # git was killed while it removed the folder
+  name=$(branch_in "$1"); name=${name#lbo/}; name=${name:-${1##*/}}; name=${name//\//-}; to=$s/kept/$name; n=2
+  while [ -e "$to" ]; do to=$s/kept/$name-$n; n=$((n + 1)); done
+  mkdir -p "$s/kept"
+  if ! git -C "$r" worktree move "$1" "$to" 2>/dev/null; then   # it has submodules, or git does not know the folder any more
+    mv "$1" "$to" 2>/dev/null || return 1
+    git -C "$r" worktree repair "$to" >/dev/null 2>&1 || true
+  fi
+  if [ -e "$to/.git" ]; then   # else git would act on a repository around the state folder
+    while IFS= read -r sub; do   # a submodule has the path of its folder in its settings
+      [ ! -f "$to/$sub/.git" ] || (cd "$to/$sub" && cd "$(sed -n 's/^gitdir: //p' .git)" && git -C "$r" config -f "$PWD/config" core.worktree "$to/$sub") 2>/dev/null || true
+    done < <(git -C "$to" ls-files -s 2>/dev/null | sed -n 's/^160000 [^	]*	//p')
+    git -C "$to" -c core.hooksPath=/dev/null checkout -q --detach 2>/dev/null || true
+    git -C "$to" clean -fdXq 2>/dev/null || true   # what git ignores is build output, and can be gigabytes; `put_away` deletes it too
+  fi
+  echo "kept the old worktree, with files or commits that are saved nowhere else: $to"
+}
+changes() {   # $1, $2 = commits, $3 = + or -: the new files (by content) and the changed lines between them, without white space
+  { git -C "$r" diff-tree -r --no-renames --no-abbrev --diff-filter=AM "$1" "$2" | awk '{ print $4 }' | grep -v ^e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 || true   # not the empty file
+    git -C "$r" diff-tree -r -p -U0 --no-renames --no-ext-diff --no-textconv "$1" "$2" | LC_ALL=C sed -n "/^$3$3$3 /d; s/^[$3]//p" | LC_ALL=C tr -d ' \t\r' | LC_ALL=C grep '[^[:punct:]]'
+  } 2>/dev/null | LC_ALL=C sort -u
+}
+traces() {   # something that the landing $1..$2 brought was brought between $3 and $4 too, in any file: git calls moved code undone
+  local sign=+; [ -n "$(git -C "$r" diff-tree -r --numstat "$1" "$2" 2>/dev/null | awk '$1 != "0"')" ] || sign=-
+  [ -n "$(LC_ALL=C comm -12 <(changes "$1" "$2" $sign) <(changes "$3" "$4" $sign))" ]
+}
+undo_commit() {   # the commit by which `rollback` undid the landing $1..$2 on branch $3, if any
+  git -C "$r" log -1 --format=%H --fixed-strings --grep="This undoes $1..$2." "$2..$3" 2>/dev/null || true
+}
+# `land` writes the tag lbo/<id>, "landed on <branch>, before <commit>", before it merges. So the tag, the integration
+# branch and the branch named in the tag tell how far a landing got that is not recorded; the checkout does not matter.
+# 0: landed (on, before, after, how are set)   1: not merged   2: cannot tell, look at $after   3: staged, not committed
+landing() {
+  local tip x at c was u base
+  on="" before="" after="" how=""
+  tip=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$1/integration^{commit}") || tip=""
+  x=$(git -C "$r" rev-parse -q --verify "refs/tags/lbo/$1^{commit}") || return 1
+  c=$(git -C "$r" for-each-ref --format='%(contents:subject)' "refs/tags/lbo/$1")
+  case $c in "lbo checkpoint $1: landed on "*", before "*) ;; *) return 1 ;; esac
+  # The tag of an earlier round, or of other state for the same repository, says nothing about this one: that landing was
+  # there when this requirement started, was undone, or had another integration branch.
+  base=$(jq -r '.feature.base // empty' "$s/board.json"); [ -z "$base" ] || ! holds "$x" "$base" || return 1
+  u=$(landed_tip "$1"); [ -z "$u" ] || { [ -n "$tip" ] && holds "$u" "$tip"; } || return 1
+  was=${c##*, before }; on=${c#*: landed on }; on=${on%, before *}
+  at=$(git -C "$r" rev-parse -q --verify "refs/heads/$on^{commit}") || return 1
+  [ -z "$(undo_commit "$was" "$x" "$at")" ] || return 1
+  if [ -z "$tip" ]; then   # 0.9.0 removed the branches before it recorded the landing
+    [ -n "$base" ] && holds "$x" "$at" && [ "$x" != "$was" ] || return 1
+    after=$x how=ff before=$was; return 0
+  fi
+  if [ "$at" != "$tip" ] && holds "$at" "$tip"; then
+    [ "$at" != "$x" ] || { before=$was; return 1; }   # landed, and the integration branch got more since: the first "before" counts
+    [ "$x" = "$tip" ] && [ "$at" = "$was" ] || return 1
+    before=$was
+    [ "$(branch_in "$r")" = "$on" ] && [ -n "$(git -C "$r" status --porcelain)" ] &&
+      only_staged && [ "$(git -C "$r" write-tree 2>/dev/null)" = "$(tree_of "$tip")" ] || return 1
+    return 3
+  fi
+  if [ "$x" = "$tip" ] && holds "$tip" "$at"; then after=$tip how=ff
+  else
+    c=$(git -C "$r" rev-list --first-parent --reverse "$was..$at" 2>/dev/null | head -1)
+    if [ -n "$c" ] && [ "$(git -C "$r" rev-parse -q --verify "$c^1")" = "$was" ] && ! holds "$c" "$tip" &&
+       { [ "$c" = "$x" ] || [ "$(tree_of "$c")" = "$(tree_of "$tip")" ] || [ "$(tree_of "$c")" = "$(tree_of "$x")" ]; }; then after=$c how=squash
+    elif [ "$x" = "$tip" ]; then after=$c; return 2
+    else return 1; fi
+  fi
+  before=$was
+}
+landed_note() {   # $1 = id: one line when its landing was begun and is not recorded
+  local rc=0
+  [ -n "$1" ] && jq -e --arg id "$1" 'any(.items[]?; .id == $id and .status == "ACTIVE" and (.checkpoint | not))' "$s/backlog.json" >/dev/null 2>&1 || return 0
+  landing "$1" || rc=$?
+  case $rc in
+    0) echo "UNFINISHED: $1 is merged into $on, but that is not recorded. Finish it: lbo.sh land" ;;
+    2) echo "UNFINISHED: a landing of $1 on $on was interrupted, and $on has moved. lbo.sh land says what to do" ;;
+    3) echo "UNFINISHED: the landing of $1 is staged on $on, not committed. Finish it: the same lbo.sh land command again" ;;
+  esac
+}
+finish_landing_first() {   # $1 = id. What only the person can tell is said, but does not block: `land` cannot record it
+  local n; n=$(landed_note "$1")
+  case $n in *"Finish it: "*) die "$n" ;; ?*) echo "$n" ;; esac
+}
+busy() {   # a living command holds the lock, so what looks unfinished may be under way
+  local h; h=$(readlink "$LBO_HOME/.lock" 2>/dev/null) && [ -n "$h" ] && ! gone "$h"
+}
+landed_tip() { git -C "$r" for-each-ref --format='%(contents:body)' "refs/tags/lbo/$1" | sed -n 's/^integration //p'; }
+in_landing() {   # $1 = id, $2 = the landed commit, $3 = a branch: all its commits have landed, or are on the checked-out branch
+  local tip; tip=$(landed_tip "$1")   # a squash commit has the content, not the commits
+  holds "$3" "$2" || { [ -n "$tip" ] && holds "$3" "$tip"; } || holds "$3" HEAD
+}
+after_landing() {   # $1 = id, $2 = the landed commit: remove the worktrees and branches, but only what is certainly saved. Sets $more
+  local d br kept=""
+  for d in "$s"/wt/*; do
+    case $(branch_in "$d") in "lbo/$1/"*) put_away "$d" || set_aside "$d" || kept="$kept $d" ;; esac
+  done
+  more=""
+  for br in $(git -C "$r" for-each-ref --format='%(refname:short)' "refs/heads/lbo/$1/"); do
+    if ! in_landing "$1" "$2" "$br"; then kept="$kept $br"; [ "$br" != "lbo/$1/integration" ] || more=$br
+    else git -C "$r" branch -q -D "$br" 2>/dev/null || kept="$kept $br"; fi
+  done
+  rm -rf "$s/graph-int"; git -C "$r" worktree prune
+  [ -z "$kept" ] || echo "kept, because it may have work that did not land:$kept"
+}
+not_landed() {   # $1 = id, $2 = commit: work of the requirement that is not in the commit, or not committed
+  local d wtn br pats file
+  for d in "$s"/wt/*; do
+    case $(branch_in "$d") in "lbo/$1/"*) ;; *) continue ;; esac
+    wtn=${d##*/}; pats=$(jq -r --arg w "$wtn" '.tasks[] | select((.wt // .id) == $w) | (.writes // [])[]' "$s/board.json"); file=$(git -C "$d" status --porcelain --untracked-files=no | head -1)
+    # a new file counts when a task may write it; else it is build output, as in `park`
+    [ -n "$file" ] || while IFS= read -r -d '' file; do ! in_paths "$file" "$pats" || break; file=""; done < <(git -C "$d" ls-files -z --others --exclude-standard)
+    [ -z "$file" ] || printf ' %s' "$d"
+  done
+  for br in $(git -C "$r" for-each-ref --format='%(refname:short)' "refs/heads/lbo/$1/"); do holds "$br" "$2" || printf ' %s' "$br"; done
 }
 GRAPHIFY_FIX="uv tool install graphifyy   (or: pipx install graphifyy, pip install graphifyy; lbo setup does it for you)"
 
@@ -734,6 +867,19 @@ EOF
     echo "graph: $graph   graphify-hook: $hook"
     echo "Rust program: $(if [ -x "$CORE" ]; then echo "$CORE"; else echo "missing, or older than its source; commands that change the state cannot run"; fi)"
     echo "feature: $(jq -r '"\(.feature.id | if . == "" then "none" else . end) loop=\(.loop.status) gate=\(.feature.gate)"' "$s/board.json")"
+    busy || landed_note "$(jq -r '.feature.id // empty' "$s/board.json")"
+    for d in "$s"/kept/*; do [ ! -d "$d" ] || echo "kept worktree: $d   (when nothing in it is needed: git worktree remove --force '$d')"; done
+    while IFS=$'\t' read -r id before after br; do
+      [ -n "$id" ] && git -C "$r" rev-parse -q --verify "refs/heads/$br" >/dev/null && git -C "$r" cat-file -e "$after" 2>/dev/null || continue
+      u=$(undo_commit "$before" "$after" "refs/heads/$br")
+      [ -n "$u" ] || ! holds "$after" "refs/heads/$br" || continue
+      if ! traces "$before" "$after" "${u:-$before}" "refs/heads/$br"; then
+        echo "UNFINISHED: nothing of $id is left on $br, but it is DONE. If it was rolled back: lbo.sh rollback $id"
+      elif [ -n "$u" ]; then echo "look: $id is DONE, but was undone on $br by $(git -C "$r" rev-parse --short "$u"); lines or files like it are there since. Brought back: all is well. If not, the person can record it: lbo.sh rollback $id --done"
+      fi
+    done <<EOT
+$(jq -r '.items[]? | select(.checkpoint and .status == "DONE") | [.id, .checkpoint.before, .checkpoint.after, .checkpoint.branch] | @tsv' "$s/backlog.json" 2>/dev/null)
+EOT
     [ -n "$warn" ] && echo "warnings:$warn"
     [ -n "$fix" ] && printf 'to fix:%s\n' "$fix"
     if [ -n "$block" ]; then echo "ready: no ->$block"; exit 1; fi
@@ -834,12 +980,14 @@ EOF
   path) state ;;
   status)
     s=$(state); r=$(root)
-    if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; } | core status --; exit; fi
+    fid=$(jq -r '.feature.id // empty' "$s/board.json")
+    if [ -x "$CORE" ]; then { "$0" recover --check | grep '^ORPHAN' || true; busy || landed_note "$fid"; } | core status --; exit; fi
     jq -r --argjson now "$(now_s)" '"loop: \(.loop.status) mode=\(.loop.mode) runtime=\(.loop.runtime)  \(.loop.note)",
            "feature: \(.feature.id) gate=\(.feature.gate)",
            (.tasks[] | "  \(.id)  \(.status)\(if .status == "IN_PROGRESS" and .started_at then " \(($now - .started_at) / 60 | floor)m" else "" end)  est \(.est_pct)%  \(.title)"),
            ((.steps // [])[] | "  \(.id)/\(.role)  IN_PROGRESS \(($now - .started_at) / 60 | floor)m  est \(.est_pct)%  (role step)")' "$s/board.json"
     "$0" recover --check | grep '^ORPHAN' || true
+    busy || landed_note "$fid"
     [ -f "$s/backlog.json" ] && jq -r '"backlog: \([.items[] | select(.status == "PENDING")] | length) pending, \([.items[] | select(.status == "DONE")] | length) done",
            (.items[] | select(.status != "DONE") | "  \(.id)  \(.status)  \(.title)")' "$s/backlog.json"
     w=""; for f in "$s"/drafts/*.request.md; do
@@ -880,6 +1028,10 @@ EOF
     fi
     if [ "$id" = _int ]; then br=$int; else br=lbo/$fid/$id; fi
     git -C "$r" rev-parse -q --verify "refs/heads/$br" >/dev/null || git -C "$r" branch "$br" "$int" >/dev/null
+    if [ -d "$s/wt/$id" ]; then
+      on=$(branch_in "$s/wt/$id")
+      [ "$on" = "$br" ] || put_away "$s/wt/$id" || set_aside "$s/wt/$id" >&2 || die "$s/wt/$id is on ${on:-no branch}, not on $br, has work that is not saved, and git cannot move it to $s/kept. Move it away by hand"
+    fi
     [ -d "$s/wt/$id" ] || git -C "$r" worktree add -q "$s/wt/$id" "$br" >&2
     echo "$s/wt/$id"
     ;;
@@ -1066,8 +1218,18 @@ EOF
   next)
     # Check, then git, then the state: when this is stopped in between, the item is still PENDING and `next` can be repeated.
     s=$(state); r=$(root); id=$(core next --check yes -- "$@"); resume "$id"; core next -- "$id"
+    for d in "$s"/wt/*; do   # what a requirement that was landed by hand left behind; its branches stay
+      [ -d "$d" ] || continue
+      case $(branch_in "$d") in "lbo/$id/"*) continue ;; esac
+      if put_away "$d"; then echo "  removed the old worktree $d"
+      else set_aside "$d" || echo "  git cannot remove or move the old worktree $d: it has work that is not saved"; fi
+    done
     ;;
-  handoff|feature|close|backlog)
+  close)
+    [ "${1:-}" != - ] || set -- "$(cat)"   # before the lock: this input may take long, or never end
+    lock; s=$(state); r=$(root); finish_landing_first "$(jq -r '.feature.id // empty' "$s/board.json")"; core close -- "$@"
+    ;;
+  handoff|feature|backlog)
     # State changes with no other work: what each one checks and writes is in core/src (work, requirement, intake).
     s=$(state); r=$(root); core "$cmd" -- "$@"
     ;;
@@ -1369,6 +1531,7 @@ EOT
           recipe "$cur"; [ -z "$next" ] || echo "  when $cur is done: lbo.sh gate next   (moves to $next)" ;;
       next)
         [ -n "$next" ] || die "the requirement is already CLOSED"
+        [ "$cur" != LAND ] || finish_landing_first "$fid"
         core gate -- to "$next"; recipe "$next"
         ;;
       skip)
@@ -1452,25 +1615,55 @@ EOF
     [ "$n" -gt 0 ] || die "nothing to commit inside the Allowed Write Paths of $id"
     ;;
   land)
-    # Bring a finished requirement into the user's checked-out branch. Local only; never pushes.
-    mode=${1:-ff}; msg=${2:-}; s=$(state); r=$(root); b=$s/board.json
+    # Bring a finished requirement into the user's checked-out branch. Local only; never pushes. Git holds the plan (the tag)
+    # before the branch moves, and the backlog has the checkpoint before anything is removed, so a stopped `land` can be repeated.
+    want=${1:-ff}; msg=${2:-}; s=$(state); r=$(root); b=$s/board.json; rc=0
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
+    case $want in ff) ;; squash) [ -n "$msg" ] || die "usage: lbo.sh land squash \"<commit message>\"" ;; *) die "usage: lbo.sh land [ff | squash \"<commit message>\"]" ;; esac
     int=lbo/$fid/integration
-    [ -z "$(git -C "$r" status --porcelain)" ] || die "the checkout has uncommitted changes; land refuses to touch it"
-    git -C "$r" merge-base --is-ancestor HEAD "$int" || die "the checked-out branch has moved since the feature started; merge $int by hand"
-    before=$(git -C "$r" rev-parse HEAD)
-    case $mode in
-      ff) git -C "$r" merge -q --ff-only "$int" ;;
-      squash) [ -n "$msg" ] || die "usage: lbo.sh land squash \"<commit message>\""
-              git -C "$r" merge -q --squash "$int" && git -C "$r" commit -q -m "$msg" ;;
-      *) die "usage: lbo.sh land [ff | squash \"<commit message>\"]" ;;
+    tag() { git -C "$r" tag -f -a "lbo/$fid" -m "lbo checkpoint $fid: landed on $on, before $before" ${tip:+-m "integration $tip"} "$1" >/dev/null || die "git could not write the tag lbo/$fid; when the cause is fixed, run the same command again"; }
+    after=$(jq -r --arg id "$fid" '.items[]? | select(.id == $id) | if .status == "ROLLED_BACK" then "undone" else .checkpoint.after // empty end' "$s/backlog.json" 2>/dev/null || true)
+    [ "$after" != undone ] || die "$fid was rolled back; free the board with: lbo.sh park \"<reason>\""
+    all_landed() { [ -z "$more" ] || die "$fid landed at $after, but $more has commits that did not. Merge $more by hand, then run lbo.sh land again"; }
+    if [ -n "$after" ]; then after_landing "$fid" "$after"; all_landed; echo "$fid has landed already, at $after; go on with: lbo.sh gate next"; exit 0; fi
+    landing "$fid" || rc=$?
+    case $rc in
+      0) tip=$(landed_tip "$fid"); tag "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; after_landing "$fid" "$after"
+         echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
+      2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
+  If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
+  If it is other work, $fid may still have landed after it: check git log $on. If it did not, merge $int into $on by hand, then lbo.sh land records it" ;;
+      3) git -C "$r" reset -q --merge || die "git could not take back the staged landing of $fid (see: git status)" ;;   # it is all in $int
     esac
-    "$0" clean >/dev/null
-    git -C "$r" for-each-ref --format='%(refname:short)' "refs/heads/lbo/$fid/" | while IFS= read -r br; do git -C "$r" branch -q -D "$br"; done
+    here=$(branch_in "$r"); [ -n "$here" ] || die "no branch is checked out; check out the one that $fid belongs on"
+    tip=$(git -C "$r" rev-parse -q --verify "refs/heads/$int^{commit}") || tip=""
+    if [ -z "$tip" ] || holds "$tip" HEAD || { [ "$want" = squash ] && [ "$(tree_of "$tip")" = "$(tree_of HEAD)" ]; }; then
+      left=$(not_landed "$fid" "${tip:-HEAD}")
+      [ -z "$left" ] || die "there is nothing to land on $int, but there is work that is not in it:$left. Commit it and merge it into $int, then land again"
+      after_landing "$fid" HEAD
+      echo "nothing to land; go on with: lbo.sh gate next   ($here has everything of $fid: merged by hand, or it needed no change. There is no checkpoint, so nothing for rollback)"; exit 0
+    fi
+    [ "$before $on" = "$(git -C "$r" rev-parse HEAD) $here" ] && begun=" A landing of $fid was stopped or refused here before, so part of them may be lbo's." || begun=""
+    [ -z "$(git -C "$r" status --porcelain)" ] || die "the checkout has uncommitted changes; land refuses to touch it.$begun Ask the person to commit or stash them; unattended: lbo.sh park \"<reason>\""
+    holds HEAD "$tip" || die "the checked-out branch has moved since the feature started; merge $int by hand"
+    [ -n "$before" ] && [ "$on" = "$here" ] || before=$(git -C "$r" rev-parse HEAD)
+    on=$here; tag "$tip"; stop_at tagged
+    case $want in
+      ff) git -C "$r" merge -q --ff-only "$tip" ;;
+      squash) git -C "$r" merge -q --squash "$tip"; stop_at staged
+              git -C "$r" commit -q -m "$msg" || { git -C "$r" reset -q --merge 2>/dev/null || true
+                if [ -n "$(git -C "$r" status --porcelain)" ]; then   # it was clean, so this is what lbo staged and what the hook did
+                  git -C "$r" stash push -q -u -m "lbo land $fid" || die "git refused the commit of $fid, and a hook changed files that git cannot set aside (see: git status)"
+                  die "git refused the commit of $fid, and a hook (or you, meanwhile) changed files. $here is as it was; the changes are in git stash, as \"lbo land $fid\". Commit what the hook changes on $int, then land again"
+                fi
+                die "git refused the commit of $fid (a hook?); $here is as it was. When the cause is fixed, run the same command again"; } ;;
+    esac
+    stop_at merged
     # A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
-    after=$(git -C "$r" rev-parse HEAD); here=$(git -C "$r" rev-parse --abbrev-ref HEAD)
-    git -C "$r" tag -f -a "lbo/$fid" -m "lbo checkpoint $fid: landed on $here, before $before" "$after" >/dev/null
-    core landed --before "$before" --after "$after" --branch "$here" --mode "$mode" -- "$fid"
+    after=$(git -C "$r" rev-parse HEAD); [ "$after" = "$tip" ] || tag "$after"
+    stop_at moved
+    core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
+    after_landing "$fid" "$after"; stop_at cleaned
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
     ;;
   try)
@@ -1499,14 +1692,27 @@ EOF
     ;;
   rollback)
     # Undo a landed requirement on its branch, locally. Default: revert its commits (history kept).
-    # --reset moves the branch back to the checkpoint instead, only when nothing landed after it.
-    id=${1:?usage: lbo.sh rollback <id> [--reset]}; how=${2:-revert}; s=$(state); r=$(root); bl=$s/backlog.json
+    # --reset moves the branch back to the checkpoint instead, only when nothing landed after it. --done is for the person: it
+    # only records an undo that lbo cannot prove, and is refused when all of the landing is still there.
+    id=${1:?usage: lbo.sh rollback <id> [--reset | --done]}; how=${2:-revert}; s=$(state); r=$(root); bl=$s/backlog.json
     cp=$(jq -c --arg id "$id" '(.items[] | select(.id == $id) | .checkpoint) // empty' "$bl" 2>/dev/null)
     [ -n "$cp" ] || die "$id has no checkpoint: only a requirement landed with lbo.sh land (ff or squash) can be rolled back"
+    case $how in revert|--reset|--done) ;; *) die "usage: lbo.sh rollback <id> [--reset | --done]" ;; esac
+    said=""; [ "$how" != --done ] || { said=1; how=revert; }
+    look=". When the person sees that nothing of it is left: lbo.sh rollback $id --done"
+    [ "$(jq -r --arg id "$id" '.items[] | select(.id == $id) | .status' "$bl")" != ROLLED_BACK ] || die "$id is ROLLED_BACK already"
     before=$(jq -r .before <<<"$cp"); after=$(jq -r .after <<<"$cp"); br=$(jq -r .branch <<<"$cp")
+    [ "$before" != "$after" ] || die "the checkpoint of $id is empty (up to 0.9.0 an interrupted landing could leave that), so lbo cannot tell what to undo; revert its commits by hand"
     [ "$(git -C "$r" rev-parse --abbrev-ref HEAD)" = "$br" ] || die "check out $br first; $id landed there"
-    [ -z "$(git -C "$r" status --porcelain)" ] || die "the checkout has uncommitted changes; rollback refuses to touch it"
-    git -C "$r" merge-base --is-ancestor "$after" HEAD || die "$id's commits are no longer on $br"
+    mid=""; for x in REVERT_HEAD MERGE_HEAD CHERRY_PICK_HEAD sequencer rebase-merge rebase-apply; do
+      [ ! -e "$(git -C "$r" rev-parse --path-format=absolute --git-path "$x")" ] || mid="$mid $x"
+    done
+    # A rollback that was stopped before its commit: git still names the helper commit made below, and all is staged.
+    if [ "$mid" = " REVERT_HEAD" ] && [ "$(git -C "$r" show -s --format='%T %P' REVERT_HEAD)" = "$(tree_of "$after") $before" ] && only_staged; then how=staged
+    elif [ -n "$mid" ]; then die "git is in the middle of a revert, merge or rebase in the checkout; finish or abort it (see: git status), then run this again"
+    elif [ -n "$(git -C "$r" status --porcelain)" ]; then die "the checkout has uncommitted changes; rollback refuses to touch it"
+    elif ! holds "$after" HEAD; then how=revert; fi   # tried, but only to see whether anything is left of it
+    u=$(undo_commit "$before" "$after" HEAD)
     later=""
     while IFS=$'\t' read -r oid oa; do
       [ -n "$oid" ] && [ "$oid" != "$id" ] || continue
@@ -1518,15 +1724,27 @@ EOT
       --reset) [ "$(git -C "$r" rev-parse HEAD)" = "$after" ] || die "commits were added after $id${later:+ (landed later:$later)}; use: lbo.sh rollback $id"
                [ -z "$(git -C "$r" for-each-ref --contains "$after" refs/remotes)" ] || die "$id was already pushed, and --reset would rewrite shared history; use: lbo.sh rollback $id"
                git -C "$r" reset -q --keep "$before" ;;
-      revert)  # The whole difference as one commit: git cannot revert merges one by one, and main may have been merged in by hand.
+      revert|staged)  # The whole difference as one commit: git cannot revert merges one by one, and main may have been merged in by hand.
                what=$(jq -r --arg id "$id" '.items[] | select(.id == $id) | "\($id)\(if .title then ": \(.title)" else "" end)" | gsub("\\s+"; " ")' "$bl")
                whole=$(git -C "$r" commit-tree "$after^{tree}" -p "$before" -m "$what") || die "git could not prepare the revert of $id; nothing was changed"
-               git -C "$r" revert --no-commit "$whole" >/dev/null 2>&1 || { git -C "$r" reset -q --merge || true
-                 die "reverting $id conflicts with later work${later:+ (landed later:$later)}; roll those back first, or resolve it by hand"; }
-               git -C "$r" commit -q --no-verify --allow-empty -m "Revert \"$what\"" -m "This undoes $before..$after." || { git -C "$r" reset -q --merge || true
-                 die "git could not commit the revert of $id; nothing was changed"; } ;;
-      *) die "usage: lbo.sh rollback <id> [--reset]" ;;
+               if [ "$how" = staged ] || git -C "$r" revert --no-commit "$whole" >/dev/null 2>&1; then
+                 stop_at reverted; how=revert
+                 if git -C "$r" diff --cached --quiet; then   # nothing left to undo where it landed; but is it elsewhere?
+                   git -C "$r" reset -q --merge; how="undone earlier"
+                   [ -n "$said" ] || ! traces "$before" "$after" "${u:-$before}" HEAD || die "$id is not where it landed, but lines or files like it are on $br, moved there or part of later work; undo what is left by hand$look"
+                 elif ! holds "$after" HEAD; then git -C "$r" reset -q --merge; die "$id's commits are no longer on $br, but parts of it are (rebased?); undo it by hand$look"
+                 elif [ -n "$said" ]; then git -C "$r" reset -q --merge; die "$id is still on $br; undo it with: lbo.sh rollback $id"
+                 else git -C "$r" commit -q --no-verify -m "Revert \"$what\"" -m "This undoes $before..$after." || { git -C "$r" reset -q --merge || true
+                   die "git could not commit the revert of $id; nothing was changed"; }; fi
+               else
+                 git -C "$r" reset -q --merge || true
+                 # Undone by lbo, and then the same lines edited: that conflicts too.
+                 if [ -n "$said" ] || { [ -n "$u" ] && ! traces "$before" "$after" "$u" HEAD; }; then how="undone earlier"
+                 elif ! holds "$after" HEAD; then die "$id's commits are no longer on $br, but parts of it are (rebased?); undo it by hand$look"
+                 else die "reverting $id conflicts with later work${later:+ (landed later:$later)}; roll those back first, or resolve it by hand${u:+$look}"; fi
+               fi ;;
     esac
+    stop_at undone
     core rolled-back -- "$id"
     deps=$(jq -r --arg id "$id" '[.items[] | select((.deps // []) | index($id)) | select(.status == "DONE") | .id] | join(" ")' "$bl")
     echo "rolled back $id on $br ($how, not pushed); it is ROLLED_BACK in the backlog and will not start again by itself"
@@ -1537,16 +1755,16 @@ EOT
     reason=${1:?usage: lbo.sh park "<reason>"}; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     [ "$(jq '[.tasks[] | select(.status == "IN_PROGRESS")] + (.steps // []) | length' "$b")" = 0 ] || die "a task or step is still running; finish it first"
-    core park --check yes -- "$reason"
+    core park --check yes -- "$reason"; finish_landing_first "$fid"
     # Keep the unfinished work of every worktree on its branch, because clean removes them all: changes to tracked files,
     # and new files where the tasks of that worktree may write.
     for w in "$s"/wt/*; do
       [ -e "$w/.git" ] || continue
-      case $(git -C "$w" symbolic-ref -q --short HEAD || true) in lbo/*) ;; *) die "$w is not on a branch of lbo, so its work could be lost; nothing was removed. Switch it back to its branch, then park again" ;; esac
+      case $(branch_in "$w") in lbo/*) ;; *) die "$w is not on a branch of lbo, so its work could be lost; nothing was removed. Switch it back to its branch, then park again" ;; esac
     done
     for w in "$s"/wt/*; do
       [ -e "$w/.git" ] || continue
-      wtn=${w##*/}; br=$(git -C "$w" symbolic-ref -q --short HEAD); name=$wtn; of=" from $wtn"; [ "$wtn" != _int ] || { name=$fid; of=""; }
+      wtn=${w##*/}; br=$(branch_in "$w"); name=$wtn; of=" from $wtn"; [ "$wtn" != _int ] || { name=$fid; of=""; }
       pats=$(jq -r --arg w "$wtn" '.tasks[] | select((.wt // .id) == $w) | (.writes // [])[]' "$b"); files=(); un=()
       while IFS= read -r -d '' file; do
         if in_paths "$file" "$pats"; then files+=("$file"); else un+=("$file"); fi
@@ -1576,6 +1794,7 @@ EOT
     for d in "$s"/wt/*; do [ -d "$d" ] && git -C "$r" worktree remove --force "$d" && echo "removed $d"; done
     rm -rf "$s/graph-int"
     git -C "$r" worktree prune
+    for d in "$s"/kept/*; do [ ! -d "$d" ] || echo "not removed: $d (work that is saved nowhere else; git worktree remove --force '$d' deletes it)"; done
     ;;
   statusline)
     # Claude Code's figures come on standard input. rate_limits is absent on some plans (Team, API key) and before the
