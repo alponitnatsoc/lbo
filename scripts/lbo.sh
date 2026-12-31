@@ -1698,8 +1698,10 @@ EOT
         --arg cwd "$here" --arg log "$log" --argjson start "$start" --argjson max "$max" --argjson quiet "$quiet" \
         --arg usual "$usual" '{pid: $pid, pg: $pg, name: $name, cmd: $cmd, cwd: $cwd, log: $log, start: $start,
         max: $max, quiet: $quiet, usual: (if $usual == "" then null else ($usual | tonumber) end)}' > "$rf"
+      nap=0
       while kill -0 "$pg" 2>/dev/null; do
-        sleep 1; now=$(date +%s)
+        if [ "$nap" -lt 10 ]; then sleep 0.1; nap=$((nap + 1)); else sleep 1; fi   # a check that takes no time costs no second
+        now=$(date +%s)
         if [ $((now - start)) -ge $((max * m)) ]; then why="ran past the ${max}m limit"
         elif [ $((now - $(mtime "$log"))) -ge $((quiet * m)) ]; then why="no output for ${quiet}m"; fi
         [ -z "$why" ] || { stop_group "$pg"; break; }

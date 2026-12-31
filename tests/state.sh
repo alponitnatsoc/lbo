@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests of the state files that tests/writers.sh cannot make by comparing with 0.8.1: commands at the same time, killed
 # commands, damaged and unknown content, two folders, several loops on one account, and the commands added in 0.9.0.
-#   tests/state.sh          all of them; ONLY=<name> runs one
+#   tests/state.sh          all of them, several at once; JOBS=<n> sets how many (1: one after another); ONLY=<name> runs one
+# Each test runs in a process of its own, with its own home, state and temporary folders.
 # Build the Rust program first: cargo build --release --locked --manifest-path core/Cargo.toml
 set -eu
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null LBO_NO_UPDATE_CHECK=1
@@ -11,7 +12,14 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 SKILL=$(cd "$(dirname "$0")/.." && pwd -P); L=$SKILL/scripts/lbo.sh
 export LBO_CORE=${LBO_CORE:-$SKILL/core/target/release/lbo-core}
 [ -x "$LBO_CORE" ] || { echo "build it first: cargo build --release --locked --manifest-path core/Cargo.toml" >&2; exit 1; }
-T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
+T=$(cd "$(mktemp -d)" && pwd -P); t=""
+over() {   # a test that ends the script before its end has failed, whatever the exit code says
+  local rc=$?; rm -rf "$T"; [ -z "$t" ] || { echo "FAIL $t: it ended before its end (exit $rc)"; [ "$rc" != 0 ] || exit 1; }
+}
+trap over EXIT
+if [ "$(command -v git)" = /usr/bin/git ] && x=$(xcrun -f git 2>/dev/null) && [ -x "$x" ]; then   # on a Mac that one looks for the real git each time, which takes as long as git
+  x=${x%/git}; PATH=${PATH%%:/usr/bin:*}:$x:/usr/bin:${PATH#*:/usr/bin:}
+fi
 export HOME=$T/user; mkdir -p "$HOME"
 
 bad=0; checks=0
@@ -105,9 +113,11 @@ t_stopped() {   # stopped after each of its file writes, then run again: the sam
     [ "$n" -gt 3 ] || fail "$c should write at least three files (its journal and two more), stopped at $n"
   done
 }
-t_killed() {   # kill -9 of the whole command at any moment, then run again
+t_killed() { kills accept start finish; }   # kill -9 of the whole command at any moment, then run again
+t_killed_more() { kills next close park; }
+kills() {
   local c d want done_first=0
-  for c in accept start finish next close park; do
+  for c in "$@"; do
     "k_$c"; ok "${CMD[@]}"; want=$(picture)
     for d in 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
       "k_$c"; set -m; "$L" "${CMD[@]}" > "$T/out" 2>&1 & pid=$!; set +m
@@ -116,7 +126,7 @@ t_killed() {   # kill -9 of the whole command at any moment, then run again
       same "$want" "$(picture)" "$c killed after ${d}s, then run again"; clean_up_left "$c killed after ${d}s"
     done
   done
-  [ "$done_first" -lt 48 ] || fail "no command was killed in time"
+  [ "$done_first" -lt $(($# * 8)) ] || fail "no command was killed in time"
 }
 t_dead_lock() {   # what a killed command, also one of 0.8.1, leaves does not stop the next one
   working; sleep 0 & local gone=$!; wait
@@ -1570,7 +1580,7 @@ relays=0
 relay_up() {
   local c; apart; relays=$((relays + 1)); R=$T/relay.$relays; mkdir -p "$R/bin" "$R/claude"
   echo '{"permissions":{"allow":["Bash"]}}' > "$R/claude/settings.json"
-  NOW=$((($(date +%s) / 60 + 2) * 60)); echo "$NOW" > "$R/clock"; for c in jq git; do ln -s "$(command -v $c)" "$R/bin/$c"; done
+  NOW=$((($(date +%s) / 60 + 2) * 60)); echo "$NOW" > "$R/clock"; for c in jq git; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v $c)" > "$R/bin/$c"; chmod +x "$R/bin/$c"; done
   cat > "$R/bin/claude" <<X
 #!/usr/bin/env bash
 R="$R"; L="$L"
@@ -1682,10 +1692,60 @@ t_relay_alone() {   # never next to a session that works on the project: not at 
   no "unknown runtime" loop relay nobody; relay claude claude 2; says "two different runtimes"
 }
 
-ran=0
-for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do
-  [ "${ONLY:-$t}" = "$t" ] || continue
-  ran=$((ran + 1)); was=$bad; "t_$t"; [ "$bad" != "$was" ] || echo "ok   $t"
-done
-[ "$ran" -gt 0 ] || { echo "no test named ${ONLY:-}" >&2; exit 2; }
-echo "$ran tests with $checks checks, $bad failed"; [ "$bad" -eq 0 ]
+# ---- run them ------------------------------------------------------------------------------------
+# These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
+ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"
+# These take longest: they start first, so that no long one is left over at the end. A name that is missing here only costs time.
+LONG="proof_unmerged land_stopped land_old_tag_same_line land_stopped_then rollback_stopped proof_stopped rollback_moved proof_new_file
+  proof_check stopped small_impact_big proof_known_failing many_files proof_tests proof_before proof_files clean_repo_refuses rollback_brought_back
+  proof_deferred rollback_done land_hooks reverify_landed proof_same_content"
+named() { sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"; }
+
+if [ -n "${ONLY:-}" ]; then
+  named | grep -qxF -- "$ONLY" || { echo "no test named $ONLY" >&2; exit 2; }
+  t=$ONLY; "t_$t"; [ "$bad" != 0 ] || echo "ok   $t"; t=""
+  echo "1 test with $checks checks, $bad failed"; [ "$bad" -eq 0 ]; exit
+fi
+
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+case $JOBS in ''|*[!0-9]*|0*) echo "JOBS is a number from 1" >&2; exit 2 ;; esac
+mkdir "$T/log"; mkfifo "$T/ended"; exec 8<> "$T/ended"; running=0; ran=0; begun=""; done_ones=""; failed=""; started=$(date +%s)
+trap 'trap - EXIT; kill $(jobs -p) 2>/dev/null || true; wait; rm -rf "$T"; exit 143' INT TERM HUP
+begin() {   # a small process waits for the test and says that it has ended, also when the test was killed
+  ( trap 'kill "$p" 2>/dev/null || true; exit 143' TERM; rc=0; at=$(date +%s); ONLY=$1 "$BASH" "$0" > "$T/log/$1" 2>&1 8>&- < /dev/null & p=$!; wait "$p" || rc=$?; echo "$1 $rc $(($(date +%s) - at))" >&8 ) &
+  running=$((running + 1))
+}
+collect() {   # wait for one test to end and print its output in one piece. It passed only when its own last line says so
+  local name rc secs n
+  until read -r -t 5 name rc secs <&8; do
+    [ -z "$(jobs -pr)" ] || continue   # some still run
+    ! read -r -t 1 name rc secs <&8 || break
+    for name in $begun; do case " $done_ones " in *" $name "*) ;; *) failed="$failed $name"; echo "FAIL $name: the process that waited for it is gone" ;; esac; done
+    running=0; return
+  done
+  done_ones="$done_ones $name"; running=$((running - 1)); ran=$((ran + 1))
+  n=$(tail -1 "$T/log/$name" | sed -n 's/^1 test with \([0-9]*\) checks, 0 failed$/\1/p')
+  if [ "$rc" = 0 ] && [ -n "$n" ]; then checks=$((checks + n)); sed -e '$d' -e "s/^ok   $name\$/&  ${secs}s/" "$T/log/$name"
+  else
+    failed="$failed $name"; cat "$T/log/$name"
+    grep -q "^FAIL $name:" "$T/log/$name" || echo "FAIL $name: it ended without a result (exit $rc)"
+  fi
+}
+all=$(named); [ "$(sort <<<"$all" | uniq -d)" = "" ] || { echo "two tests have the same name" >&2; exit 2; }
+[ "$(grep -c '^t_' "$0")" = "$(grep -c . <<<"$all")" ] || { echo "a test has a name that is not a-z and _, and would not run" >&2; exit 2; }
+run() {   # $1 = how many at once, then names; one that is no test, or that has begun already, is passed over
+  local most=$1 name; shift
+  for name in "$@"; do
+    case " $begun " in *" $name "*) continue ;; esac
+    grep -qxF -- "$name" <<<"$all" || continue
+    begun="$begun $name"; [ "$running" -lt "$most" ] || collect; begin "$name"
+  done
+  while [ "$running" -gt 0 ]; do collect; done
+}
+first=$(for name in $LONG $all; do case " $ALONE " in (*" $name "*) ;; (*) echo "$name" ;; esac; done)
+# shellcheck disable=SC2086
+run "$JOBS" $first
+# shellcheck disable=SC2086
+run $((JOBS < 3 ? JOBS : 3)) $ALONE
+want=$(grep -c . <<<"$all"); [ "$ran" = "$want" ] || { echo "FAIL: $ran of $want tests ran"; failed="$failed (missing)"; }
+echo "$ran tests with $checks checks, $(wc -w <<<"$failed" | tr -d ' ') failed${failed:+:$failed}  ($(($(date +%s) - started))s, $JOBS at once)"; [ -z "$failed" ]
