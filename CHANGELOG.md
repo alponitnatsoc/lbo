@@ -2,6 +2,47 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-31
+
+Slow tests no longer hold up every small change, an agent's yes is never mistaken for yours, and a requirement that is not finished says so.
+
+**When you update:** existing boards and backlogs load as they are, and nothing that is `DONE` changes. A requirement with neither checks nor an
+acceptance list does not start any more: `lbo doctor` lists them. Acceptance lines in the old form name no proof, so such a requirement closes
+as `PARTIAL` until you confirm those lines or give them a proof. An unattended run no longer accepts new features for you, only bugs. `next` without an id
+passes over a requirement while a question to you about it is open.
+
+### Added
+
+- **Tests by risk.** `feature defer` leaves a slow check for a later full run, once for several landings. `status`, `report`, `next` and the end
+  of an unattended run list it until it has passed, and `deferred` prints the commands. A check that protects data, that proves an
+  acceptance line, or that has just failed cannot be left for later. In real use, small changes waited for a full suite that had nothing to do with them.
+- **`PARTIAL`.** Each acceptance line names its proof: a check, or you. `close` marks a requirement `PARTIAL` when a line has none, and what depends on it
+  waits. A later requirement can complete it, and `backlog partial` corrects an old one. In real use, requirements were `DONE` with parts missing.
+- **Approvals in your name.** `accept --delegated "<why>"` lets an agent accept a bug, or something that came up in testing, without risk. `status`,
+  `report` and `decisions` show it as such, with the reason.
+- An unattended run shows a question in its terminal at once, sets that work aside and goes on.
+- The draft of a requirement says what data could be lost and what else could be damaged. Where there is a risk, the Analyst names
+  the edge cases and proposes how it is tested and first used for real.
+- The project setting `has_users`, `feature check` to add a narrower check, and `set-aside <task>`, which keeps the branch of a finished parallel
+  task that is not needed, so that the rest can land.
+
+### Fixed
+
+- An unattended session could record a yes as `--by person`. It is refused now, as are the other ways to approve in your place, to decide against an
+  answer you gave, or to take away what you agreed to.
+- After an unattended run the board still said that nobody is there. `lbo-loop` takes that back when it ends, and after a kill it no longer counts.
+- A forgotten file in the worktree of a finished parallel task can be committed as the refusal of `land` says.
+- `park` no longer refuses after a task's branch was renamed to `lbo-old/...`.
+- `exec`, `commit` and `park` take any number of files. A check that made thousands ended with "Argument list too long" and never counted.
+
+### Changed
+
+- The instructions no longer call the code graph cheaper than a text search, which measurements did not show. `g tests` and `g affected`
+  say that an empty result proves nothing.
+- `exec` notices within a tenth of a second that a short check has ended. Before, every check took at least a second.
+- For work on lbo itself: tests run at the same time, `tests/all.sh` runs everything a release needs, and a full pass is not repeated for the same
+  content, on the Mac or on GitHub. The pre-push hook refuses what is not checked out, and `release.sh` tags only what its checks looked at. One release of 0.9.0 tested the same content four times.
+
 ## [0.9.0] - 2026-12-31
 
 Three big steps. The Rust program now makes every change to the state files, and is required for it. A requirement lands only

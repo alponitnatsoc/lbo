@@ -11,7 +11,7 @@ files, landing mode and checks, including the checks of the items it must verify
 first ask whether it is merged, and run `lbo.sh clean`.
 
 When it refuses, tell the user the reason it prints: `deps` that are not `DONE`, another
-requirement still on the board, or an item that is `NEEDS_UPDATE` (offer `add` to revise it,
+requirement still on the board, an item with neither checks nor an acceptance list (the message says how to add them), or an item that is `NEEDS_UPDATE` (offer `add` to revise it,
 `references/requirements.md`). `PARKED` and `ROLLED_BACK` items wait for the person; when they
 want one again, `lbo.sh backlog requeue <id>`, then `lbo.sh next <id>`. When `requeue` says that the item has landed, `lbo.sh rollback <id>` comes first.
 A parked item comes back without task rows. `next` brings its integration branch up to date, or starts again when that conflicts, and prints
@@ -56,6 +56,9 @@ having run. Use `lbo.sh g importers <file>` to see coupling.
 - **`parallel`.** Two or more tasks have fully disjoint `writes` and the runtime's
   `max_parallel` is above 1. Run `lbo.sh feature path parallel` (`next` sets `serial`) and follow
   `references/team.md` for worktrees, locks, and the Merger.
+
+When `next` says that acceptance lines name no proof, name one for each now, before the first task: afterwards it can only close
+`PARTIAL`. A line that only a person can see has the proof `person`.
 
 Shared build resources (one simulator, one database, a slow full build) are a reason to stay
 serial even when the files are disjoint.

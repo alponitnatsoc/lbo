@@ -26,6 +26,7 @@ if [ "${1:-}" = --stamp ]; then   # run only after reviewing docs/ against the c
   echo "Guides marked as reviewed against the current rules, commands, roles, steps and config"; exit 0
 fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+(rc=0; "$SKILL/tests/release.sh" > "$T/release.log" 2>&1 || rc=$?; echo "$rc" > "$T/release.rc") &   # meanwhile, with a temporary folder of its own; its result is read at the end
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 unset LBO_HOME CLAUDE_CONFIG_DIR CODEX_HOME
@@ -90,8 +91,9 @@ pass "documentation matches the scripts"
 
 mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
 "$T/bin/lbo" help | grep -q 'loop-budgeted orchestration v' || fail "lbo started through a link should find the skill"
+helped=$("$L" help)
 for c in $cmds; do
-  "$L" help | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
+  printf '%s\n' "$helped" | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
 done
 "$L" help exec | grep -q '^lbo exec \[-n N\]' || fail "lbo help <command>"
 set +e; "$L" nope >/dev/null 2>&1; rc=$?; set -e; [ "$rc" = 2 ] || fail "an unknown command should exit 2"
@@ -263,8 +265,10 @@ LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattende
 echo '{"land":"squash","items":[]}' > "$P/backlog.json"; [ -f "$P/map.json" ] && cp "$P/map.json" "$T/map.keep"; echo '{"objectives":[]}' > "$P/map.json"
 LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended 2>&1 | grep -q 'needs a project map with objectives' || fail "--unattended should need objectives"
 echo '{"objectives":[{"id":"O1","text":"o"}]}' > "$P/map.json"
-LBO_CMD=$T/noop LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended >/dev/null 2>&1 || true
-[ "$(jq -r .loop.autonomy "$P/board.json")" = decide ] || fail "--unattended should set loop.autonomy to decide"
+printf '#!/usr/bin/env bash\njq -r .loop.autonomy "%s" > "%s"\n' "$P/board.json" "$T/autonomy" > "$T/look"; chmod +x "$T/look"   # as the session finds it
+LBO_CMD=$T/look LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 --unattended >/dev/null 2>&1 || true
+[ "$(cat "$T/autonomy")" = decide ] || fail "--unattended should set loop.autonomy to decide"
+[ "$(jq -r .loop.autonomy "$P/board.json")" = halt ] || fail "after the run a person is there again"
 cp "$T/board.keep" "$P/board.json"; rm -f "$P/backlog.json" "$P/map.json"
 [ -f "$T/backlog.keep" ] && cp "$T/backlog.keep" "$P/backlog.json"; [ -f "$T/map.keep" ] && cp "$T/map.keep" "$P/map.json"
 jq '.loop.status = "HALT" | .loop.note = "wrapper halt: 0 failed runs, 3 runs with no board change"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
@@ -407,9 +411,9 @@ grep -q 'fixreview-F4.md' "$("$L" brief F4 architect)" || fail "architect fix-re
 (cd "$I" && "$L" exec -n 2 twice true | grep -qx PASS) || fail "exec -n"
 (cd "$I" && "$L" exec f1-named true | grep -q 'logs/f1-named.log') || fail "exec should not repeat the requirement id in a log name"
 (cd "$I" && "$L" exec mk 'd=$(mktemp -d); rmdir "$d"' | grep -q '^note: ') || fail "exec should warn about a new temporary folder per run"
-set +e; out=$(cd "$I" && LBO_MIN_S=1 "$L" exec --quiet 2 hung 'echo go; sleep 47'); rc=$?; set -e
+set +e; out=$(cd "$I" && LBO_MIN_S=1 "$L" exec --quiet 2 hung 'echo go; sleep 47.'"$$"); rc=$?; set -e
 [ "$rc" = 124 ] && printf '%s\n' "$out" | grep -q 'TIMEOUT (exit 124): no output for 2m' || fail "exec should stop a check that goes quiet"
-sleep 1; pgrep -f 'sleep 47' >/dev/null && fail "exec should stop the whole process group of a hung check"
+sleep 1; pgrep -f "sleep 47\.$$\$" >/dev/null && fail "exec should stop the whole process group of a hung check"
 set +e; (cd "$I" && LBO_MIN_S=1 "$L" exec --max 3 long 'while :; do echo x; sleep 0.3; done' >/dev/null); rc=$?; set -e
 [ "$rc" = 124 ] && grep -q 'TIMEOUT.*past the 3m limit' "$P/logs/f1-long.log" || fail "exec should stop a check past its time limit"
 ls "$P"/logs/*.run >/dev/null 2>&1 && fail "exec should remove its running record when the check ends"
@@ -551,5 +555,18 @@ out=$("$SKILL/tools/code.sh" show "$SKILL/scripts/lbo.sh" clean)
 case $out in *"rm -rf \"\$s/graph-int\""*) ;; *) fail "tools/code.sh show should print the clean command" ;; esac
 case $out in *"statusline)"*) fail "tools/code.sh show printed more than the clean command" ;; esac
 pass "code index"
-"$SKILL/tests/release.sh" || fail "tests/release.sh"
+# tests/state.sh runs its tests in processes of their own: one that fails, ends early or is killed must fail the whole run and be named.
+mkdir -p "$T/self/tests"; cp -R "$SKILL/scripts" "$SKILL/templates" "$T/self/"
+{ sed -n '1,/^# ---- at the same time/p' "$SKILL/tests/state.sh"
+  # shellcheck disable=SC2016
+  printf '%s\n' 't_good() { fresh; ok loop note x; }' 't_wrong() { fresh; same 1 2 "one"; }' 't_early() { fresh; exit 0; }' 't_dies() { fresh; false; }' 't_killed() { kill -9 $$; }'
+  sed -n '/^# ---- run them/,$p' "$SKILL/tests/state.sh"; } > "$T/self/tests/state.sh"; chmod +x "$T/self/tests/state.sh"
+self() { LBO_CORE=${LBO_CORE:-$SKILL/core/target/release/lbo-core} "$T/self/tests/state.sh" > "$T/self/out" 2>&1; }
+for n in 1 4; do
+  JOBS=$n self && fail "tests/state.sh with JOBS=$n should fail when a test does"
+  [ "$(sed -n 's/^5 tests with .*, 4 failed: \([a-z ]*\)  (.*/\1/p' "$T/self/out" | tr ' ' '\n' | sort | xargs)" = "dies early killed wrong" ] && grep -q '^ok   good' "$T/self/out" || { cat "$T/self/out"; fail "tests/state.sh with JOBS=$n should name the four tests that failed"; }
+done
+ONLY=early self && fail "a test that ends early should fail alone too"; ONLY=good self || fail "a good test should pass alone"; ONLY=nope self && fail "an unknown test should fail"
+pass "tests/state.sh notices every failure"
+wait; cat "$T/release.log"; [ "$(cat "$T/release.rc")" = 0 ] || fail "tests/release.sh"
 echo "all smoke tests passed"

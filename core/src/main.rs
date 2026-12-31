@@ -4,7 +4,8 @@
 //!   lbo-core <command> --home <lbo home> --project <folder> --lane <folder> --root <checkout> [--option value ...] -- [words]
 //!   lbo-core lock <pid>      take the lock for the lbo.sh with this process id (LBO_HOME names the home)
 //!
-//! Options: --tiers "role=t2 ..." (start, finish, tasks), --owner (start), --by (decide), --before/--after/--branch/--mode
+//! Options: --tiers "role=t2 ..." (start, finish, tasks), --owner (start), --by (decide), --unattended (what a
+//! session without a person may not do), --met/--not-run/--not-passed (close, loop), --before/--after/--branch/--mode
 //! (landed), --runtime/--used/--resets/--ctx/--source/--keep (reading).
 
 mod args;
@@ -79,7 +80,7 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         "close" => requirement::close(folders, &args, out)?,
         "park" => requirement::park(folders, &args, out)?,
         "landed" => requirement::landed(folders, &args)?,
-        "rolled-back" => requirement::rolled_back(folders, &args)?,
+        "rolled-back" => requirement::rolled_back(folders, &args, out)?,
         "request" => intake::request(folders, &args, out)?,
         "accept" => intake::accept(folders, &args, out)?,
         "backlog" => intake::backlog(folders, &args, out)?,

@@ -1,36 +1,32 @@
 #!/bin/sh
-# Runs the smoke test (scripts and documentation consistency) before every push, and ShellCheck when it is
-# installed. On macOS, install coreutils (brew install coreutils) so the smoke test also checks the scripts with
-# GNU stat, as CI on Linux does.
-# It builds the Rust program first, which the smoke test needs.
-# When the push changes the Rust program or the scripts, it also runs clippy, cargo test, tests/core.sh, tests/writers.sh and tests/state.sh.
+# Before every push: ShellCheck (when it is installed) and the smoke test, which covers scripts and documentation. When the push changes
+# more than texts (tests/text-only.sh decides), every check of tests/all.sh. Nothing runs again for content that has passed all
+# of them on this machine. The checks look at the checkout, so only what is checked out can be pushed. On macOS, install coreutils (brew install coreutils) so that the smoke test also checks the scripts
+# with GNU stat, as CI on Linux does.
 # Turn on once per clone: git config core.hooksPath .githooks
-top=$(git rev-parse --show-toplevel)
-zero=0000000000000000000000000000000000000000
-push=0; core=0
-if [ -t 0 ]; then push=1; core=1   # run by hand: check everything
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 1
+PATH=$PATH:$HOME/.cargo/bin
+need=""
+if [ -t 0 ]; then tests/all.sh --passed || need=all   # run by hand: check everything
 else
   while read -r _ new _ old; do     # one line per pushed branch or tag, from git
-    [ "$new" != "$zero" ] || continue   # a deletion pushes no code
-    push=1; base=$old
-    git cat-file -e "$old^{commit}" 2>/dev/null || base=$(git merge-base "$new" origin/main 2>/dev/null)
-    [ -n "$base" ] && git diff --quiet "$base" "$new" -- core scripts templates tests/core tests/core.sh tests/writers tests/writers.sh tests/state.sh || core=1
+    case $new in *[!0]*) ;; *) continue ;; esac   # a deletion pushes no code
+    if [ "$(git rev-parse -q --verify "$new^{tree}")" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+      echo "pre-push: $(git log -1 --format='%h (%s)' "$new") is not what is checked out here, so its content was not checked. Check out what you push, then push again" >&2; exit 1
+    fi
+    if tests/all.sh --passed "$new" < /dev/null; then echo "pre-push: every check has passed here on exactly this content"; continue; fi
+    base=$old; git cat-file -e "$old^{commit}" 2>/dev/null || base=$(git merge-base "$new" origin/main 2>/dev/null)
+    if tests/text-only.sh "$base" "$new" < /dev/null; then need=${need:-smoke}; else need=all; fi
   done
 fi
-[ "$push" = 1 ] || exit 0
+[ -n "$need" ] || exit 0
+if ! command -v cargo >/dev/null; then
+  echo "pre-push: Rust is not installed, so the Rust program was not checked here; CI checks it" >&2
+  need=smoke
+fi
+[ "$need" = smoke ] || exec tests/all.sh < /dev/null
 if command -v shellcheck >/dev/null; then
-  (cd "$top" && shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/writers.sh tests/state.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
+  shellcheck -S warning scripts/*.sh tools/*.sh tests/*.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push || exit 1
 fi
-PATH=$PATH:$HOME/.cargo/bin
-if command -v cargo >/dev/null; then   # the smoke test needs the program whatever the push changes; this is quick when it is built
-  (cd "$top" && cargo build --release --locked --manifest-path core/Cargo.toml) || exit 1
-fi
-if [ "$core" = 1 ]; then
-  (cd "$top" && tests/core.sh --shell) || exit 1
-  if command -v cargo >/dev/null; then
-    (cd "$top" && cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings &&
-      cargo test --release --locked --manifest-path core/Cargo.toml && tests/core.sh &&
-      tests/writers.sh < /dev/null && tests/state.sh < /dev/null) || exit 1
-  else echo "pre-push: Rust is not installed, so the Rust program was not checked here; CI checks it" >&2; fi
-fi
-exec "$top/tests/smoke.sh"
+if command -v cargo >/dev/null; then cargo build --release --locked --manifest-path core/Cargo.toml || exit 1; fi   # the smoke test needs the program
+exec tests/smoke.sh

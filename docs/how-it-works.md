@@ -13,7 +13,7 @@ flowchart LR
     RQ --> AN["Analyst<br/>requirement draft"]
     AN --> MP["Check against the project map<br/>objectives, features, rules,<br/>other requirements"]
     MP -->|conflict or replacement| AR["Architect (bounded)<br/>options"]
-    AR --> C{"You confirm<br/>(unattended: the Decider)"}
+    AR --> C{"You confirm<br/>(unattended: the Decider,<br/>only bugs and test findings<br/>without risk)"}
     MP --> C
     C -->|yes| B["Backlog<br/>at the end, or before<br/>the item you name"]
     PL["plan: backlog import<br/>an existing list, or the first goal<br/>of a project with no backlog or map"] --> B
@@ -34,7 +34,7 @@ flowchart TD
     W -->|"reply, nothing left running:<br/>file-lock check, test-change check,<br/>finish, agent closed"| S
     W -.->|"check fails and then passes<br/>unchanged, or hangs (exit 124)"| D
     S -->|"all tasks done: gate"| T["TESTS: Test Validator<br/>proposes test changes, you approve"]
-    T --> V["VERIFY: Verifier<br/>full validations, once"]
+    T --> V["VERIFY: Verifier<br/>the listed checks, once;<br/>a slow one may wait if the risk allows"]
     V -->|fails| D["Diagnostician<br/>cause confirmed where it failed:<br/>product, test or both"]
     D -->|"caused here: fix task<br/>round 3 at high effort,<br/>round 4 after an Architect review,<br/>run twice only if it came and went"| W
     D -->|"already there, not blocking"| RQ["Saved as a request<br/>for add"]
@@ -42,14 +42,16 @@ flowchart TD
     R -->|accepted findings become tasks| W
     R --> DOC["DOCS"]
     DOC --> L["LAND: only when each check passed<br/>on exactly this content; manual, fast-forward<br/>or squash, never pushed;<br/>checkpoint tag lbo/id"]
-    L --> CL["CLOSED: close archives the tasks,<br/>records the result, marks it DONE;<br/>waiting requests listed"]
+    L --> CL["CLOSED: close archives the tasks,<br/>records the result, marks it DONE,<br/>or PARTIAL when a line has no proof;<br/>waiting requests listed"]
+    CL -.->|"checks left for later"| FR["Full run, once for a batch;<br/>listed until each has passed"]
+    FR -.->|"a fault"| RQ
     S -.->|"unattended: a choice the orchestrator<br/>cannot settle from the reply"| DC["Decider<br/>decides from the goals, logged;<br/>a hard limit or a question only<br/>you can answer parks the requirement"]
     DC -.-> S
     DC -.->|"parked: your answer,<br/>then backlog requeue"| B
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 1602342479 -->
+<!-- docs-checked: 1453581680 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -58,6 +60,10 @@ A small item is one Worker task and the Verifier.
 - **Proof at landing.** A requirement lands only when its tasks are done and their work is merged and committed, each listed check has passed
   on exactly the content that lands, only allowed files changed, and you said yes to changed assertions. lbo records the content with every check run,
   so nothing runs twice: a check that passed is asked for again only when a file changed that is not under the project's `docs` paths.
+- **Tests by risk.** A small change can land on its own tests, and a slow suite runs once for several landings. The orchestrator weighs what could be
+  lost or broken; it does not count lines. Checks left for later stay in `status` and `report` until they have passed. What deletes, overwrites or
+  migrates data is tested on fake data before it lands, always, and no test runs on your real files.
+- **Line by line.** Each acceptance line names its proof. A requirement with an unproven line closes as [`PARTIAL`](usage.md#partial), and what depends on it waits.
 - **Serial path (the default).** Tasks run one after another, each by a fresh Worker, in one
   worktree on the requirement's integration branch.
 - **Team path.** Added only when it pays: one bounded Architect call before the first task when
@@ -100,7 +106,7 @@ always run, the Decider only in unattended runs; the rest are switched on by the
 | Docs | Fast | Off until enabled | Changelog and user notes | Code or test changes |
 | Architect | High | Large items, conflicts, open goals, a last fix round | Bounded preparation, conflict rulings, conformance verdict, review of a last-round fix | Code, tests, debugging |
 | Merger | Standard | Parallel path only | Integrates task branches | Guessed conflict fixes, pushes |
-| Decider | Standard, high effort | Unattended runs only | Answers what you would be asked, from the project's goals; every decision is logged | Weakening a guard or a test to pass, deleting data, pushing, changing the skill, replacing your requirements |
+| Decider | Standard, high effort | Unattended runs only | Answers what you would be asked, from the project's goals; every decision is logged as taken in your name | Accepting an idea or work with a risk, weakening a guard or a test to pass, deleting data, pushing, changing the skill, replacing your requirements |
 
 `lbo.sh roles <item>` shows exactly which roles will run for a requirement and why. Switch any
 role per item (`lbo.sh backlog set`), per project (`lbo.sh backlog project`), or globally
@@ -117,7 +123,7 @@ You describe what you want in your own words:
 The Analyst turns it into a technical requirement and checks it against the project map: the
 product goal, its features, the rules that must always hold (security, privacy, performance and
 so on), and every requirement already built or pending. You get back, in plain language, what
-will be built, how you will know it works, what was assumed, at most three questions, and what
+will be built, how you will know it works, what was assumed, at most three questions, where there is a risk what could be lost and how it is tested first, and what
 it affects: requirements that need re-checking, pending ones that need rewording, and anything
 it would replace. Nothing is saved until you confirm, and nothing existing is replaced or
 removed without a separate, explicit yes. Replaced items stay in the history, marked.
@@ -139,9 +145,9 @@ Model names are defaults in `templates/config.json` and can be changed in one pl
 
 Testing is deliberately light until the end: a Worker runs only the test for its own change,
 alone, and its task's check once, with at most six check runs per task. Checks run once; only a
-fix for a failure that comes and goes is checked twice in a row. The full suite and the
+fix for a failure that comes and goes is checked twice in a row. The listed checks and the
 architecture review run once per feature, on the integrated branch, before anything reaches your
-default branch. Nobody reads a log while its check runs: `lbo.sh watch` reports progress in one line.
+default branch; a slow suite may wait and run once for several features when the risk allows it. Nobody reads a log while its check runs: `lbo.sh watch` reports progress in one line.
 
 ## What each part is for
 

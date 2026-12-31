@@ -4,3 +4,10 @@
 # closing is one command, no longer edits by hand
 <   do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE
 >   do: lbo.sh close '{"quota_pct": <n>, "blocked": <n>, "human_stops": <n>, "sessions": <n>}'   (archives the tasks, marks the item DONE)
+# leaving LAND notes the commit that was proven, for the acceptance lines at close
+< {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+< {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+< {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}

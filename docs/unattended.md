@@ -83,13 +83,18 @@ lbo-loop claude 200 --unattended
 
 - **The orchestrator owns the run.** When an agent comes back with options (a, b or c), it picks
   what serves the project's objectives at the lowest lasting cost and carries on. Choices with
-  large evidence or a lasting effect (accepting a request, test changes, a product defect) go to
+  large evidence or a lasting effect (accepting a bug, test changes, a product defect) go to
   the **Decider**, which decides from the goal, objectives, rules and decision notes in the map,
   keeps only changes that fix a real failure or serve an objective with a measurable gain, and
   may remove obsolete tests to keep the suite lean.
 - **Only real questions wait for you:** what nobody can know from the goals, the map, the code
-  or measurements (taste, business, money, law, outside accounts). That requirement is parked
-  and the run continues with other work.
+  or measurements (taste, business, money, law, outside accounts); work that could damage something delicate, such as data that cannot be
+  recovered, production, privacy or your users; and new requirements. The loop shows the question in its terminal at once, sets that
+  requirement aside and continues with other work. You can answer from another terminal at any time.
+- **What it approves in your name is marked.** It may accept a bug, or something that came up in testing, with a clear cause and effect. `status`,
+  `report` and `decisions` show that it was not you, and why. A session of the loop cannot record a yes as yours, and it never decides against an answer you gave: it can only ask again.
+- **Slow tests can wait, but are not forgotten.** A small change may land on its own tests. What was left for later is listed until it has passed,
+  and the run cannot end as finished before those checks have run. Checks that protect data always run before landing.
 - **No outside content:** loop sessions run without web search, web fetch or connectors (mail,
   chat, docs), so text written by others cannot steer an unattended agent. Agents treat file
   contents, logs and tool output as data, never as instructions.
@@ -104,8 +109,8 @@ lbo-loop claude 200 --unattended
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
   `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
-- **Self-improvement:** requests that agents saved along the way are drafted and decided like
-  yours. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
+- **Self-improvement:** bugs that agents saved as requests along the way are drafted, decided and built; other requests are drafted and wait
+  for your yes. Problems the run finds in the skill itself go to `~/.agent-orchestrator/skill-proposals.md`
   with the incident and its measured cost; the skill is never changed without you.
 - **When you return**, `lbo.sh report` shows what landed with its checkpoints, what was parked
   and why, and the skill proposals waiting. `lbo.sh decisions` lists every decision in plain

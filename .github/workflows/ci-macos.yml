@@ -49,5 +49,3 @@ jobs:
         run: tests/writers.sh
       - name: State files stay whole, also when commands overlap or are killed
         run: tests/state.sh
-      - name: Smoke test with the Rust program
-        run: tests/smoke.sh

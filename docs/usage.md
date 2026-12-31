@@ -39,13 +39,16 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `dash` | A live view: the active requirement and gate, tasks, running checks with test counts, quota, questions waiting for you, recent decisions (`q` quits; `--once` for one snapshot) |
 | `graph` | Is the code graph fresh and the hook installed; `graph update` refreshes it (code only), `graph hook` installs the hook |
 | `path`, `projects`, `status`, `report` | This repository's state folder; every project; the board and backlog; finished requirements compared |
-| `request`, `impact`, `accept` | Save a request; show what a change touches, also through a wildcard (`src/** ~ src/a`); put a confirmed draft into the backlog and map. `accept` refuses a draft that would update, replace or remove the requirement being built |
+| `request`, `impact`, `accept` | Save a request; show what a change touches, also through a wildcard (`src/** ~ src/a`); put a confirmed draft into the backlog and map. `accept` refuses a draft that would update, replace or remove the requirement being built, or whose acceptance lines name no proof. `accept <id> --delegated "<why>"` is an agent's yes in your name, only for a bug or something that came up in testing, without risk; it is always shown as such |
 | `backlog import <JSON>` | Add a list of requirements to the backlog: a list of items, or `{"land": ..., "items": [...]}`. Saves nothing when an item is wrong or already there; warns about a missing dependency or requirement text |
-| `backlog set <id> <JSON>`, `backlog project <JSON>` | Change an item's settings (size, tags, roles, checks ...), or the project's (`land`, `roles`, `docs`, [`clean_repo`](setup.md#settings)). `null` removes a setting. Status and results are not set this way |
+| `backlog set <id> <JSON>`, `backlog project <JSON>` | Change an item's settings (size, tags, roles, checks ...), or the project's (`land`, `roles`, `docs`, [`clean_repo`, `has_users`](setup.md#settings)). `null` removes a setting. Status and results are not set this way |
 | `backlog requeue <id>` | Let a `PARKED` or `ROLLED_BACK` requirement start again: back to `PENDING`. Refuses one that was parked after it had landed: `rollback` it first. The next `next` goes on from its earlier work, see there |
-| `next [id]` | Start a requirement: the first that can start, or the one named. Marks it `ACTIVE` and puts it on the board with its base commit, files and checks. Refuses while another is on the board. A step that is running for a later requirement, such as its Analyst, goes on. A requeued requirement continues on its branch, brought up to date with what you have checked out; if the two conflict it starts again and the old work stays on `lbo-old/<id>/`. Its tasks are planned again |
+| `backlog partial <id> "<missing>"` | Mark a `DONE` requirement as `PARTIAL`, because something of it is missing; see [`PARTIAL`](#partial) |
+| `next [id]` | Start a requirement: the first that can start, or the one named. Marks it `ACTIVE` and puts it on the board with its base commit, files and checks. Without an id it passes over one that you have an open question about. Refuses while another is on the board, and an item with neither checks nor an acceptance list. A step that is running for a later requirement, such as its Analyst, goes on. A requeued requirement continues on its branch, brought up to date with what you have checked out; if the two conflict it starts again and the old work stays on `lbo-old/<id>/`. Its tasks are planned again |
 | `tasks <JSON>`, `tasks drop <id>` | Put task rows on the board, or replace unfinished ones; fills in a missing estimate and says which task is too big. Refuses ids that git or a Mac cannot keep apart, and brace lists (`{a,b}`) in write paths. Take an unfinished task off |
 | `feature path <serial or parallel>`, `feature baseline "<test>" ...` | How the active requirement's tasks run; tests that failed before it |
+| `feature defer <check> "<why>"`, `feature check "<command>"` | Leave a slow check of the active requirement for a later full run (`feature defer none` takes it back); add a narrower check. Checks that protect data, and checks that have failed on this content, are never left for later |
+| `deferred` | The checks that landings left for later and that have not passed yet, with the commands that run them. `status` and `report` show them too. `deferred drop <n> "<why>"` is yours alone, for a check that no longer exists |
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
 | `ref <name>` | Print one of the skill's reference files, or the draft format (`ref draft`): agents read their instructions this way, so they need no access to the skill's folder |
@@ -56,10 +59,11 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git`. `--executable <file> ...` at the end makes those files executable, in the commit and in the worktree, also when nothing else changed |
 | `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed or removed assertions and tests that existed before (waits and setup are listed apart, and need no yes; a renamed test file counts as removed); write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
-| `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE` |
+| `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE`, or [`PARTIAL`](#partial) |
 | `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`, then remove its worktrees and branches, except what did not land. `land` refuses until its tasks, checks and changed files are proven, and lists what is missing with the commands that solve it; `clean` removes all worktrees under `wt/`, saved or not. Both can be run again after a stop |
-| `decide`, `decisions` | Log a decision (the orchestrator's, or your answer); show the decision log, questions waiting for you first |
+| `decide`, `decisions` | Log a decision (the orchestrator's, or your answer); show the decision log, questions waiting for you first, and for each decision whether it was yours or taken in your name |
 | `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
+| `set-aside` | Land without the work of a finished parallel task, when `land` names it and you say it is not needed: `set-aside <task>` keeps its branch under `lbo-old/<id>/` |
 | `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed; `--done` only records that you undid it yourself); set the active requirement aside and free the board, with its unfinished work committed on its branches |
 | `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. After a `HALT` is settled: `loop run` |
 | `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given. A time is in seconds since 1970 and within the next 8 days. `--rate-limit`: a real limit came, so the window counts as full; when lbo still saw room, later estimates are raised, once per limit |
@@ -91,6 +95,17 @@ a $20 plan) and correct themselves from recorded actuals.
 For a project with many requirements, run `plan` once, then `next` for each one. Requirements
 you finished before adopting the skill can be recorded as a baseline, so `report` shows the two
 ways of working side by side.
+
+## PARTIAL
+
+Each line of a requirement's acceptance list names its proof: one of its checks, or you (`person`). `close` compares the lines with what
+passed on the content that landed. When one has no proof, the requirement is `PARTIAL`, and `lbo status` lists what is missing. Its code is in your
+branch and `rollback` works, but requirements that depend on it wait. It becomes `DONE` when
+
+- you confirm the line: `lbo decide --by person <id of the line> "<question>" "APPROVE" "<why>"`. Your yes belongs to the text of the line, which the command repeats, or
+- a new requirement that says `"completes": "<id>"` is finished.
+
+This shows that a proof exists, not that it is a good one.
 
 ## Step by step or unattended
 

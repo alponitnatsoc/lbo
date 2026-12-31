@@ -44,6 +44,8 @@ question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
   row). Do not use the runtime's built-in worktree isolation, which puts worktrees in the repo.
 - `lbo.sh diffcheck <id>` fails if the task branch changed anything outside its `writes`, or does
   not exist. A failing task is not merged.
+- A later task can work in the worktree of an earlier one, with that folder's name as its `"wt"`: it commits to that branch,
+  and `diffcheck` then allows the `writes` of both. Merge the branch again afterwards.
 - Dispatch up to `max_parallel` tasks whose estimates together fit the quota headroom, each
   after its own `lbo.sh start <id>`. `start` refuses a task that overlaps a running one, does not fit, or
   passes `max_parallel`: run it later.

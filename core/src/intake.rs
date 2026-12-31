@@ -9,10 +9,13 @@ use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{self, Args};
+use crate::decisions;
 use crate::folders::{Folders, is_plain_name};
-use crate::model::{self, Backlog, Board, Gate, Item, ItemStatus, MapFeature, ProjectMap, Rule, name, or_default, shown};
+use crate::model::{self, Backlog, Board, Decision, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
 use crate::paths::names_checkout;
+use crate::requirement::ACCEPT_FORM;
 use crate::store::{Change, Store};
+use crate::time::Seconds;
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -20,7 +23,7 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
 
 /// Checks run in the requirement's worktree. One that names the main checkout would test the code without the change.
 /// Asked of checks that enter the backlog; those already in it are left as they are.
-fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Failure> {
+pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Failure> {
     for (at, check) in checks.iter().enumerate() {
         if let Some(named) = names_checkout(check, &folders.root) {
             return refuse(format!(
@@ -32,6 +35,42 @@ fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Fa
         }
     }
     Ok(())
+}
+
+/// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself.
+pub fn is_diffcheck(check: &str) -> bool {
+    let word = check.split(' ').next().unwrap_or_default();
+    let rest = if word.ends_with("lbo.sh") { check.split(' ').nth(1).unwrap_or_default() } else { word };
+    rest == "diffcheck"
+}
+
+/// Each acceptance line names what proves it: one of the item's checks, or the person.
+fn check_accept(id: &str, item: &Item) -> Result<(), Failure> {
+    for (at, line) in item.accept_lines().iter().enumerate() {
+        let wrong = match (&line.proof, &line.control) {
+            _ if line.text.trim().is_empty() => "has no text".to_string(),
+            (None, _) => "names no proof".to_string(),
+            (Some(proof), _) if proof != "person" && (is_diffcheck(proof) || !item.checks.contains(proof)) => format!("names a proof that is not one of its checks: {proof}"),
+            (_, None) => "does not say where a user starts it (control)".to_string(),
+            _ => continue,
+        };
+        return refuse(format!("acceptance line {} of {id} {wrong}; nothing was saved. Each line: {ACCEPT_FORM}", at + 1));
+    }
+    Ok(())
+}
+
+/// Whoever could lose data that cannot be recovered shows first, on fake data, that it does not.
+fn check_risk(id: &str, item: &Item) -> Result<(), Failure> {
+    let data_checks = item.data_checks();
+    if let Some(check) = data_checks.iter().find(|check| !item.checks.contains(check)) {
+        return refuse(format!("a data check of {id} is not among its checks: {check}; nothing was saved"));
+    }
+    match item.risk("data_risk") {
+        Some(risk) if !risk.is_empty() && data_checks.is_empty() => refuse(format!(
+            "{id} could lose data ({risk}), but no check shows on fake data that it does not. Name that one in \"checks\" and in \"data_checks\"; nothing was saved"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Saves a request in the person's words under the next free id; `add <id>` turns it into a requirement.
@@ -116,10 +155,11 @@ impl Action {
 
 /// Puts a confirmed draft into the backlog and the map. Replacing or removing a requirement needs an explicit flag.
 pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
-    let (id, confirmed) = match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [id] => (id.to_string(), false),
-        [id, "--confirmed-replace"] => (id.to_string(), true),
-        _ => return refuse("usage: lbo.sh accept <draft-id> [--confirmed-replace]"),
+    let (id, confirmed, delegated) = match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [id] => (id.to_string(), false, None),
+        [id, "--confirmed-replace"] => (id.to_string(), true, None),
+        [id, "--delegated", why] if !why.trim().is_empty() => (id.to_string(), false, Some(why.to_string())),
+        _ => return refuse("usage: lbo.sh accept <draft-id> [--confirmed-replace | --delegated \"<why you may approve it in the person's name>\"]"),
     };
     let store = Store::open(folders)?;
     let path = folders.draft(&format!("{id}.json"));
@@ -147,6 +187,28 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         }
     }
     check_checks(folders, &format!("draft {}", path.display()), &draft.item.checks)?;
+    check_accept(&id, &draft.item)?;
+    check_risk(&id, &draft.item)?;
+    if let Some(completes) = &draft.item.completes {
+        let status = backlog.item(completes).map_or("not in the backlog".to_string(), |item| shown(&item.status.as_ref().map(name)));
+        if status != "PARTIAL" {
+            return refuse(format!("{id} says that it completes {completes}, but {completes} is {status}, not PARTIAL"));
+        }
+        if draft.item.deps.contains(completes) {
+            return refuse(format!("{id} completes {completes}, so it cannot also wait for it: take {completes} out of its deps"));
+        }
+    }
+    let decided = decisions::all(folders)?;
+    match &delegated {
+        Some(_) => refuse_to_delegate(&id, &draft, old.as_ref(), &decided)?,
+        None if args.option("unattended").is_some() && !has_their_yes(folders, &id, &decided) => {
+            return refuse(format!(
+                "nobody is here to confirm {id}, and an unattended session cannot do it for the person. A bug, or something that came up in testing, with a clear cause and effect \
+                 and no risk: lbo.sh accept {id} --delegated \"<why>\". Anything else: lbo.sh decide {id}-accept \"<question>\" \"ASK: <question>\" \"<why>\", and go on with other work{}", args.way_out()
+            ));
+        }
+        None => {}
+    }
     let changed = |effect: &&Effect| matches!(effect.action, Action::Update | Action::Replace | Action::Remove);
     if let Some(effect) = draft.effects.iter().filter(changed).find(|effect| backlog.item(&effect.id).is_some_and(|item| item.status == Some(ItemStatus::Active))) {
         let advice = if effect.action == Action::Update {
@@ -164,10 +226,31 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         return refuse("this draft replaces or removes existing requirements; show the list above to the user and re-run with --confirmed-replace only after they agree");
     }
     let mut map: ProjectMap = model::read_if_there(&folders.map())?.unwrap_or_default();
-    add_to_backlog(&mut backlog, &draft, old, before.as_deref());
+    let now = Seconds::now();
+    let mut change = Change::default();
+    let yes = match &delegated {
+        None => None,
+        Some(why) => {
+            let mut entry = decisions::entry(folders, &Board::read(folders)?, &format!("{id}-accept"), now);
+            entry.req = Some(id.clone());
+            entry.by = Some("orchestrator".to_string());
+            entry.question = Some(format!("Build {id}: {}?", shown(&draft.item.title)));
+            entry.decision = "APPROVE".to_string();
+            entry.why = Some(why.clone());
+            entry.limit = Some("none".to_string());
+            change = change.append(folders.decisions(), &[entry])?;
+            let mut other = Map::new();
+            other.insert("at".to_string(), json!(number(now.0.floor())));
+            Some(Delegated { by: "orchestrator".to_string(), why: why.clone(), other })
+        }
+    };
+    add_to_backlog(&mut backlog, &draft, old, before.as_deref(), yes);
     add_to_map(&mut map, &draft);
-    store.save(Change::default().json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
+    store.save(change.json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
     let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
+    if delegated.is_some() {
+        let _ = writeln!(out, "  approved in the person's name, and recorded as that: status, report and decisions show it with the reason");
+    }
     if let Some(before) = before {
         let _ = writeln!(out, "  placed before {before}; {before} now depends on {id}");
     }
@@ -177,12 +260,49 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     Ok(())
 }
 
-fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, before: Option<&str>) {
+/// What an agent may confirm in the person's name: a bug or something that came up in testing, that can damage nothing.
+fn refuse_to_delegate(id: &str, draft: &Draft, old: Option<&Item>, decided: &[Decision]) -> Result<(), Failure> {
+    let wait = format!("so the person decides. Unattended: lbo.sh decide {id}-accept \"<question>\" \"ASK: <question>\" \"<why>\", and go on with other work");
+    let origin = draft.item.other.get("origin").map(model::text).unwrap_or_default();
+    if !["bug", "testing"].contains(&origin.as_str()) {
+        let origin = if origin.is_empty() { "not stated".to_string() } else { format!("'{origin}'") };
+        return refuse(format!("only a bug, or something that came up in testing, can be approved in the person's name; the origin of {id} is {origin}, {wait}"));
+    }
+    for (field, what) in [("data_risk", "lose data that cannot be recovered"), ("other_risk", "damage production, privacy or users")] {
+        match draft.item.risk(field) {
+            Some(risk) if risk.is_empty() => {}
+            Some(risk) => return refuse(format!("{id} could {what} ({risk}), {wait}")),
+            None => return refuse(format!("the draft does not say in {field} whether {id} could {what} (\"none\", or what), {wait}")),
+        }
+    }
+    if draft.effects.iter().any(|effect| effect.action.ends_a_requirement()) {
+        return refuse(format!("{id} replaces or removes a requirement, {wait}"));
+    }
+    if let Some(what) = old.and_then(|old| loosened(old, &draft.item)) {
+        return refuse(format!("{id} is in the backlog already, and with this draft {what}, {wait}"));
+    }
+    if decisions::is_declined(decided, &format!("{id}-accept")) {
+        return refuse(format!("the person has answered {id}-accept, and it was no yes (lbo.sh decisions); an agent can only ask again, {wait}"));
+    }
+    match decisions::open_questions(decided, id).first() {
+        Some(open) => refuse(format!("{open} waits for the person's own answer (lbo.sh decisions open); go on with other work")),
+        None => Ok(()),
+    }
+}
+
+/// The person's own yes to this draft, `<id>-accept`, given after the draft and its text were last changed.
+fn has_their_yes(folders: &Folders, id: &str, decided: &[Decision]) -> bool {
+    let Some(yes) = decisions::latest(decided, &format!("{id}-accept")).filter(|yes| yes.is_by_person() && yes.is_yes()) else { return false };
+    let given = amount(&yes.at).unwrap_or(0.0);
+    [folders.draft(&format!("{id}.json")), folders.requirement(id)].iter().all(|path| Seconds::modified(path).is_some_and(|changed| changed.0.floor() <= given))
+}
+
+fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, before: Option<&str>, yes: Option<Delegated>) {
     let id = &draft.item.id;
     for item in &mut backlog.items {
         let Some(effect) = draft.effects.iter().find(|effect| effect.id == item.id) else { continue };
         let status = match effect.action {
-            Action::Update if item.is_done() => ItemStatus::Done,
+            Action::Update if item.has_landed() => item.status.clone().unwrap_or(ItemStatus::Done),
             Action::Update => ItemStatus::NeedsUpdate,
             Action::Replace => ItemStatus::Replaced,
             Action::Remove => ItemStatus::Removed,
@@ -196,6 +316,9 @@ fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, befor
     }
     let mut item = draft.item.clone();
     item.before = None;
+    item.delegated = yes;   // never from the draft, which an agent wrote
+    item.missing.clear();
+    item.completed_by = None;
     item.status = Some(ItemStatus::Pending);
     item.method = Some("skill".to_string());
     item.reverify = draft.effects.iter().filter(|effect| effect.action == Action::Reverify).map(|effect| effect.id.clone()).collect();
@@ -264,14 +387,18 @@ fn sort_unique(list: &mut Vec<String>) {
 
 // ---- backlog -------------------------------------------------------------------------------------
 
-const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  requeue <id>";
+const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  partial <id> \"<what is missing>\"  |  requeue <id>";
 
 pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["import", _] if args.option("unattended").is_some() => {
+            refuse("a list of requirements needs the person's yes, and an unattended session cannot give it. Save what came up with lbo.sh request, then add <id>".to_string() + &args.way_out())
+        }
         ["import", given] => import(folders, args::json_input(given)?, out),
-        ["set", id, given] => set_item(folders, id, args::json_input(given)?, out),
+        ["set", id, given] => set_item(folders, id, args::json_input(given)?, args, out),
         ["project", given] => set_project(folders, args::json_input(given)?, out),
-        ["requeue", id] => requeue(folders, id, out),
+        ["partial", id, missing] if !missing.trim().is_empty() => partial(folders, id, missing, out),
+        ["requeue", id] => requeue(folders, id, args, out),
         _ => refuse(BACKLOG_USAGE),
     }
 }
@@ -287,7 +414,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
     }
     backlog.land = given.land.or(backlog.land);
     backlog.other.extend(given.other);
-    check_clean_repo(&backlog)?;
+    check_switches(&backlog)?;
     let count = given.items.len();
     for mut item in given.items {
         let id = item.id.clone();
@@ -322,13 +449,14 @@ fn check_land(land: &str) -> Result<(), Failure> {
 }
 
 /// Anything but true and false would read as off without a word.
-fn check_clean_repo(backlog: &Backlog) -> Result<(), Failure> {
-    if backlog.other.get("clean_repo").is_none_or(Value::is_boolean) { Ok(()) } else { refuse("clean_repo is true or false") }
+fn check_switches(backlog: &Backlog) -> Result<(), Failure> {
+    let wrong = ["clean_repo", "has_users"].into_iter().find(|name| !backlog.other.get(*name).is_none_or(Value::is_boolean));
+    wrong.map_or(Ok(()), |name| refuse(format!("{name} is true or false")))
 }
 
 /// Changes fields of an item; `null` removes one. What lbo itself records is not among them.
-fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
-    let recorded = ["id", "status", "result", "checkpoint", "parked", "rolled_back_at", "by", "before"];
+fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let recorded = ["id", "status", "result", "checkpoint", "parked", "rolled_back_at", "by", "before", "missing", "completed_by", "delegated"];
     if let Some(field) = fields.keys().find(|field| recorded.contains(&field.as_str())) {
         return refuse(format!("'{field}' is recorded by lbo's own commands (next, close, land, park, backlog requeue) and cannot be set"));
     }
@@ -336,17 +464,66 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut S
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
     let changed = fields.keys().cloned().collect::<Vec<_>>().join(", ");
-    let new_checks = fields.contains_key("checks");
-    *item = merge(item, fields, &format!("item {id}"))?;
+    let (new_checks, new_accept) = (fields.contains_key("checks"), fields.contains_key("accept"));
+    let new_risk = fields.contains_key("data_risk") || fields.contains_key("data_checks");
+    let new = merge(item, fields, &format!("item {id}"))?;
     if new_checks {
-        check_checks(folders, id, &item.checks)?;
+        check_checks(folders, id, &new.checks)?;
     }
-    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    // Lines that were there before without a proof are left as they are, until someone changes the list.
+    if new_accept || (new_checks && item.accept_lines().iter().all(|line| line.proof.is_some() && line.control.is_some())) {
+        check_accept(id, &new)?;
+    }
+    if new_risk || new_checks {
+        check_risk(id, &new)?;
+    }
+    if args.option("unattended").is_some() && let Some(what) = loosened(item, &new) {
+        return refuse(format!("{what}: that needs the person's yes, and an unattended session cannot give it{}", args.way_out()));
+    }
+    // The one being built has its checks on the board. What is found out while building must hold for this landing too.
+    let mut change = Change::default();
+    let mut board = Board::read(folders)?;
+    let mut added = Vec::new();
+    if (new_checks || new_risk) && board.active() == Some(id) && item.status == Some(ItemStatus::Active) {
+        let known = |check: &String| item.checks.contains(check) && !new.data_checks().contains(check);
+        added = new.checks.iter().filter(|check| !known(check) && !board.feature.checks.contains(check)).cloned().collect();
+        board.feature.checks.extend(added.iter().cloned());
+        let deferred = board.feature.deferred.len();
+        board.feature.deferred.retain(|check| !new.data_checks().contains(check));
+        if !added.is_empty() || deferred != board.feature.deferred.len() {
+            change = change.json(folders.board(), &board)?;
+        }
+    }
+    *item = new;
+    store.save(change.json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id}: set {changed}");
+    for check in added {
+        let _ = writeln!(out, "  also a check of the work that is going on: {check}");
+    }
     Ok(())
 }
 
-/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo.
+/// What a change takes away of what the person agreed to: a line, its proof by the person, a risk, a check on fake data, the wait for another item.
+fn loosened(old: &Item, new: &Item) -> Option<String> {
+    let lines = new.accept_lines();
+    for line in old.accept_lines() {
+        let Some(now) = lines.iter().find(|now| now.text == line.text) else { return Some(format!("the acceptance line \"{}\" would be gone", line.text)) };
+        if line.proof.as_deref() == Some("person") && now.proof != line.proof {
+            return Some(format!("the person was to confirm \"{}\"", line.text));
+        }
+    }
+    let is_softer = |field: &str| old.risk(field).is_some_and(|risk| !risk.is_empty()) && new.risk(field).is_none_or(|risk| risk.is_empty());
+    if let Some(field) = ["data_risk", "other_risk"].into_iter().find(|field| is_softer(field)) {
+        return Some(format!("{field} would be taken back"));
+    }
+    if let Some(dep) = old.deps.iter().find(|dep| !new.deps.contains(dep)) {
+        return Some(format!("{} would no longer wait for {dep}", old.id));
+    }
+    let kept = new.data_checks();
+    old.data_checks().iter().find(|check| !kept.contains(check)).map(|check| format!("{check} would no longer be a data check"))
+}
+
+/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users.
 fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
     if fields.contains_key("items") {
         return refuse("items are added with lbo.sh accept or lbo.sh backlog import");
@@ -358,7 +535,7 @@ fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) 
     if let Some(land) = &backlog.land {
         check_land(land)?;
     }
-    check_clean_repo(&backlog)?;
+    check_switches(&backlog)?;
     store.save(Change::default().json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "project: set {changed}");
     Ok(())
@@ -373,9 +550,35 @@ fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(old: &T, fields: Map
     model::parse(whole.to_string().as_bytes(), what)
 }
 
-/// A parked or rolled-back item may start again.
-fn requeue(folders: &Folders, id: &str, out: &mut String) -> Result<(), Failure> {
+/// Corrects an item that counts as finished and is not. Nothing is undone; what depends on it waits again.
+fn partial(folders: &Folders, id: &str, missing: &str, out: &mut String) -> Result<(), Failure> {
     let store = Store::open(folders)?;
+    let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
+    let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
+    if !item.has_landed() {
+        return refuse(format!("{id} is {}; only a DONE item can turn out to be PARTIAL", shown(&item.status.as_ref().map(name))));
+    }
+    if item.is_done() {
+        (item.missing, item.completed_by) = (Vec::new(), None); // an earlier gap was closed
+    }
+    let line = (1..).map(|n: usize| format!("{id}-missing-{n}")).find(|line| item.missing.iter().all(|known| known.id != *line)).unwrap_or_default();
+    item.status = Some(ItemStatus::Partial);
+    item.missing.push(Missing { id: line.clone(), text: missing.to_string(), why: None });
+    let waits: Vec<String> = backlog.items.iter().filter(|other| other.status == Some(ItemStatus::Pending) && other.deps.iter().any(|dep| dep == id)).map(|item| item.id.clone()).collect();
+    store.save(Change::default().json(folders.backlog(), &backlog)?)?;
+    let _ = writeln!(out, "{id} PARTIAL, missing {line}: {missing}");
+    if !waits.is_empty() {
+        let _ = writeln!(out, "  these wait for it now: {}", waits.join(" "));
+    }
+    Ok(())
+}
+
+/// A parked or rolled-back item may start again.
+fn requeue(folders: &Folders, id: &str, args: &Args, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    if args.option("unattended").is_some() && let Some(open) = decisions::open_questions(&decisions::all(folders)?, id).first() {
+        return refuse(format!("{open} waits for the person's own answer (lbo.sh decisions open); go on with other work{}", args.way_out()));
+    }
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     let Some(item) = backlog.item_mut(id) else { return refuse(format!("{id} is not in the backlog")) };
     match &item.status {
@@ -408,7 +611,7 @@ pub fn map_seed(folders: &Folders, out: &mut String) -> Result<(), Failure> {
     let feature = |item: &Item| MapFeature {
         id: format!("F-{}", item.id),
         name: item.title.clone(),
-        status: Some(if item.is_done() { "implemented" } else { "planned" }.to_string()),
+        status: Some(if item.has_landed() { "implemented" } else { "planned" }.to_string()),
         reqs: vec![item.id.clone()],
         modules: item.writes.clone(),
         objectives: Vec::new(),

@@ -131,6 +131,9 @@ Run `lbo setup` again after changing model names or roles. How finished work lan
 **Which files are documents.** `lbo backlog project '{"docs": ["CHANGELOG.md", "docs/**"]}'` names them. Every requirement may
 change them, and a change there does not make the checks run again before landing. List only files that no check depends on.
 
+**Does the project have users?** `lbo backlog project '{"has_users": false}'` says that it has none yet, so the agent can leave slow tests for
+later more easily. When nothing is set, it works as if there were users. Checks that protect data are never left for later.
+
 **A repository without agent files.** `lbo backlog project '{"clean_repo": true}'` (off by default; `null` turns it off) keeps
 these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` and `graphify-out`.
 

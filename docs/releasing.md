@@ -19,8 +19,10 @@ packaging/release.sh <version>
 
 It stops at the first failure and says why. Run it again to go on: it skips what is done. In order:
 
-1. Waits for green Linux checks on that commit, then runs the required macOS check: the Rust build, the smoke test, `cargo test`,
-   `clippy`, `tests/core.sh`, `tests/writers.sh` and `tests/state.sh`.
+1. Runs the required macOS check, `tests/all.sh`, unless it has passed in this clone on exactly this content, with the same system and
+   tools, in the last 7 days. Then it needs green Linux checks: those of the merged pull request when they looked at exactly the content
+   of this commit, else it waits for those of the commit itself. A pull request that changed only texts does not count, because
+   its slow tests were left out.
 2. Pushes the tag. The Release workflow creates the GitHub release and adds the Linux files.
 3. Builds, tests and adds the macOS files. The Intel file needs Rosetta to be tested; without it the test says `NOT RUN`.
 4. Checks that the release holds exactly 4 archives and 4 checksums, all matching.
