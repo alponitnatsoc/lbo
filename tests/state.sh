@@ -1697,7 +1697,7 @@ SLOW='test ! -e slow-fault && echo slow suite'
 no_alone() { local -x LBO_LOOP_SESSION=1; no "$@"; }   # in a session that lbo-loop started
 ok_alone() { local -x LBO_LOOP_SESSION=1; ok "$@"; }
 risky() { proving; ok feature check "$SLOW"; ok backlog set R01 '{"data_risk":"none"}'; }   # R01 with a second, slow check that may wait
-later() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands; }   # R01 has landed without it
+landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands; }   # R01 has landed without it
 listed() {   # $1 = yes or no, $2 = text: do status and report have it, in the Rust and in the shell version?
   local x c has
   for x in "$LBO_CORE" ""; do for c in status report; do
@@ -1725,7 +1725,7 @@ t_defer() {   # what may wait for the full run, and what never may
 t_deferred_stays() {   # listed everywhere until it has run and passed on the project's branch; then nowhere
   local how
   for how in $LAND_WAYS; do
-    later $how; [ $how != manual ] || { listed yes "$SLOW  (landed with R01)"; git merge -q lbo/R01/integration; }
+    landed_early $how; [ $how != manual ] || { listed yes "$SLOW  (landed with R01)"; git merge -q lbo/R01/integration; }
     listed yes "NOT PASSED YET"; listed yes "$SLOW  (landed with R01)"; ok deferred; says "has not run on what is there now"; says "lbo.sh brief full verifier"
     # a run that does not have the landing, one that is not in a branch of the project, and one with changes that nobody has committed prove nothing
     git worktree add -q --detach "$S/full" HEAD~1; (cd "$S/full" && "$L" exec x "$SLOW") > /dev/null; listed yes "$SLOW"
@@ -1736,17 +1736,17 @@ t_deferred_stays() {   # listed everywhere until it has run and passed on the pr
   done
 }
 t_deferred_fault() {   # a fault found by the full run is named with its log until it is fixed; failing after a pass on the same content is no pass
-  later ff; put . slow-fault x fault; full_run 1; listed yes "FAILED, log: $S/logs/"; ok deferred; says "lbo.sh request"; no_says "brief full verifier"; no "no deferred check is left to run" brief full verifier
+  landed_early ff; put . slow-fault x fault; full_run 1; listed yes "FAILED, log: $S/logs/"; ok deferred; says "lbo.sh request"; no_says "brief full verifier"; no "no deferred check is left to run" brief full verifier
   git rm -q slow-fault; git commit -qm fixed; listed no "FAILED"; listed yes "$SLOW"; full_run 0; listed no "$SLOW"
-  later ff; full_run 0; jq -c '.rc = 1' <(tail -1 "$S/logs/runs.jsonl") >> "$S/logs/runs.jsonl"; listed yes "FAILED"
+  landed_early ff; full_run 0; jq -c '.rc = 1' <(tail -1 "$S/logs/runs.jsonl") >> "$S/logs/runs.jsonl"; listed yes "FAILED"
 }
 t_deferred_by_later() {   # the same check passing in a later requirement counts once that one has landed
-  later ff; ok next R02; says "NOT PASSED YET"; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["b.x"]}]'; ok wt _int; put "$I" b.x b b; (cd "$I" && "$L" exec c "$SLOW") > /dev/null; listed yes "$SLOW"
+  landed_early ff; ok next R02; says "NOT PASSED YET"; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["b.x"]}]'; ok wt _int; put "$I" b.x b b; (cd "$I" && "$L" exec c "$SLOW") > /dev/null; listed yes "$SLOW"
   edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'; ok exec check-1 "$CHECK"; ok land squash two; listed no "$SLOW"
 }
 t_deferred_ends() {   # undone with its landing, or dropped by the person, and by nobody else
-  local how; for how in "" --reset; do later ff; ok rollback R01 $how; listed no "$SLOW"; done
-  later ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
+  local how; for how in "" --reset; do landed_early ff; ok rollback R01 $how; listed no "$SLOW"; done
+  landed_early ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
   ok deferred drop 1 "the script is gone"; listed no "$SLOW"; is <(tail -1 "$S/decisions.jsonl") '.by == "person" and .why == "the script is gone"'
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass
@@ -1758,14 +1758,14 @@ t_deferred_run_end() {   # an unattended run does not end before the full run, a
   LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true; says "loop: deferred to the full run, not passed yet:"; says "$SLOW"
 }
 t_full_beside() {   # called from the checkout, the full run works in its own folder; a check that hangs there is seen
-  later ff; ok brief full verifier; ok start full verifier; ok exec y 'pwd -P'; says "running in $S/full"
+  landed_early ff; ok brief full verifier; ok start full verifier; ok exec y 'pwd -P'; says "running in $S/full"
   ok exec bg true; ( cd "$S/full" && exec "$L" exec long 'sleep 3' ) > /dev/null & sleep 1; no "still running in full" finish full verifier DONE; ok stale 0; says "CHECKING full/verifier"; LBO_CORE="" ok stale 0; says "CHECKING full/verifier"; wait; ok finish full verifier DONE
 }
 t_unattended_yes() {   # a session of the loop, or one that goes on as an unattended run, cannot say yes as the person
   proving; no_alone "cannot record a yes as --by person" decide --by person R01-files q APPROVE w; no_alone "cannot record a yes as --by owner" decide --by owner R01-files q APPROVE w
   ok_alone decide R01-files q "APPROVE it" "only a fixture"; says "in the person's name, not their own yes"; is <(tail -1 "$S/decisions.jsonl") '.by == "orchestrator"'
   no_alone "only the person can skip" gate skip DOCS; no_alone "needs the person's yes" backlog import '[{"id":"R08","title":"x"}]'
-  later ff; no_alone "only the person can say" rollback R01 --done; proving
+  landed_early ff; no_alone "only the person can say" rollback R01 --done; proving
   # started by hand, without the variable: known by the board, or by the driver among its parents
   ok loop begin claude decide; checks=$((checks + 1)); ! "$L" decide --by person R01-files q APPROVE w > "$T/out" 2>&1 < /dev/null || fail "an unattended board should refuse it"; ok loop mode interactive; ok decide --by person R01-files q APPROVE w
   printf '#!/usr/bin/env bash\n"$@"; exit\n' > "$T/lbo-loop"; chmod +x "$T/lbo-loop"; checks=$((checks + 1)); ! bash "$T/lbo-loop" "$L" decide --by person R01-files q APPROVE w > "$T/out" 2>&1 || fail "a child of the driver should be refused"
