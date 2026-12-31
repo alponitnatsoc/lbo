@@ -70,7 +70,7 @@ the board, the backlog, the map, the decision log and the quota ledger. You neve
 
 | Without the Rust program | Commands |
 |---|---|
-| Refuse to run, change nothing, and say how to install it | `next`, `tasks`, `feature`, `start`, `finish`, `handoff`, `recover`, `gate next`, `gate skip`, `close`, `land`, `park`, `rollback`, `request`, `accept`, `backlog`, `map-seed`, `map-set`, `decide`, `loop`, `usage`, and `lbo-loop` |
+| Refuse to run, change nothing, and say how to install it | `next`, `tasks`, `feature`, `start`, `finish`, `handoff`, `recover`, `gate next`, `gate skip`, `close`, `land`, `park`, `rollback`, `request`, `impact`, `accept`, `backlog`, `map-seed`, `map-set`, `decide`, `loop`, `usage`, and `lbo-loop` |
 | Use a slower shell version | `status`, `report`, `stale` |
 | Work as usual, because they only read the state or do other work | The rest, such as `gate`, `roles`, `watch`, `decisions`, `projects`, `brief`, `exec` and `commit`. `dash` leaves out the quota |
 

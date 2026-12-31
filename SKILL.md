@@ -121,7 +121,7 @@ Five things are never yours to decide, on any path:
 
 1. Read `board.json`. If `loop.status` is `DONE` or `HALT`, report and stop, unless the person asked for `next` (it sets `RUN`). When the person
    has settled a `HALT` and says `resume`: `lbo.sh loop run`, and go on.
-2. Read the quota (section 4). `lbo.sh start` zeroes the ledger once its 5-hour window has passed.
+2. Read the quota (section 4).
 3. Run `lbo.sh recover`, in every mode: running work whose session ended, or that went silent
    past `iteration_timeout_min`, goes back on the board (`PAUSED` with a handoff when it left
    commits: verify and finish it, never redo it). If agents are running in the background, run
@@ -132,7 +132,7 @@ Five things are never yours to decide, on any path:
    follow `references/starting.md` until the tasks are on the board.
 5. Select the next task (serial) or batch (parallel) whose `deps` are `DONE` and that passes the
    quota gate. If work remains but nothing fits: `lbo.sh loop wait` (it finds the reset time),
-   and stop. That is the clean window boundary.
+   and stop.
 6. `lbo.sh wt _int` (serial) or `lbo.sh wt <id>` (parallel), `lbo.sh brief <id>`,
    `lbo.sh start <id>`, then dispatch. If `start` refuses (running already, or a shared
    worktree or write path; exit 75: section 4), do not dispatch.

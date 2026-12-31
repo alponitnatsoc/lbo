@@ -39,12 +39,12 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `dash` | A live view: the active requirement and gate, tasks, running checks with test counts, quota, questions waiting for you, recent decisions (`q` quits; `--once` for one snapshot) |
 | `graph` | Is the code graph fresh and the hook installed; `graph update` refreshes it (code only), `graph hook` installs the hook |
 | `path`, `projects`, `status`, `report` | This repository's state folder; every project; the board and backlog; finished requirements compared |
-| `request`, `impact`, `accept` | Save a request; show what a change touches; put a confirmed draft into the backlog and map |
+| `request`, `impact`, `accept` | Save a request; show what a change touches, also through a wildcard (`src/** ~ src/a`); put a confirmed draft into the backlog and map. `accept` refuses a draft that would update, replace or remove the requirement being built |
 | `backlog import <JSON>` | Add a list of requirements to the backlog: a list of items, or `{"land": ..., "items": [...]}`. Saves nothing when an item is wrong or already there; warns about a missing dependency or requirement text |
 | `backlog set <id> <JSON>`, `backlog project <JSON>` | Change an item's settings (size, tags, roles, checks ...), or the project's (`land`, `roles`, `docs`). `null` removes a setting. Status and results are not set this way |
 | `backlog requeue <id>` | Let a `PARKED` or `ROLLED_BACK` requirement start again: back to `PENDING`. Refuses one that was parked after it had landed: `rollback` it first. The next `next` goes on from its earlier work, see there |
 | `next [id]` | Start a requirement: the first that can start, or the one named. Marks it `ACTIVE` and puts it on the board with its base commit, files and checks. Refuses while another is on the board. A step that is running for a later requirement, such as its Analyst, goes on. A requeued requirement continues on its branch, brought up to date with what you have checked out; if the two conflict it starts again and the old work stays on `lbo-old/<id>/`. Its tasks are planned again |
-| `tasks <JSON>`, `tasks drop <id>` | Put task rows on the board, or replace unfinished ones; fills in a missing estimate and says which task is too big. Take an unfinished task off |
+| `tasks <JSON>`, `tasks drop <id>` | Put task rows on the board, or replace unfinished ones; fills in a missing estimate and says which task is too big. Refuses ids that git or a Mac cannot keep apart, and brace lists (`{a,b}`) in write paths. Take an unfinished task off |
 | `feature path <serial or parallel>`, `feature baseline "<test>" ...` | How the active requirement's tasks run; tests that failed before it |
 | `map-seed`, `map-set`, `coverage`, `roles` | Start or install the project map; objectives against features; which roles run for an item |
 | `wt`, `brief` | Create a task's worktree outside the repository; write the brief an agent works from |
@@ -62,7 +62,7 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `try` | Open an older version in a separate folder to test it: a requirement (`--before`: the version it started from), a tag or any commit. `try --done` removes it |
 | `rollback`, `park` | Undo a landed requirement locally (one revert commit, or `--reset` when nothing came after and it was not pushed; `--done` only records that you undid it yourself); set the active requirement aside and free the board, with its unfinished work committed on its branches |
 | `loop run`, `loop halt`, `loop done`, `loop note` | Set the loop's status, with a note, or only the note. After a `HALT` is settled: `loop run` |
-| `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given (in seconds since 1970). `--rate-limit`: a real limit came while lbo still saw room, so later estimates are raised |
+| `loop wait [time]` | Wait for the usage window; finds the reset time itself when none is given. A time is in seconds since 1970 and within the next 8 days. `--rate-limit`: a real limit came, so the window counts as full; when lbo still saw room, later estimates are raised, once per limit |
 | `loop mode <auto or interactive>`, `loop runtime [name]` | How the board is worked, and by which runtime: a name under `runtimes` in `config.json`. It cannot change while work runs |
 | `g`, `graph-int` | Read-only lookups in the local code graph; build the graph of the integration branch |
 | `usage`, `statusline` | Record or read the 5-hour usage; the Claude Code status line that records it |

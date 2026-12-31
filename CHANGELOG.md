@@ -24,9 +24,12 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   reset; before, the loop could wait for hours in a fresh window, or go on past the limit. Work that runs across a reset counts
   in the new window.
 - After a real rate limit, the estimates are raised by the figure `start` used, not by the ledger alone, which could make them
-  four times too high.
+  four times too high. One limit raises them once: not again when it is reported twice, or when no reset time was known and the
+  next try meets it again.
 - `loop runtime` refuses another runtime while work runs, because that work was then counted on the wrong account.
 - `lbo dash` shows the percentage that `start` uses.
+- `impact` finds overlapping paths (`src/a` with `src/**`) by the same rule as `start`, and shows them as `src/** ~ src/a`; before,
+  it compared them as plain text. It now needs the Rust program. `--files` needs a file.
 
 ### Fixed
 
@@ -43,6 +46,14 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   `LAND` the requirement's own work may use the reserve. Work larger than an empty window is refused with "split it", not "wait".
 - `start` refuses work on the integration branch while the Decider reads changed tests there. Its approval covered test changes
   made meanwhile, which nobody had looked at.
+- `loop wait` refuses a time that is not ahead or more than 8 days away. `loop wait 300` emptied the ledger, so that work started
+  without quota.
+- `accept` refuses a draft whose `update`, `replace` or `remove` effect names the requirement being built, and changes nothing. For
+  `update` it says to park that one first, or to draft again after the close; the others can be accepted after a close or park.
+- `tasks` refuses what git or a Mac cannot keep apart: the ids `integration` and `_int` in any capitals, `..`, an end of `.` or `.lock`,
+  and two ids that differ only in capitals. It also refuses rows on a closed requirement (close it first) and brace lists in write
+  paths (`{a,b}`, `{1..3}`).
+- `start` compares write paths by whole folder names: `src//a.rs` is `src/a.rs`, and `src/a` no longer clashes with `src/ab`.
 
 ## [0.9.0] - 2026-12-30
 
