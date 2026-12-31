@@ -49,7 +49,7 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 1943142732 -->
+<!-- docs-checked: 1206778755 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -153,6 +153,7 @@ default branch. Nobody reads a log while its check runs: `lbo.sh watch` reports 
 | Two sessions pick up the same task, or an agent hangs | Each task is marked running before its agent starts; a second agent on the same task or files is refused, and a task with no activity is flagged as stale |
 | A test run hangs or crawls and the session waits an hour on it | Every check has a kill switch: stopped after 5 minutes with no output or past twice its usual time. A running check is never mistaken for a stuck agent, and `lbo.sh watch` shows its progress without reading logs |
 | Tasks die mid-way when the window runs out | Every task is estimated first and does not start unless it fits the remaining window |
+| One subscription is used up while the other one is idle | `lbo-loop claude codex`: when one has no room, the other goes on from the board; when both are used up, it waits for the first reset |
 | Parallel agents edit the same files | Each task has Allowed Write Paths, its own git worktree, and a scripted check that rejects out-of-bounds changes |
 | Work stalls at the window reset | A loop script waits for the reset and goes on |
 | Status files clutter the repo and the context | All state lives in `~/.agent-orchestrator/`, and only unfinished tasks are ever loaded |
@@ -162,7 +163,7 @@ default branch. Nobody reads a log while its check runs: `lbo.sh watch` reports 
 ```mermaid
 flowchart LR
     CC["Claude Code or Codex<br/>/lbo"] --> O["Orchestrator<br/>SKILL.md, standard tier"]
-    LP["lbo-loop<br/>scripts/loop.sh<br/>one fresh session per step"] --> O
+    LP["lbo-loop<br/>scripts/loop.sh<br/>one fresh session per step,<br/>on Claude Code or Codex"] --> O
     O -->|"lbo: next, tasks, start,<br/>finish, gate, close, decide"| CO["lbo-core (Rust)<br/>checks the change,<br/>one writer at a time"]
     LP -->|"lbo loop: waits, halts"| CO
     CO --> ST[("~/.agent-orchestrator<br/>board, backlog, map,<br/>decisions, quota ledger,<br/>logs, briefs")]

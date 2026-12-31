@@ -1268,7 +1268,7 @@ EOT
     ;;
   recover)
     # Running work whose session has ended, or that shows no activity past iteration_timeout_min, goes back on the
-    # board. A task that left commits or a handoff becomes PAUSED (verify and finish it, do not redo it); else READY.
+    # board. A task that left commits, changed files or a handoff becomes PAUSED (verify and finish it, do not redo it); else READY.
     # --check only reports. The orchestrator runs this at every start-up, interactive or headless.
     s=$(state); b=$s/board.json; lim=$(jq -r '.iteration_timeout_min // 90' "$CFG"); n=0; only=0
     [ "${1:-}" = --check ] && only=1
@@ -1285,11 +1285,19 @@ EOT
         "$0" finish "$id" "$role" READY >/dev/null; echo "recovered $label ($why): READY, dispatch it again"; continue
       fi
       commits=$(git -C "$s/wt/$wtn" log --since="@$st" --format='%h %s' 2>/dev/null | head -5)
-      if [ -n "$commits" ] || [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ]; then
+      # Files it changed and did not commit are only in the worktree: say so, or the next agent starts as if they were not there.
+      changed=$(git -C "$s/wt/$wtn" status --porcelain 2>/dev/null | cut -c4- | head -20 || true)
+      if [ -z "$commits" ] && [ -n "$changed" ] && [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff == null' "$b")" = true ]; then
+        "$0" handoff "$id" "$(jq -n --arg f "$changed" --arg w "$why" '{done: [], files: ($f | split("\n")),
+          next: "Its session ended before it committed. These files in the worktree have its uncommitted changes: read them first (git diff), keep what is right and go on from there.",
+          notes: ["recovered: \($w)"]}')" >/dev/null
+        "$0" finish "$id" PAUSED >/dev/null
+        echo "recovered $label ($why): PAUSED; its uncommitted changes are in the worktree:"; printf '%s\n' "$changed" | sed 's/^/  /'
+      elif [ -n "$commits" ] || [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ]; then
         if [ -n "$commits" ]; then
-          [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ] || "$0" handoff "$id" "$(jq -n --arg c "$commits" --arg w "$why" '{
+          [ "$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .handoff != null' "$b")" = true ] || "$0" handoff "$id" "$(jq -n --arg c "$commits" --arg w "$why" --arg f "$changed" '{
             done: ($c | split("\n")), next: "Its session ended before the result was recorded. Check these commits against done_when and run the task check once: finish DONE if it holds, otherwise continue from them.",
-            notes: ["recovered: \($w)"]}')" >/dev/null
+            files: ($f | split("\n")), notes: (["recovered: \($w)"] + if $f == "" then [] else ["files: changed in the worktree and not committed"] end)}')" >/dev/null
         fi
         "$0" finish "$id" PAUSED >/dev/null
         echo "recovered $label ($why): PAUSED; it left work to verify, not redo:"; printf '%s\n' "${commits:-  (its handoff)}" | sed 's/^/  /'

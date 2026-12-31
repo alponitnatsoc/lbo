@@ -7,6 +7,10 @@ the requirement, each landed requirement leaves a checkpoint, and the run goes o
 is left to start. Loop sessions have no web search, web fetch or connectors, so nothing written
 by outsiders reaches an agent; never try to reach outside content another way.
 
+The loop may run on two runtimes in turn (`loop.sh claude codex`), so the session before yours may have been the other one. The board
+is the truth: do what `recover` and the handoffs say, never repeat a `DONE` task. When nothing fits, run `lbo.sh loop wait` as
+always and stop; the loop decides who goes on. Never start the other runtime yourself.
+
 ## Who decides
 
 Wherever this skill says to ask the user, show them something for a yes, or `HALT` for their

@@ -136,12 +136,18 @@ pub struct Quota {
     /// What runs on this board, for the message.
     running: Vec<Running>,
     reserve: f64,
+    /// The person's own share. Nothing may use it, closing work included.
+    keep: f64,
 }
 
 impl Quota {
     pub fn read(folders: &Folders, board: &Board, config: &Config, runtime: &Runtime, ledger: &Ledger, now: Seconds) -> Result<Quota, Failure> {
         let used = Used::read(folders, runtime, ledger, now)?;
-        Ok(Quota { used, running: running(board), reserve: config.reserve_pct.unwrap_or(10.0) })
+        Ok(Quota { used, running: running(board), reserve: config.reserve_pct.unwrap_or(10.0), keep: runtime.plan.keep_pct.unwrap_or(0.0) })
+    }
+
+    pub fn used(&self) -> &Used {
+        &self.used
     }
 
     /// What new work may still use; below zero when the window is overdrawn. Closing work may use the reserve.
@@ -150,7 +156,7 @@ impl Quota {
     }
 
     fn limit(&self, is_closing: bool) -> f64 {
-        if is_closing { 100.0 } else { 100.0 - self.reserve }
+        if is_closing { 100.0 - self.keep } else { 100.0 - self.keep - self.reserve }
     }
 
     pub fn refuse_past_limit(&self, label: &str, est: f64, is_closing: bool) -> Result<(), Failure> {
@@ -165,6 +171,7 @@ impl Quota {
         let Used { pct, source, .. } = &self.used;
         let hint = if self.running.is_empty() { String::new() } else { format!(" Running here: {}. {IF_ENDED}.", labels(&self.running)) };
         let reserve = if is_closing { "the reserve included".to_string() } else { format!("{}% is the reserve", self.reserve) };
+        let reserve = if self.keep > 0.0 { format!("{reserve}, {}% is kept for the person", self.keep) } else { reserve };
         Err(Failure::new(
             BUSY,
             format!(

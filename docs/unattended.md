@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-> Not yet verified against live sessions: the driver and its watchdog, and `--unattended` runs. Start small.
+> Not yet verified against live sessions: the driver and its watchdog, `--unattended` runs, and the relay. Start small.
 
 From a terminal inside the repository:
 
@@ -24,6 +24,51 @@ Several loops can share one account, each in its own project. When the window ha
 new one; the others go on without waiting again and keep what the first has recorded since.
 
 The driver needs [lbo's Rust program](setup.md#the-rust-program) and does not start without it.
+
+## Use both subscriptions: the relay
+
+Name both runtimes, the preferred one first:
+
+```bash
+caffeinate -is lbo-loop claude codex 200 --unattended
+```
+
+One of them works; the other takes over when it has no room left. There are never two at once on the project.
+
+- **It changes** only between sessions, and only when the one that works
+  - has no room in its 5-hour window: used up to the reserve, or the next step does not fit;
+  - has used up its week (99% or more, because the CLIs round);
+  - does not work: not installed, not logged in, or three failed sessions in a row.
+
+  As long as it has room it stays, also when the preferred one has room again. So the order counts at the start and
+  when the other has to stop.
+- **Work that a limit cut off** goes back on the board first, as `lbo recover` does. The other runtime verifies what was committed,
+  goes on from uncommitted changes in the worktree, and does not repeat what is `DONE`.
+- **When both are used up** it waits for the first reset, of a window or of a week, and goes on. It does not end by itself, even
+  when that is days away. The log says until when; stop it with Ctrl-C if you do not want that.
+- **The usage** is read before each session from the CLIs themselves (`claude -p "/usage"`, `codex app-server`), which costs no tokens.
+  When a figure cannot be read, lbo's own estimates count and the run goes on.
+- **Your own share:** `keep_pct`, per runtime, is left for you, for example 30% of Claude's window and week:
+  `"claude": {"keep_pct": 30, ...}` under `runtimes` in `config.json` ([settings](setup.md#settings)). Your use of the
+  subscription counts like that of lbo: keeping 30% means that lbo starts nothing that would leave less than that free.
+- **With only one of the two** installed and logged in, it works as if you had named only that one.
+
+The log has one line for each change, for example:
+
+```
+loop: claude works now
+loop: codex works now (claude: 100% of its usage window is used)
+loop: waiting until Thu 21:00 (claude: 99% of its week is used; codex: 93% of its usage window is used)
+```
+
+Start one loop per project, not one for each runtime. Both CLIs need [their permissions](#permissions). If a session still works on
+the project, the relay does not start.
+
+## Keep the Mac awake
+
+`caffeinate -is` before the command keeps the Mac from sleeping while the loop runs. It needs the charger, and closing the lid of a
+MacBook still puts it to sleep. When it did sleep, the loop goes on after it wakes: waits follow the clock, so a reset that passed meanwhile is
+noticed within a minute.
 
 ## Let it work through the backlog
 

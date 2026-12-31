@@ -14,8 +14,19 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
   says how to go on. Found in a real project whose requirement texts told agents to build the code graph inside it. What is in
   the checkout, and graphify's hooks, are only a warning in `next`, `land` and `doctor`.
 
+- `loop.sh claude codex` uses two subscriptions in turn: when the 5-hour window or the week of one is used up, or its CLI does not
+  work, the other goes on from the board; when both are used up, the loop waits for the first reset. It reads the real usage of both CLIs
+  before each session, without a model call. Calls with one runtime work as before. Until now an unattended run slept for hours
+  beside a subscription that was not in use.
+- The setting `keep_pct`, per runtime, leaves a share of the usage window (in a relay also of the week) for your own work.
+
 ### Changed
 
+- `recover` names the uncommitted changes that an ended session left in the worktree and marks the task `PAUSED`. It said `READY`, as
+  if nothing had been done.
+- `loop.sh` tells its session who owns the work it starts, so `recover` finds it at once when the session has ended, also where a sandbox
+  hides the processes.
+- `loop.sh` waits by the clock. After the Mac had slept, a wait ended too late by that time.
 - `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
   state folder, without what git ignores there (build output). It ends with an error when the integration branch has commits that did not land.
 - `land` says "nothing to land" and ends well when a requirement needed no commit or was merged by hand, instead of writing an

@@ -1275,6 +1275,126 @@ t_close_lock() {   # close holds the lock while it looks at git: it waits for ot
   done
 }
 
+# ---- relay: two runtimes, one at a time, with stand-ins for both CLIs, for sleep and for the clock ----
+# Each test has a folder $R. The clock is the file $R/clock; only `nap` and the sessions move it. $R/<runtime>.usage holds
+# "<5-hour %> <reset> <week %> <reset>", or `bad` for an answer that nobody can read; $R/<runtime>.out logs it out. Session n
+# runs the lines of $R/do.<n>; without them it ends the run. $R/ran gets a line "<runtime> <clock>" for each session.
+relays=0
+relay_up() {
+  local c; apart; relays=$((relays + 1)); R=$T/relay.$relays; mkdir -p "$R/bin" "$R/claude"
+  echo '{"permissions":{"allow":["Bash"]}}' > "$R/claude/settings.json"
+  NOW=$((($(date +%s) / 60 + 2) * 60)); echo "$NOW" > "$R/clock"; for c in jq git; do ln -s "$(command -v $c)" "$R/bin/$c"; done
+  cat > "$R/bin/claude" <<X
+#!/usr/bin/env bash
+R="$R"; L="$L"
+X
+  cat >> "$R/bin/claude" <<'X'
+me=${0##*/}; u=$(cat "$R/$me.usage" 2>/dev/null)
+case "$1 $2" in
+  "auth status"|"login status") [ ! -e "$R/$me.out" ]; exit ;;
+  "-p /usage")
+    echo claude >> "$R/asked"; [ ! -e "$R/claude.out" ] || u=bad; [ "$u" != bad ] || { echo '{"result":"Total cost: $0"}'; exit; }
+    jq -n --arg u "$u" 'def at: tonumber | gmtime | strftime("%b %d at %I:%M%p (UTC)") | sub("AM"; "am") | sub("PM"; "pm") | gsub(" 0"; " ");
+      ($u | split(" ")) as $u | {result: "You use your subscription\n\nCurrent session: \($u[0])% used · 1m of 5h · resets \($u[1] | at)\nCurrent week (all models): \($u[2])% used · day 7 of 7 · resets \($u[3] | at)\nCurrent week (Opus): 100% used\n"}'; exit ;;
+  "app-server ")
+    echo codex >> "$R/asked"; grep -q rateLimits/read || exit 1
+    echo '{"id":1,"result":{}}'; if [ "$u" = bad ] || [ -e "$R/codex.out" ]; then echo '{"id":2,"error":{"code":-32600}}'; exit; fi
+    read -r a b c d <<< "$u"; echo "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":$a,\"windowDurationMins\":300,\"resetsAt\":$b},\"secondary\":{\"usedPercent\":$c,\"windowDurationMins\":10080,\"resetsAt\":$d}}}}"; exit ;;
+esac
+echo "$me $(cat "$R/clock")" >> "$R/ran"; n=$(grep -c . "$R/ran")
+[ "$("$L" loop runtime)" = "$me" ] || echo "the board names another runtime" >> "$R/ran"
+if [ -e "$R/do.$n" ]; then . "$R/do.$n"; else "$L" loop "done" finished; fi
+X
+  cp "$R/bin/claude" "$R/bin/codex"; chmod +x "$R/bin/claude" "$R/bin/codex"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "$1" >> "%s/naps"\necho $(($(cat "%s/clock") + $1 + ${JUMP:-0})) > "%s/clock"\n' "$R" "$R" "$R" > "$R/nap"; chmod +x "$R/nap"
+  use claude 10; use codex 10
+}
+use() { echo "$2 $((NOW + ${3:-14400})) ${4:-20} $((NOW + ${5:-259200}))" > "$R/$1.usage"; }   # $1 = runtime, $2 = 5-hour %, $3 = seconds to its reset, $4 = week %, $5 = seconds to its reset
+relay() {   # the arguments of loop.sh, then the exit code that is right
+  local want=${*: -1} rc=0; checks=$((checks + 1))
+  env -u LBO_NOW PATH="$R/bin:/usr/bin:/bin:/usr/sbin:/sbin" CLAUDE_CONFIG_DIR="$R/claude" LBO_CMD='' LBO_USAGE_WAIT_S=0 LBO_CLOCK_CMD="cat $R/clock" LBO_SLEEP_CMD="$R/nap" LBO_POLL_S=1 \
+    "$SKILL/scripts/loop.sh" "${@:1:$#-1}" > "$T/out" 2>&1 || rc=$?
+  [ "$rc" = "$want" ] || fail "loop.sh should end with $want, not $rc"
+}
+ran() { same "$1" "$(cut -d' ' -f1 "$R/ran" 2>/dev/null | xargs)" "the runtimes that worked, in order ($(tr '\n' '|' < "$T/out"))"; }
+began() {   # $1 = session, $2 = seconds after the start, not much later
+  local at; at=$(($(sed -n "$1p" "$R/ran" | cut -d' ' -f2) - NOW)); checks=$((checks + 1)); [ "$at" -ge "$2" ] && [ "$at" -le $(($2 + 180)) ] || fail "session $1 began ${at}s after the start, not $2s"
+}
+clock_at() { jq -nr "$NOW + $1 | localtime | strftime(\"%a %H:%M\")"; }
+t_relay_cut_off() {   # a limit in the middle of three tasks: the other runtime goes on from what is there and repeats nothing
+  relay_up; cat > "$R/do.1" <<'X'
+w=$("$L" wt A); "$L" start A; echo half > "$w/a"
+w=$("$L" wt B); "$L" start B; echo done > "$w/b"; git -C "$w" add b; GIT_COMMITTER_DATE="@$(($(cat "$R/clock") + 1)) +0000" git -C "$w" commit -qm "B work"
+read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; exit 1
+X
+  cat > "$R/do.2" <<'X'
+"$L" recover > "$R/again"; cp "$(dirname "$("$L" wt A)")/../board.json" "$R/seen"; "$L" start A; "$L" finish A DONE 3; "$L" loop "done" finished
+X
+  edit board.json '.tasks[2].status = "DONE"'; relay claude codex 5 0; ran "claude codex"
+  says "loop: claude works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: codex works now (claude: 100% of its usage window is used)"
+  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "codex"'
+  is "$R/seen" '.tasks[0].handoff | .files == ["a"] and (.next | test("uncommitted"))'; is "$R/seen" '.tasks[1].handoff.done[0] | test("B work")'
+  same half "$(cat "$S/wt/A/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
+  is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 3'   # what Claude did stays on its account
+}
+t_relay_both_used() {   # both used up: one wait until the first reset, right by the clock also when the Mac slept
+  relay_up; use claude 100 10800; use codex 95 3600; relay claude codex 5 0; ran codex; began 1 3660
+  says "loop: waiting until $(clock_at 3600) (claude: 100% of its usage window is used; codex: 95% of its usage window is used)"
+  same 1 "$(grep -c 'waiting until' "$T/out")" "lines about the wait"; same 60 "$(sort -n "$R/naps" | tail -1)" "the longest sleep"
+  relay_up; use claude 100 10800; use codex 95 3600; JUMP=3700 relay claude codex 5 0; began 1 3760; same 1 "$(grep -c . "$R/naps")" "sleeps when the clock went on meanwhile"
+  relay_up; ledger 95; LBO_NOW=$NOW ok loop wait $((NOW + 3600)); JUMP=3700 relay claude 5 0; ran claude; began 1 3760; says "the claude usage window has reset"   # one runtime
+}
+t_relay_week() {   # a used-up week counts although the 5-hour window is free
+  relay_up; use claude 5 14400 99; relay claude codex 5 0; ran codex; says "codex works now (claude: 99% of its week is used)"
+  relay_up; use claude 5 14400 98; relay claude codex 5 0; ran claude
+  relay_up; use claude 5 14400 100 172800; use codex 5 14400 100 90000; relay claude codex 5 0; ran codex; began 1 90060; says "loop: waiting until $(clock_at 90000)"
+}
+t_relay_unreadable() {   # without a figure the ledger counts, and nothing stops
+  relay_up; echo bad > "$R/claude.usage"; echo bad > "$R/codex.usage"; relay claude codex 5 0; ran claude; says "loop: claude does not say its usage"
+  relay_up; echo bad > "$R/claude.usage"; ledger 95; relay claude codex 5 0; ran codex; says "claude: 95% of its usage window is used"
+  # shellcheck disable=SC2016
+  relay_up; echo bad > "$R/claude.usage"; echo bad > "$R/codex.usage"; echo '"$L" loop wait --rate-limit; exit 1' | tee "$R/do.1" > "$R/do.2"   # limits without a time
+  relay claude codex 5 0; ran "claude codex codex"; began 3 960
+}
+t_relay_missing() {   # one CLI not installed or logged out: the other works as if it were alone
+  relay_up; rm "${R:?}/bin/codex"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not installed"; same 1 "$(grep -c 'waiting until' "$T/out")" "waits"
+  relay_up; : > "$R/codex.out"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not logged in"
+  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed)"
+  # shellcheck disable=SC2016
+  relay_up; echo ': > "$R/claude.out"' > "$R/do.1"; relay claude codex 5 0; ran "claude codex"; says "codex works now (claude: is not logged in)"
+  relay_up; : > "$R/codex.out"; : > "$R/claude.out"; relay claude codex 5 1; ran ""; says "no runtime can work"; is "$S/board.json" '.loop.status == "HALT"'
+  rm "${R:?}/claude.out"; relay claude codex 5 0; ran claude   # the next run clears that halt
+}
+t_relay_failing() {   # a CLI that fails three times gives way; when both do, the run halts
+  local n
+  relay_up; echo 'exit 1' | tee "$R/do.1" "$R/do.2" > "$R/do.3"; relay claude codex 9 0; ran "claude claude claude codex"; says "codex works now (claude: its last 3 sessions failed)"
+  relay_up; for n in 1 2 3 4 5 6; do echo 'exit 1' > "$R/do.$n"; done; relay claude codex 9 1; ran "claude claude claude codex codex codex"; says "loop: halted"
+  relay_up; rm "${R:?}/bin/codex"; for n in 1 2 3; do echo 'exit 1' > "$R/do.$n"; done; relay claude codex 9 1; ran "claude claude claude"
+}
+t_relay_stays() {   # a runtime with room keeps the work, also when the preferred one has room again
+  relay_up; use claude 95 3600; local n
+  for n in 1 2 3; do printf '%s\n' "\"\$L\" loop note $n; echo $((NOW + n * 3000)) > \"\$R/clock\"; echo \"0 $((NOW + 18000 + n * 3000)) 20 $((NOW + 259200))\" > \"\$R/claude.usage\"" > "$R/do.$n"; done
+  echo "echo \"93 $((NOW + 14400)) 20 $((NOW + 259200))\" > \"\$R/codex.usage\"" >> "$R/do.3"
+  relay claude codex 9 0; ran "codex codex codex claude"; same 2 "$(grep -c 'works now' "$T/out")" "lines about a change"
+  # shellcheck disable=SC2016
+  relay_up; use claude 85 3600; use codex 85 7200; echo '"$L" loop wait' | tee "$R/do.1" > "$R/do.2"   # a step that fits neither is not handed to and fro
+  relay claude codex 9 0; ran "claude codex claude"; began 3 3660
+  relay_up; relay codex claude 5 0; ran codex; relay_up; relay claude 5 0; ran claude; same no "$([ -e "$R/asked" ] && echo yes || echo no)" "a loop with one runtime asked for the usage"
+}
+t_relay_keep() {   # keep_pct is the person's own share: of the window for all work, closing included, and of the week
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 61; relay claude codex 5 0; ran codex
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 59; relay claude codex 5 0; ran claude
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 5 14400 69; relay claude codex 5 0; ran codex; says "69% of its week"
+  apart; setting '.runtimes.claude.keep_pct = 30'; ledger 57; later A; says "limit 60%"; says "30% is kept for the person"; ledger 56; ok start A; ok finish A DONE
+  edit board.json '.feature.gate = "VERIFY"'; ledger 69; ok start gate verifier; ok finish gate verifier DONE; ledger 70; later gate verifier; says "limit 70%"
+}
+t_relay_alone() {   # never next to a session that works on the project: not at the start, and not at a change
+  relay_up; LBO_OWNER_PID=$$ ok start A; relay codex claude 5 2; ran ""; says "another session still works"; is "$S/board.json" '.loop.runtime != "codex"'
+  ok loop relay "claude@$(($(date +%s) + 3600)):full" codex; says "wait 9"; says "codex can take over when the work that another session runs here has ended"; is "$S/board.json" '(.loop.runtime // "claude") == "claude" and .loop.status == "WAIT"'
+  no "unknown runtime" loop relay nobody; relay claude claude 2; says "two different runtimes"
+}
+
 ran=0
 for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do
   [ "${ONLY:-$t}" = "$t" ] || continue
