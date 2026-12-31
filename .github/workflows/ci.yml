@@ -43,14 +43,15 @@ jobs:
         with:
           fetch-depth: 0
       # A pull request that changes only texts which none of these tests reads needs none of them; the smoke test reads the texts.
-      # Everything runs when that is not certain, and always on main and for a tag. packaging/release.sh counts on that.
+      # Everything runs when that is not certain, for a pull request into another branch than main (it can be pointed at main
+      # later, and then nothing runs again), and always on main and for a tag. packaging/release.sh counts on that.
       - name: Does this change more than texts?
         id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           full=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && tests/text-only.sh "$BASE" "$GITHUB_SHA"; then full=false; fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && tests/text-only.sh "$BASE" "$GITHUB_SHA"; then full=false; fi
           echo "full=$full" | tee -a "$GITHUB_OUTPUT"
       - if: steps.scope.outputs.full != 'false'
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy

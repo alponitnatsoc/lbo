@@ -29,7 +29,10 @@ BREW
 printf '#!/bin/sh\necho Darwin; [ "$1" = -s ] || echo "${SYSTEM:-1}"\n' > "$T/bin/uname"; printf '#!/bin/sh\n' > "$T/bin/shellcheck"
 printf '#!/bin/sh\n[ "$1" != --version ] || exit 0; echo "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
 printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [ "${TEST_FAIL:-}" != "$n" ]\n' |
-  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/writers.sh" > "$T/r/tests/state.sh"
+  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" > "$T/r/tests/writers.sh"
+# HOLD: it waits, and then fails. SWITCH: meanwhile somebody checks out another commit
+{ echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
+  echo '[ -z "${SWITCH:-}" ] || git switch -q --detach HEAD~1'; tail -1 "$T/r/tests/smoke.sh"; } > "$T/r/tests/state.sh"
 printf '#!/bin/sh\n' > "$T/r/packaging/build-core.sh"
 printf '#!/bin/sh\necho "files $1" >> "$LOG"\n' > "$T/r/packaging/release-files.sh"
 printf '#!/bin/sh\necho "version $1" > "$2/Formula/lbo.rb"\n' > "$T/r/packaging/homebrew/bump.sh"
@@ -80,6 +83,14 @@ tests/all.sh > "$T/out" 2>&1 && passed || fail "all.sh should pass"
 git commit -q --allow-empty -m "same content"; passed || fail "another commit with the same content should count"; first=$(git rev-parse HEAD)
 echo x >> scripts/a.sh; git commit -qam other; passed && fail "a pass on other content counts"; passed "$first" && fail "a pass counts although the checkout has other content"
 
+# Two runs at once: the one that fails also takes back what the other wrote down meanwhile
+hold() { rm -f "$T/waits" "$T/go"; HOLD=1 tests/all.sh --again > "$T/held" 2>&1 & held=$!; for _ in $(seq 100); do [ ! -e "$T/waits" ] || return 0; sleep 0.1; done; fail "the held run did not get to its last test"; }
+for how in fails stopped; do
+  hold; tests/all.sh --again > "$T/out" 2>&1 && passed || fail "the second run should pass"
+  if [ $how = fails ]; then touch "$T/go"; else kill -TERM $held; touch "$T/go"; fi
+  wait $held && fail "the held run should end with a failure"; passed && fail "a run that $how should take back a pass from meanwhile"
+done
+
 # ---- the hook: everything for a change, the smoke test for texts, nothing for what has passed ------------------------------------------------
 zero=0000000000000000000000000000000000000000; base=$(git rev-parse HEAD~1)
 hook() { : > "$LOG"; echo "refs/heads/x $1 refs/heads/x $2" | .githooks/pre-push > "$T/out" 2>&1; }
@@ -90,6 +101,11 @@ passed && fail "the smoke test alone is no full pass"
 TEST_FAIL=smoke hook HEAD "$(git rev-parse HEAD~1)" && fail "a failing smoke test should stop the push"
 hook HEAD "$base" && ran || fail "a script and a text need every check"
 git commit -q --allow-empty -m "same again"; echo y >> scripts/a.sh; git commit -qam code; hook HEAD "$zero" && ran || fail "a new branch is compared with main"
+git branch -q other HEAD~1; hook "$(git rev-parse other)" "$base" && fail "a branch that is not checked out was not tested, and should not be pushed"; grep -q "is not what is checked out" "$T/out" && ! grep -q '^check' "$LOG" || fail "it should say why"; git branch -qD other
+# In a real push, git puts its own folder first in PATH: a pass from the terminal counts there, and the reverse
+push() { : > "$LOG"; git -c core.hooksPath=.githooks push -q origin "HEAD:refs/heads/$1" > "$T/out" 2>&1 || fail "the push of $1"; }
+echo p >> scripts/a.sh; git commit -qam "for a push"; tests/all.sh > "$T/out" 2>&1; passed || fail "all.sh should pass"; push one; ! grep -q '^check' "$LOG" || fail "a pass from the terminal does not count in the hook of a push"
+echo q >> scripts/a.sh; git commit -qam "for another"; push two; ran || fail "the hook should run the checks"; passed || fail "a pass from the hook of a push does not count in the terminal"; git push -q --no-verify origin :one :two
 hook "$zero" "$base" && ! grep -q '^check' "$LOG" || fail "a deletion needs no check"
 
 # ---- texts only? In doubt: no ------------------------------------------------------------------------------------------------------------
@@ -100,6 +116,13 @@ for b in "" "$zero" nope 1234567890123456789012345678901234567890 HEAD; do texts
 b=$(at); git mv scripts/a.sh docs/b.md; git commit -qm moved; texts "$b" HEAD && fail "a script that became a text is a change of a script"
 b=$(at); echo ':' > docs/run.sh; git add .; git commit -qm "a script in docs"; texts "$b" HEAD && fail "a script under docs is no text"
 b=$(at); echo ':' > "docs/ñ.md"; git add .; git commit -qm "a name git quotes"; texts "$b" HEAD && fail "a name that git quotes is not certain"
+git reset -q --hard origin/main
+
+# The step of ci.yml that asks this, as it stands there
+awk '/^        id: scope/ { on = 1 } on && /^      - / { exit } on && run { print substr($0, 11) } /run: \|/ { run = on }' "$top/.github/workflows/ci.yml" > "$T/scope"
+b=$(at); echo z >> docs/a.md; git commit -qam texts; scope() { GITHUB_EVENT_NAME=$1 GITHUB_BASE_REF=$2 GITHUB_SHA=$(at) GITHUB_OUTPUT=/dev/null BASE=$b bash -e "$T/scope" | tail -1; }
+[ "$(scope pull_request main)" = full=false ] || fail "texts only, into main: the slow tests can be left out"
+[ "$(scope pull_request feature)" = full=true ] && [ "$(scope push "")" = full=true ] || fail "into another branch, and on main, everything runs"
 git reset -q --hard origin/main
 
 # ---- the checks of the merged pull request count for main when they looked at exactly its content ------------------------------------------
@@ -119,6 +142,10 @@ not_taken "a check failed on main" failure "is not green"
 git fetch -q
 git commit -q --allow-empty -m ahead; run 1.2.3 --check && fail "a commit that is not on main should be refused"; git reset -q --hard origin/main
 
+# What is tagged and built is what the checks looked at
+echo x >> scripts/a.sh; git update-index --assume-unchanged scripts/a.sh; run 1.2.3 && fail "a change that git overlooks should stop it"; grep -q "exactly this content" "$T/out" && [ -z "$(tag)" ] || fail "a change that git overlooks: a tag was pushed"
+git update-index --no-assume-unchanged scripts/a.sh; git checkout -q scripts/a.sh
+rm .git/lbo-checks-passed; SWITCH=1 run 1.2.3 && fail "a checkout that moved to another commit while the checks ran should stop it"; [ -z "$(tag)" ] || fail "the checkout moved: a tag was pushed"; git switch -q main
 CHECKS=running BREW_FAIL=1 run 1.2.3 && fail "a formula that fails should stop it"
 grep -q "green on $pr" "$T/out" || fail "the checks of the merged pull request should count"
 grep -q '^brew test' "$LOG" || fail "it should have got as far as testing the formula"

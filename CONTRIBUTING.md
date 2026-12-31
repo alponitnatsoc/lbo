@@ -38,6 +38,7 @@ grants. Before opening a pull request:
 - Turn on the pre-push check once after cloning: `git config core.hooksPath .githooks`. It runs
   `tests/all.sh` before every push. For a push that changes only texts it runs just ShellCheck (when installed) and `tests/smoke.sh`, after
   building the Rust program. `tests/text-only.sh` decides what counts as a text; when it is not certain, everything runs.
+  It checks what is checked out, so it refuses to push another branch or tag.
 - `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, after a Rust build; the Rust program
   with `clippy`, `cargo test`, `tests/core.sh`, `tests/writers.sh` and `tests/state.sh`; ShellCheck
   at warning level; and a check that the version in `SKILL.md`, the changelog, the README and the tag agree. It warns when the Homebrew tap still serves an older version.

@@ -71,7 +71,7 @@ if [ -z "$tagged" ]; then
   step "checks on this Mac"   # first, because GitHub works on its own meanwhile
   tests/all.sh > "$T/checks.log" 2>&1 || { tail -60 "$T/checks.log" >&2; die "a check failed; nothing was published"; }
   tail -1 "$T/checks.log"
-  [ -z "$(git status --porcelain)" ] || die "the checks changed files in this checkout"
+  tests/all.sh --passed "$head" || die "the checks did not run on exactly this content: this checkout changed meanwhile, or has a change that git was told to overlook; nothing was published"
   step "checks on GitHub (Linux)"
   linux=("Smoke test" "ShellCheck" "Rust program" "Release consistency"); pr=$(same_content "$head")
   if [ -n "$pr" ] && all_green "$repo" "$pr" "$head" "${linux[@]}"; then echo "green on $pr, the merged pull request, which has exactly the same content"
@@ -84,7 +84,8 @@ fi
 step "macOS files"
 i=0; until gh release view "v$v" --repo "$repo" >/dev/null 2>&1; do   # the Release workflow creates it
   i=$((i + 1)); [ "$i" -lt "$tries" ] || die "GitHub has not created the release v$v; see its Release workflow"; sleep "$wait_s"; done
-packaging/build-core.sh "$T/dist" > "$T/build.log" 2>&1 || { tail -20 "$T/build.log" >&2; die "the macOS build failed"; }
+as_tagged() { tests/all.sh --unchanged "$head" || die "this checkout does not have exactly the content of v$v, and the macOS files must be built from that. Check it out, with no changes, and run this again"; }
+as_tagged; packaging/build-core.sh "$T/dist" > "$T/build.log" 2>&1 || { tail -20 "$T/build.log" >&2; die "the macOS build failed"; }; as_tagged
 packaging/release-files.sh test "$T/dist"
 packaging/release-files.sh upload "$v" "$T/dist"
 step "all 8 files"
