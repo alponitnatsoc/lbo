@@ -17,7 +17,7 @@ requirement that is in progress needs one more run of its checks before it can l
   assertions. The refusal lists what is
   missing and the commands that solve it; `gate` shows it beforehand. Files under the project's `docs` paths are always allowed and
   make no check run again. A yes for other files, or for tests that failed before too, is recorded as decision `<id>-files` or
-  `<id>-checks`. Found in an audit of a real project, where `land` looked at none of this.
+  `<id>-checks`. Before, `land` looked at none of this.
 - `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`, and the
   files in the allowed paths that the check itself made or changed. The Verifier's
   brief leaves out checks that have passed on exactly this content.
@@ -28,7 +28,7 @@ requirement that is in progress needs one more run of its checks before it can l
 - The setting `keep_pct`, per runtime, leaves a share of the usage window (in a relay also of the week) for your own work.
 - The project setting `clean_repo` (off by default) keeps the files of coding agents out of the repository: `land` refuses a
   requirement that adds or changes `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` or `graphify-out`, in any folder, and
-  says how to go on. Found in a real project whose requirement texts told agents to build the code graph inside it.
+  says how to go on. In real use, requirement texts had told agents to build the code graph inside the repository.
 - Commands for the edits agents made by hand: `next` starts a requirement, `tasks` puts task rows on the board, `feature` records
   how its tasks run and which tests failed before it, `handoff` stores a stopped agent's note, `close` archives the tasks and
   records the result, `loop` sets the loop's status, mode and runtime, and `backlog import`, `set`, `project` and `requeue` change
@@ -213,7 +213,7 @@ runs after a `cd`, and nobody is there to answer.
   sessions use, the skill link and the install path, and prints the ones that are missing before
   any session starts.
 - `rollback --reset` refuses a requirement that was already pushed; the default revert still works.
-- `testdiff` forgot approvals: on Luma's R19 two sessions in a row sent the same 27 lines to the
+- `testdiff` forgot approvals: in a real run two sessions in a row sent the same 27 lines to the
   Decider, and landing would have asked again. Lines covered by decision `<feature>-testdiff` are no
   longer listed; lines changed after it are.
 - The decision log saved a heading of the Decider's file as the reason. It now saves the first
@@ -414,8 +414,7 @@ Until now `loop.sh` stopped at the first decision that needed them, which `repor
 ### Removed
 
 - The advice to turn on XCTest's per-test time limit (120 s). The `exec` kill switch already
-  stops a hung check, and a fixed limit can fail a slow but healthy UI test: one project has a
-  107 s test. Kept after the same review, because each one is cheap and measurable: `ORPHAN`
+  stops a hung check, and a fixed limit can fail a slow but healthy UI test. Kept after the same review, because each one is cheap and measurable: `ORPHAN`
   (script output only), the Test Validator's `SLOW` label (the suite time before and after is
   in `logs/durations.json`), and `check_runs_max` (runs per task are in `logs/runs.jsonl`).
 
@@ -600,7 +599,7 @@ retry repeated the work. Over an hour went on about eleven check runs and on rea
 
 ## [0.4.2] - 2026-12-29
 
-Changes from the first requirement where a verification gate failed repeatedly on a real project.
+Changes from the first requirement where a verification gate failed repeatedly in real use.
 
 ### Added
 

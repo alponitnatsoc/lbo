@@ -78,7 +78,7 @@ the requirement needs them.
 
 ## Limits today
 
-- Used so far on one real project: interactively in Claude Code, and in short unattended runs on copies of it, with Claude Code and with
+- Used so far on a small scale: interactively in Claude Code, and in short unattended runs with Claude Code and with
   Codex. **Not yet verified in live sessions:** two subscriptions in turn, proof at landing, and parallel tasks.
 - One requirement at a time per project.
 - Claude Code on a Team plan or an API key gives no automatic usage reading: enter it yourself

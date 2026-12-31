@@ -13,11 +13,11 @@ changed as a side effect.
 
 ```json
 {"goal": "what the product is for, in two sentences",
- "objectives": [{"id": "O1", "name": "Consolidate every source into one library", "text": "the full statement",
+ "objectives": [{"id": "O1", "name": "Let a customer order without an account", "text": "the full statement",
                  "status": "active | deferred"}],
- "flows": [{"id": "U1", "name": "Import photos from a folder", "features": ["F-R01"]}],
+ "flows": [{"id": "U1", "name": "Place an order", "features": ["F-R01"]}],
  "features": [{"id": "F-R01", "name": "", "status": "implemented | planned | replaced | removed",
-               "reqs": ["R01"], "modules": ["App/Storage.swift"], "objectives": ["O1"]}],
+               "reqs": ["R01"], "modules": ["src/orders.ts"], "objectives": ["O1"]}],
  "nfr": [{"id": "N1", "kind": "security | privacy | performance | scalability | maintainability | accessibility",
           "rule": "no network access", "reqs": ["R02"]}],
  "links": [{"from": "R05", "to": "R03", "type": "depends | extends | conflicts | replaces"}]}
@@ -98,7 +98,7 @@ the id of the requirement that replaced them, so the history of what the product
 ## Non-functional requirements
 
 A request such as "it must be faster", "nobody else should see my data", or "it should keep
-working with 100,000 photos" is a requirement of `"type": "nfr"`. The Analyst writes it as a
+working with 100,000 orders" is a requirement of `"type": "nfr"`. The Analyst writes it as a
 rule in `map.nfr` with a measurable check where one is possible, tags the item with the kind
 (`security`, `performance`), and lists as `reverify` every finished requirement the rule now
 applies to. The tag switches on the matching reviewer for that item.
