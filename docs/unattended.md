@@ -2,7 +2,8 @@
 
 [Back to the README](../README.md)
 
-> Not yet verified against live sessions: the driver and its watchdog, and `--unattended` runs. Start small.
+> The driver and `--unattended` have done only short live runs, of two requirements each. The relay, and stopping a hung session, are not
+> yet verified against live sessions. Start small.
 
 From a terminal inside the repository:
 
@@ -15,6 +16,60 @@ and goes on. A session that hangs is stopped: when
 its task shows no activity for `stale_minutes`, or when it passes `iteration_timeout_min`. A
 check that hangs inside it is stopped sooner by `exec` itself. The
 next session recovers the task.
+
+Claude Code by itself stops background work 10 minutes after a session's last turn, which would cut off a longer test run.
+The driver raises that to the session's own limit, `iteration_timeout_min`. To choose another value, set
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (milliseconds) before you start it.
+
+Several loops can share one account, each in its own project. When the window has reset, the first to wake starts the
+new one; the others go on without waiting again and keep what the first has recorded since.
+
+The driver needs [lbo's Rust program](setup.md#the-rust-program) and does not start without it.
+
+## Use both subscriptions: the relay
+
+Name both runtimes, the preferred one first:
+
+```bash
+caffeinate -is lbo-loop claude codex 200 --unattended
+```
+
+One of them works; the other takes over when it has no room left. There are never two at once on the project.
+
+- **It changes** only between sessions, and only when the one that works
+  - has no room in its 5-hour window: used up to the reserve, or the next step does not fit;
+  - has used up its week (99% or more, because the CLIs round);
+  - does not work: not installed, not logged in, or three failed sessions in a row.
+
+  As long as it has room it stays, also when the preferred one has room again. So the order counts at the start and
+  when the other has to stop.
+- **Work that a limit cut off** goes back on the board first, as `lbo recover` does. The other runtime verifies what was committed,
+  goes on from uncommitted changes in the worktree, and repeats neither what is `DONE` nor a check that passed on the same content.
+- **When both are used up** it waits for the first reset, of a window or of a week, and goes on. It does not end by itself, even
+  when that is days away. The log says until when; stop it with Ctrl-C if you do not want that.
+- **The usage** is read before each session from the CLIs themselves (`claude -p "/usage"`, `codex app-server`), which costs no tokens.
+  When a figure cannot be read, lbo's own estimates count and the run goes on.
+- **Your own share:** `keep_pct`, per runtime, is left for you, for example 30% of Claude's window and week:
+  `"claude": {"keep_pct": 30, ...}` under `runtimes` in `config.json` ([settings](setup.md#settings)). Your use of the
+  subscription counts like that of lbo: keeping 30% means that lbo starts nothing that would leave less than that free.
+- **With only one of the two** installed and logged in, it works as if you had named only that one.
+
+The log has one line for each change, for example:
+
+```
+loop: claude works now
+loop: codex works now (claude: 100% of its usage window is used)
+loop: waiting until Thu 21:00 (claude: 99% of its week is used; codex: 93% of its usage window is used)
+```
+
+Start one loop per project, not one for each runtime. Both CLIs need [their permissions](#permissions). If a session still works on
+the project, the relay does not start.
+
+## Keep the Mac awake
+
+`caffeinate -is` before the command keeps the Mac from sleeping while the loop runs. It needs the charger, and closing the lid of a
+MacBook still puts it to sleep. When it did sleep, the loop goes on after it wakes: waits follow the clock, so a reset that passed meanwhile is
+noticed within a minute.
 
 ## Let it work through the backlog
 
@@ -41,7 +96,11 @@ lbo-loop claude 200 --unattended
 - **Hard limits it never crosses:** weakening a guard, loosening a test so a failing check
   passes, deleting data, pushing, changing the skill, replacing or removing your requirements,
   changing the map's goals or rules. A requirement that needs one is **parked** for you (its work
-  is kept on its branch), and the run moves to the next one that does not depend on it.
+  is kept on its branches), and the run moves to the next one that does not depend on it.
+- **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo.sh report` names the
+  command. Agents never try it in another form. Only a refused write to git or to lbo's own state halts the run.
+- **Only proven work lands:** a requirement whose checks, tasks or changed files are [not proven](how-it-works.md) is not landed.
+  When that cannot be solved, it is parked.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
   `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.
@@ -52,10 +111,12 @@ lbo-loop claude 200 --unattended
   and why, and the skill proposals waiting. `lbo.sh decisions` lists every decision in plain
   words: questions waiting for you first, then each requirement's decisions (question, choice,
   why, where the detail is) with its checkpoint and the command to undo it. Answer a waiting
-  question with `lbo.sh decide --by person <id> ...`.
+  question with `lbo.sh decide --by person <id> ...`, then let a parked requirement start again with
+  `lbo.sh backlog requeue <id>`, and start `lbo-loop` again. Do not open an interactive session on the project while the
+  loop runs: the loop would then stop at questions instead of deciding.
 
-It needs a project map with objectives, and `land` set to `squash` or `ff` at the top of
-`backlog.json`. Try it on two small requirements first and read `decisions.jsonl`.
+It needs a project map with objectives, and `squash` or `ff` landing:
+`lbo.sh backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
 
 ## Permissions
 
@@ -65,11 +126,21 @@ Headless sessions cannot answer permission prompts. For Claude
 Code, add rules for `lbo.sh` to `permissions.allow` in your settings first. Rules match the path
 as typed, so `lbo.sh` needs two: one for the skill link (`~/.claude/skills/lbo/scripts/lbo.sh`)
 and one for where the skill is installed. Every check runs through `lbo.sh exec` and every commit
-through `lbo.sh commit`, so neither needs a rule of its own. `loop.sh` checks for both `lbo.sh`
+through `lbo.sh commit`, which can also make a file executable, so none of these needs a rule of its own. `loop.sh` checks for both `lbo.sh`
 rules before starting and prints the exact lines to add. Claude Code loop sessions cannot edit
 the skill's own folder, even when your settings allow the directory it is in.
 
+A check that uses a variable, such as `$UDID`, needs it in the environment: set it (`export UDID=...`) before you start the
+loop. `lbo.sh exec` runs nothing when it is not set, and the requirement is parked.
+
 ### Codex
 
-Codex's `workspace-write` sandbox may keep `.git` read-only, which would block worktree commits
-in headless Codex runs. Set `LBO_CODEX_FLAGS` if you hit this.
+Codex's `workspace-write` sandbox keeps `.git` read-only, so a session could make no worktree and no
+commit. `lbo-loop codex` therefore starts each session with the repository's git folder as an extra
+writable folder. This has a risk: the session can then also change `.git/hooks` and `.git/config`, and
+git runs those hooks later outside the sandbox, when you use the repository yourself. After an
+unattended run on work you do not trust, look at both.
+
+Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators; a requirement
+that needs one is parked.
+`LBO_CODEX_FLAGS` replaces the default `--sandbox workspace-write`.

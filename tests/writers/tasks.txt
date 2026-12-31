@@ -1,0 +1,208 @@
+$ lbo start T9
+lbo: no task T9 on the board (for a role step: lbo.sh start T9 <role>)
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"READY","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+$ lbo start T7
+lbo: T7 is DONE and cannot be started
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"READY","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+$ lbo start T2
+lbo: T2 waits on unfinished tasks: T1
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"READY","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+$ lbo start T1
+T1 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T1
+lbo: T1 is already IN_PROGRESS (TIME); do not dispatch it again. If its agent is gone: lbo.sh finish T1 PAUSED (it left a handoff) or READY
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T3
+lbo: T3 shares a worktree or write path with running tasks: T1
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T3 DONE
+lbo: T3 is READY, not IN_PROGRESS; a task must be started (lbo.sh start T3) before it is dispatched
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T1 DONE 9.5
+T1 DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","status":"READY","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":9.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T3
+T3 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"est_pct":1,"id":"T3","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T3 FAILED 0
+T3 FAILED
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":9.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T3
+lbo: T3 is FAILED and cannot be started
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":9.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T3 READY
+lbo: T3 is FAILED, not IN_PROGRESS; a task must be started (lbo.sh start T3) before it is dispatched
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","status":"READY","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":9.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T2
+T2 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"deps":["T1"],"est_pct":2.5,"id":"T2","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":12,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T2 BLOCKED 1
+T2 BLOCKED
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"BLOCKED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T4
+T4 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T5
+lbo: T5 shares a worktree or write path with running tasks: T4
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T4 PAUSED
+T4 PAUSED
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"PAUSED","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T5
+T5 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T5 DONE
+T5 DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T6
+lbo: T6 is fix round 4, the last one. It needs one bounded Architect review of the finding and the fix plan first: lbo.sh brief T6 architect, lbo.sh start T6 architect, dispatch, lbo.sh finish T6 architect DONE
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":10.5,"t3_calls":0,"window_start":"TIME"}
+$ lbo start T6 architect
+T6/architect IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":5,"id":"T6","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"}],"tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":15.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo start T6 architect
+lbo: T6/architect is already IN_PROGRESS; do not dispatch it again. If its agent is gone: lbo.sh finish T6 architect READY
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":5,"id":"T6","owner":"OWNER","role":"architect","started_at":"TIME","status":"IN_PROGRESS"}],"tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":15.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T6 architect DONE 3
+T6/architect DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"READY","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo start T6
+T6 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T6 DONE
+T6 DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"READY","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.5,"t3_calls":1,"window_start":"TIME"}
+$ lbo start T8 docs
+T8 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","owner":"OWNER","role":"docs","started_at":"TIME","status":"IN_PROGRESS","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T8 DONE
+T8 DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"DONE","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T8 NOPE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"DONE","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T8
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"DONE","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}
+$ lbo finish T9 DONE
+lbo: no task T9 on the board
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"DONE","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}
+$ lbo start
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","mine":[1],"status":"DONE","title":"a","writes":["src/a.x"]},{"attempts":1,"deps":["T1"],"est_pct":2.5,"id":"T2","status":"BLOCKED","title":"b","writes":["src/b.x"]},{"attempts":1,"est_pct":1,"id":"T3","status":"FAILED","title":"c","writes":["src/a.x","src/c.x"]},{"attempts":1,"id":"T4","status":"PAUSED","title":"d","writes":["src/d.x"],"wt":"_int"},{"handoff":{"next":"x"},"id":"T5","status":"DONE","title":"e","writes":["src/e.x"],"wt":"_int"},{"arch_review":true,"fix":4,"id":"T6","status":"DONE","title":"f","writes":["src/f.x"]},{"id":"T7","status":"DONE","title":"g"},{"est_pct":0.3,"id":"T8","role":"docs","status":"DONE","title":"h","writes":["docs/h"]}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":13.8,"t3_calls":1,"window_start":"TIME"}

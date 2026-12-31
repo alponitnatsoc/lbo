@@ -5,6 +5,10 @@
 # script waits for usage windows to reset.
 #
 #   loop.sh [claude|codex] [max_iterations] [--unattended]
+#   loop.sh <claude|codex> <codex|claude> [max_iterations] [--unattended]
+#
+# With two runtimes, the first one works until its 5-hour window or its week is used up, or its CLI does not work; then
+# the other goes on from the board, and so on. When both are used up, it waits for the first reset. Never both at once.
 #
 # --unattended: the Decider answers what would be asked of the person, within hard limits; a requirement
 # that hits a limit is parked and the run moves to the next one, until the backlog is done. Needs ff or
@@ -30,19 +34,31 @@ S=$("$HERE/lbo.sh" path) || exit 2
 BOARD=$S/board.json
 CFG=$LBO_HOME/config.json
 
-RUNTIME=${1:-$(jq -r '.loop.runtime // "claude"' "$BOARD")}
+RUNTIME=${1:-$("$HERE/lbo.sh" loop runtime)} || exit 2
+ORDER=("$RUNTIME"); case ${2:-} in ''|*[0-9]*) ;; *) ORDER+=("$2"); shift ;; esac   # more than one: a relay, the preferred one first
 MAX=${2:-40}
-case $RUNTIME in
-  claude) PROMPT=${LBO_PROMPT:-"/lbo resume mode=auto"} ;;
-  codex)  PROMPT=${LBO_PROMPT:-"\$lbo resume mode=auto"} ;;
-  *) echo "unknown runtime: $RUNTIME" >&2; exit 2 ;;
-esac
+is_relay() { [ "${#ORDER[@]}" -gt 1 ]; }
+prompt_for() {   # how each runtime is started or measured is known here, in run_once, *_usage and is_logged_out, nowhere else
+  case $1 in
+    claude) PROMPT=${LBO_PROMPT:-"/lbo resume mode=auto"} ;;
+    codex)  PROMPT=${LBO_PROMPT:-"\$lbo resume mode=auto"} ;;
+    *) echo "loop: no way to start sessions of runtime '$1'" >&2; exit 2 ;;
+  esac
+}
+if is_relay; then
+  prompt_for "${ORDER[1]}"
+  [ "${ORDER[1]}" != "$RUNTIME" ] || { echo "loop: name two different runtimes, the preferred one first" >&2; exit 2; }
+fi
+prompt_for "$RUNTIME"
 CLAUDE_FLAGS=${LBO_CLAUDE_FLAGS:---model sonnet --effort medium --permission-mode acceptEdits}
 CODEX_FLAGS=${LBO_CODEX_FLAGS:---sandbox workspace-write}
 # Nobody watches a loop session, so nothing from outside may reach it: no web search or fetch, and no MCP
 # connectors (mail, chat, docs), where text written by others could steer an agent. Code work needs none of them.
 CLAUDE_CLOSED=(--strict-mcp-config --disallowedTools WebSearch WebFetch)
 CODEX_CLOSED=(--web-search disabled)
+# Codex's sandbox keeps .git read-only, so a session could make no worktree and no commit. --add-dir adds to the
+# writable folders of the person's own config; setting writable_roots would replace them.
+GIT_DIR_SHARED=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
 # Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
 # (Claude Code applies an Edit rule to its file tools and to the shell commands it recognises, links included.)
 SKILL_REAL=$(cd "$HERE/.." && pwd -P)
@@ -50,32 +66,157 @@ SKILL_REAL=$(cd "$HERE/.." && pwd -P)
 SLEEP=${LBO_SLEEP_CMD:-sleep}
 TIMEOUT=${LBO_TIMEOUT_S:-$(( $(jq -r '.iteration_timeout_min // 90' "$CFG") * 60 ))}
 POLL=${LBO_POLL_S:-60}
-FRESH='{"window_start":null,"ledger_pct":0,"t3_calls":0,"resume_at":null}'
 
 getb()  { jq -r "$1" "$BOARD"; }
-setb()  { jq "$@" "$BOARD" > "$BOARD.tmp.$$" && mv "$BOARD.tmp.$$" "$BOARD"; }
+now()   { ${LBO_CLOCK_CMD:-date +%s}; }
+clock() { [ -z "${LBO_CLOCK_CMD:-}" ] || { LBO_NOW=$(now); export LBO_NOW; }; }   # the tests' own clock, for lbo.sh too
+setl()  { clock; "$HERE/lbo.sh" loop "$@"; }   # every change to the board or the ledger goes through lbo.sh, under its lock
 sum()   { cksum < "$BOARD"; }
-LEDGER=$LBO_HOME/accounts/$RUNTIME-0.json
 
-on_wait() {  # sleep until the usage window resets, then go on
-  local now at wait
-  now=$(date +%s); at=$(jq -r '(.resume_at // 0) | floor' "$LEDGER" 2>/dev/null); at=${at:-0}
-  if [ "$at" -eq 0 ]; then   # the agent recorded no reset time: retry in 15 minutes
-    at=$((now + 900)); [ -f "$LEDGER" ] || echo "$FRESH" > "$LEDGER"
-    jq --argjson t "$at" '.resume_at = $t' "$LEDGER" > "$LEDGER.tmp.$$" && mv "$LEDGER.tmp.$$" "$LEDGER"
+wait_for() {  # $1 = seconds, by the clock: `sleep` stands still while the Mac sleeps, and would end that much too late
+  if [ -n "${LBO_SLEEP_CMD:-}" ] && [ -z "${LBO_CLOCK_CMD:-}" ]; then $SLEEP "$1"; return; fi   # a stand-in without a clock
+  local end left; end=$(($(now) + $1))
+  while left=$((end - $(now))); [ "$left" -gt 0 ]; do $SLEEP $((left < 60 ? left : 60)); done
+}
+
+on_wait() {  # sleep until the usage window resets, then go on; another loop on this account may have woken first
+  local answer rc=0
+  answer=$(setl wake) || rc=$?
+  case $rc in
+    0) ;;
+    75) echo "loop: another lbo command is still writing the state; trying again"; return ;;
+    *) exit 1 ;;
+  esac
+  case $answer in
+    "wait "*) echo "loop: usage window used up, waiting ${answer#wait }s"; wait_for "${answer#wait }" ;;
+    *) echo "loop: ${answer#run }" ;;
+  esac
+}
+
+# ---- relay: two runtimes, one at a time ----------------------------------------------------------
+# The figures come from the CLIs themselves, without a model call. Each function prints "<5-hour %> <its reset> <week %>
+# <its reset>", resets in seconds since 1970, `-` for what is not known; nothing when the usage cannot be read.
+within() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }   # $1 = seconds: a CLI that hangs does not hold up the loop
+claude_usage() {   # `/usage` is a local command
+  local text zone five freset week wreset
+  text=$(within 60 claude -p "/usage" --output-format json < /dev/null 2>/dev/null | jq -r '.result // empty' 2>/dev/null)
+  IFS=$'\t' read -r zone five freset week wreset < <(jq -nr --arg t "$text" '
+    def row($name): [$t | capture($name + ": (?<n>[0-9]+)% used(?<rest>[^\n]*)")][0];
+    def reset: [(.rest // "") | capture("resets (?<at>[^(\n]+) \\((?<zone>[^)\n]+)\\)")][0];
+    row("Current session") as $s | row("Current week \\(all models\\)") as $w | select($s != null or $w != null)
+    | ($s // {} | reset) as $sr | ($w // {} | reset) as $wr   # with no window open the session line may be missing: that is 0
+    | [$sr.zone // $wr.zone // "-", $s.n // "0", $sr.at // "-", $w.n // "-", $wr.at // "-"] | @tsv')
+  [ -n "${five:-}" ] || return 0
+  echo "$five $(moment "$zone" "$freset") $week $(moment "$zone" "$wreset")"
+}
+moment() {   # $1 = time zone, $2 = "Dec 31 at 9pm" or "11:20am": that moment, or `-` when none is within 8 days
+  # shellcheck disable=SC2016
+  local ask='($now | localtime | mktime) as $here | ($here - $now) as $offset
+    | [$t | capture("^((?<mon>[A-Z][a-z][a-z])[a-z]* (?<day>[0-9]+)(,| at)? )?(?<h>[0-9]+)(:(?<m>[0-9]+))?(?<half>[ap])m")][0] as $d
+    | (((($d.h | tonumber) % 12) + (if $d.half == "p" then 12 else 0 end)) * 3600 + (($d.m // "0") | tonumber) * 60) as $time
+    | (if $d.mon == null then ($here - $here % 86400) | [., . + 86400]
+       else (["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] | index($d.mon)) as $mon
+         | ($here | gmtime[0]) | [. - 1, ., . + 1] | map([., $mon, ($d.day | tonumber), 0, 0, 0, 0, 0] | mktime) end)
+    | [.[] | . + $time - $offset | select(. - $now | fabs < 691200)][-1] // "-"' at
+  if [ "$1" = - ]; then at=$(jq -nr --arg t "$2" --argjson now "$(now)" "$ask" 2>/dev/null)
+  else at=$(TZ=$1 jq -nr --arg t "$2" --argjson now "$(now)" "$ask" 2>/dev/null); fi
+  echo "${at:--}"
+}
+codex_usage() {   # the app server answers what `/status` shows; it ends with its input, so that stays open for a while
+  { printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"lbo-loop","version":"1"}}}' '{"method":"initialized"}' '{"id":2,"method":"account/rateLimits/read"}'
+    sleep "${LBO_USAGE_WAIT_S:-8}"; } 2>/dev/null | within 60 codex app-server 2>/dev/null |
+    # Some plans have only one of the two limits, so its length says which it is.
+    jq -r 'select(.id == 2) | .result.rateLimits | select(. != null)
+      | [(.primary // {} | .windowDurationMins //= 300), (.secondary // {} | .windowDurationMins //= 10080)] | map(select(.usedPercent != null))
+      | ([.[] | select(.windowDurationMins <= 360)][0]) as $five | ([.[] | select(.windowDurationMins > 360)][0]) as $week | select($five != null or $week != null)
+      | [$five.usedPercent // "-", $five.resetsAt // "-", $week.usedPercent // "-", $week.resetsAt // "-"] | join(" ")' 2>/dev/null
+}
+is_logged_out() {   # only when the CLI itself says so; any other failure proves nothing
+  local rc=0
+  case $1 in
+    claude) within 60 claude auth status ;;
+    codex)  within 60 codex login status ;;
+  esac < /dev/null > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+# What this run knows of a runtime, by kind: `week` and `failed` are "<until> <why>", `unusable` is why it cannot be started.
+keep()  { printf -v "KNOWN_$1_$2" '%s' "$3"; }   # $1 = kind, $2 = runtime, $3 = the text, empty for nothing
+known() { local name=KNOWN_$1_$2; printf '%s' "${!name:-}"; }
+note()  { [ "$(known said "$1")" = "$2" ] || { keep said "$1" "$2"; [ -z "$2" ] || echo "loop: $1 $2"; }; }   # says it once, until it changes
+look() {  # $1 = runtime: saves its figures; sets WORD for `loop relay`: its name, and what stops it besides the 5-hour window
+  local rt=$1 at five freset week wreset kind until why=""; at=$(now); WORD=$rt
+  read -r five freset week wreset < <(command -v "$rt" > /dev/null && "${rt}_usage")
+  if [ -z "${five:-}" ]; then
+    if ! command -v "$rt" > /dev/null; then why="is not installed"; elif is_logged_out "$rt"; then why="is not logged in"; fi
   fi
-  if [ "$at" -le "$now" ]; then
-    echo "$FRESH" > "$LEDGER"; setb '.loop.status = "RUN"'
-    echo "loop: the $RUNTIME usage window has reset"; return
+  keep unusable "$rt" "$why"
+  if [ -n "$why" ]; then note "$rt" "$why"; WORD="$rt@:$why"; return; fi
+  if [ -n "${five:-}" ]; then
+    note "$rt" ""
+    if [ "$five" != - ]; then
+      if [ "$freset" = - ]; then freset=""; fi
+      clock; "$HERE/lbo.sh" usage "$five" ${freset:+"$freset"} "$rt" > /dev/null 2>&1   # a figure whose reset has passed is refused: the ledger knows better
+    fi
+    keep week "$rt" ""
+    # The CLIs round, so 99% can be all of it. Without a reset time, look again in 15 minutes.
+    if [ "$week" != - ] && jq -ne --arg rt "$rt" --argjson used "$week" --slurpfile c "$CFG" '$used >= 99 - ($c[0].runtimes[$rt].keep_pct // 0)' > /dev/null; then
+      if [ "$wreset" = - ]; then wreset=$((at + 900)); fi
+      keep week "$rt" "$wreset $week% of its week is used"
+    fi
+  else note "$rt" "does not say its usage; lbo's own estimates count"
   fi
-  wait=$((at - now + 60)); [ "$wait" -gt 18300 ] && wait=18300
-  echo "loop: usage window used up, waiting ${wait}s"; $SLEEP "$wait"
+  for kind in week failed; do   # what an earlier look or session showed counts until its time has passed
+    read -r until why <<< "$(known "$kind" "$rt")"
+    if [ -n "$until" ] && [ "$until" -gt "$at" ]; then WORD="$rt@$until:$why"; fi
+  done
+}
+recovered() {  # what an ended session left running goes back on the board: counted where it ran, and for the next one to go on from
+  clock; "$HERE/lbo.sh" recover | sed -n 's/^recovered/loop: recovered/p'
+}
+relay_turn() {  # chooses who works next; fails when it waited instead
+  local rt answer until why words=() rc=0
+  recovered
+  for rt in "${ORDER[@]}"; do look "$rt"; words+=("$WORD"); done
+  answer=$(setl relay "${words[@]}") || rc=$?
+  case $rc in
+    0) ;;
+    75) echo "loop: another lbo command is still writing the state; trying again"; return 1 ;;
+    *) exit 1 ;;
+  esac
+  case $answer in
+    "run "*)
+      read -r _ rt why <<< "$answer"
+      if [ "$rt" != "$WORKS" ]; then fails=0 stale=0; echo "loop: $rt works now${why:+ ($why)}"
+      elif [ -n "$why" ]; then echo "loop: $rt goes on, $why"; fi
+      WORKS=$rt RUNTIME=$rt; prompt_for "$rt" ;;
+    "wait "*)
+      read -r _ rt until why <<< "$answer"
+      echo "loop: waiting until $(jq -nr --argjson t "$until" '$t | localtime | strftime("%a %H:%M")') ($why)"
+      wait_for "$rt"; return 1 ;;
+    *)
+      setl halt "wrapper halt: no runtime can work: ${answer#none }" > /dev/null
+      echo "loop: halted, no runtime can work: ${answer#none }" >&2; exit 1 ;;
+  esac
+}
+hand_over() {  # after 3 failed sessions the other one takes over; fails when that is no help either
+  local rt other=""
+  is_relay || return 1
+  for rt in "${ORDER[@]}"; do [ "$rt" = "$RUNTIME" ] || other=$rt; done
+  [ -z "$(known unusable "$other")$(known failed "$other")" ] || return 1
+  keep failed "$RUNTIME" "$(($(now) + 900)) its last 3 sessions failed"; fails=0 stale=0
 }
 
 run_once() (   # subshell, so exec replaces it and not the loop
+  LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); export LBO_OWNER_PID; clock   # a sandbox may not let the session's commands find it
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
-  if [ "$RUNTIME" = claude ]; then exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}"
-  else exec codex exec --add-dir "$LBO_HOME" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT"; fi
+  case $RUNTIME in
+    claude)
+      # `claude -p` stops what still runs in the background 10 minutes after its last turn, so a longer check never
+      # finished. A session that hangs is stopped by `watch` below, at the same limit or when `stale` reports it.
+      export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-$((TIMEOUT * 1000))}"
+      exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
+    codex) exec codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
+  esac
 )
 
 watch() {  # $1 = session pid: stop it past the time limit, or when its task shows no activity
@@ -96,12 +237,12 @@ if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt
 fi
 if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leaves a checkpoint, and the goals are written down
   case $(jq -r '.land // "manual"' "$S/backlog.json" 2>/dev/null) in ff|squash) ;; *)
-    echo "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set \"land\" at the top of $S/backlog.json" >&2; exit 2 ;; esac
+    echo "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set it: lbo backlog project '{\"land\": \"squash\"}'" >&2; exit 2 ;; esac
   [ "$(jq '(.objectives // []) | length' "$S/map.json" 2>/dev/null || echo 0)" -gt 0 ] || {
     echo "loop: --unattended needs a project map with objectives, which the Decider decides against (lbo.sh map-seed, then add them)" >&2; exit 2; }
   echo "loop: unattended; decisions go to the Decider and are logged in $S/decisions.jsonl; review with lbo.sh report"
 fi
-if [ "$RUNTIME" = claude ] && [ -z "${LBO_CMD:-}" ]; then
+if [ -z "${LBO_CMD:-}" ] && { [ "$RUNTIME" = claude ] || { is_relay && command -v claude > /dev/null; }; }; then
   # A headless session cannot approve a command, and rules match the path as typed. The orchestrator calls lbo.sh
   # through the skill link, agents through the path their briefs name: without a rule for both, each session stops
   # at its first call. Stop here instead of spending sessions on that.
@@ -129,27 +270,31 @@ if [ "$RUNTIME" = claude ] && [ -z "${LBO_CMD:-}" ]; then
     exit 2
   fi
 fi
-setb --arg r "$RUNTIME" --arg a "$AUTONOMY" '.loop.runtime = $r | .loop.mode = "auto" | .loop.autonomy = $a'
-# A halt this wrapper set (failed or unchanged runs) belongs to that run; starting the wrapper again clears it.
-if [ "$(getb '.loop.status')" = HALT ] && getb '.loop.note' | grep -q '^wrapper halt'; then
-  echo "loop: clearing the previous run's $(getb '.loop.note')"; setb '.loop.status = "RUN" | .loop.note = ""'
+WORKS=""   # in a relay, the runtime that was named last in the log
+if is_relay; then
+  recovered
+  if [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ]; then
+    echo "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY" >&2; exit 2
+  fi
 fi
+setl begin "$RUNTIME" "$AUTONOMY" || exit 2   # also clears a halt this wrapper set in an earlier run
 fails=0 stale=0 i=0
 while [ "$i" -lt "$MAX" ]; do
   case $(getb '.loop.status') in
     DONE|HALT) echo "loop: $(getb '.loop.status') $(getb '.loop.note')"; exit 0 ;;
-    WAIT) on_wait; continue ;;
+    WAIT) is_relay || { on_wait; continue; } ;;
   esac
+  if is_relay; then relay_turn || continue; fi
   i=$((i + 1)); before=$(sum)
   run_once & pid=$!
   watch "$pid" & wd=$!
   wait "$pid"; rc=$?
   kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
-  if [ "$rc" -ne 0 ]; then fails=$((fails + 1)); else fails=0; fi
+  if [ "$rc" -ne 0 ]; then fails=$((fails + 1)); else fails=0; keep failed claude ""; keep failed codex ""; fi
   if [ "$before" = "$(sum)" ]; then stale=$((stale + 1)); else stale=0; fi
+  if [ "$fails" -ge 3 ] && hand_over; then continue; fi
   if [ "$fails" -ge 3 ] || [ "$stale" -ge 3 ]; then
-    setb --arg n "wrapper halt: $fails failed runs, $stale runs with no board change" \
-      '.loop.status = "HALT" | .loop.note = $n'
+    setl halt "wrapper halt: $fails failed runs, $stale runs with no board change" >/dev/null
     echo "loop: halted ($fails failed, $stale unchanged)" >&2; exit 1
   fi
   [ "$rc" -ne 0 ] && $SLEEP 60

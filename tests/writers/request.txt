@@ -1,0 +1,135 @@
+$ lbo request first words
+R01
+exit 0
+--- STATE/backlog.json
+{}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+$ lbo request two words
+R06
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+--- STATE/drafts/R06.request.md
+two words
+
+(recorded while working on R02)
+$ lbo request after 41
+R42
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+--- STATE/drafts/R041.request.md
+x
+--- STATE/drafts/R06.request.md
+two words
+
+(recorded while working on R02)
+--- STATE/drafts/R42.request.md
+after 41
+
+(recorded while working on R02)
+$ lbo request
+R43
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+--- STATE/drafts/R041.request.md
+x
+--- STATE/drafts/R06.request.md
+two words
+
+(recorded while working on R02)
+--- STATE/drafts/R42.request.md
+after 41
+
+(recorded while working on R02)
+--- STATE/drafts/R43.request.md
+from
+stdin
+
+(recorded while working on R02)
+$ lbo request new letters
+AB008
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"id":"APP-9","title":"x"},{"id":"AB007","title":"y"},{"id":"named","title":"z"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/AB008.request.md
+new letters
+
+(recorded while working on R02)
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+--- STATE/drafts/R041.request.md
+x
+--- STATE/drafts/R06.request.md
+two words
+
+(recorded while working on R02)
+--- STATE/drafts/R42.request.md
+after 41
+
+(recorded while working on R02)
+--- STATE/drafts/R43.request.md
+from
+stdin
+
+(recorded while working on R02)
+$ lbo request after closing
+AB009
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"id":"APP-9","title":"x"},{"id":"AB007","title":"y"},{"id":"named","title":"z"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/drafts/AB008.request.md
+new letters
+
+(recorded while working on R02)
+--- STATE/drafts/AB009.request.md
+after closing
+--- STATE/drafts/R01.request.md
+first words
+
+(recorded while working on R02)
+--- STATE/drafts/R041.request.md
+x
+--- STATE/drafts/R06.request.md
+two words
+
+(recorded while working on R02)
+--- STATE/drafts/R42.request.md
+after 41
+
+(recorded while working on R02)
+--- STATE/drafts/R43.request.md
+from
+stdin
+
+(recorded while working on R02)

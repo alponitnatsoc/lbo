@@ -1,0 +1,48 @@
+$ lbo land ff
+lbo: the checkout has uncommitted changes; land refuses to touch it
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo land ff
+landed R02 on main at 6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd (not pushed); checkpoint tag lbo/R02; undo with: lbo.sh rollback R02
+exit 0
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"ff"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+6d3e9ca two
+33a5f28 one
+c1686d7 base
+lbo/R02         lbo checkpoint R02: landed on main, before c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb
+* main
+$ lbo land
+lbo: the checked-out branch has moved since the feature started; merge lbo/R02/integration by hand
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"ff"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo rollback R09
+lbo: R09 has no checkpoint: only a requirement landed with lbo.sh land (ff or squash) can be rolled back
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"ff"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo rollback R02 --reset
+rolled back R02 on main (--reset, not pushed); it is ROLLED_BACK in the backlog and will not start again by itself
+exit 0
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"ff"},"deps":["R01"],"id":"R02","rolled_back_at":"TIME","size":"L","status":"ROLLED_BACK","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo rollback R02
+lbo: R02's commits are no longer on main
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"6d3e9ca3f37e96f147e6ff59ee1f3acc813942dd","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"ff"},"deps":["R01"],"id":"R02","rolled_back_at":"TIME","size":"L","status":"ROLLED_BACK","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+c1686d7 base

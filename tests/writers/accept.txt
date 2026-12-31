@@ -1,0 +1,99 @@
+$ lbo accept R10
+lbo: draft STATE/drafts/R10.json is missing or has no item id and title
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"goal":""}
+$ lbo accept R06
+accepted R06: six
+  update R01: w1
+  update R04: w4
+  reverify R03: w3
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-new","modules":["m1","m2"],"name":"New","reqs":["R06"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N1","rule":"fast"}]}
+$ lbo accept R06
+lbo: R06 is already in the backlog
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-new","modules":["m1","m2"],"name":"New","reqs":["R06"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N1","rule":"fast"}]}
+$ lbo accept R07
+accepted R07: seven
+  placed before R03; R03 now depends on R07
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"deps":["R01","R02","R07"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"]},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R08
+  replace R03: better
+  remove R05: gone
+lbo: this draft replaces or removes existing requirements; show the list above to the user and re-run with --confirmed-replace only after they agree
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"deps":["R01","R02","R07"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"]},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R08 --confirmed-replace
+accepted R08: eight
+  replace R03: better
+  remove R05: gone
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"by":"R08","deps":["R01","R02","R07"],"id":"R03","note":"better","status":"REPLACED","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"by":"R08","id":"R05","note":"gone","status":"REMOVED","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"},{"id":"R08","method":"skill","status":"PENDING","title":"eight"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"],"status":"replaced"},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R09
+lbo: cannot place R09 before R01: R01 is DONE (it must still be pending)
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"by":"R08","deps":["R01","R02","R07"],"id":"R03","note":"better","status":"REPLACED","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"by":"R08","id":"R05","note":"gone","status":"REMOVED","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"},{"id":"R08","method":"skill","status":"PENDING","title":"eight"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"],"status":"replaced"},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R11
+lbo: draft STATE/drafts/R11.json is missing or has no item id and title
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"by":"R08","deps":["R01","R02","R07"],"id":"R03","note":"better","status":"REPLACED","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"by":"R08","id":"R05","note":"gone","status":"REMOVED","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"},{"id":"R08","method":"skill","status":"PENDING","title":"eight"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"],"status":"replaced"},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R12
+lbo: requirement text STATE/reqs/R12.md is missing
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"by":"R08","deps":["R01","R02","R07"],"id":"R03","note":"better","status":"REPLACED","title":"three","writes":["src/**"]},{"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"by":"R08","id":"R05","note":"gone","status":"REMOVED","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"},{"id":"R08","method":"skill","status":"PENDING","title":"eight"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"],"status":"replaced"},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}
+$ lbo accept R12
+accepted R12: t
+  placed before R04; R04 now depends on R12
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"note":"w1","status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R01"],"feature":"F-new","id":"R07","method":"skill","status":"PENDING","title":"seven"},{"by":"R08","deps":["R01","R02","R07"],"id":"R03","note":"better","status":"REPLACED","title":"three","writes":["src/**"]},{"id":"R12","method":"skill","status":"PENDING","title":"t"},{"deps":["R12"],"id":"R04","note":"w4","status":"NEEDS_UPDATE","title":"four"},{"by":"R08","id":"R05","note":"gone","status":"REMOVED","title":"five"},{"feature":"F-new","id":"R06","method":"skill","mine":{"x":1},"reverify":["R03"],"size":"M","status":"PENDING","tags":["ui"],"title":"six"},{"id":"R08","method":"skill","status":"PENDING","title":"eight"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-3","name":"Three","reqs":["R03"],"status":"replaced"},{"id":"F-34","reqs":["R03","R04"]},{"id":"F-new","modules":["m0","m1","m2"],"name":"Newer","objectives":["O1","O2"],"reqs":["R06","R07"],"status":"planned"}],"goal":"","links":[{"from":"F-new","to":"F-a","type":"uses"}],"nfr":[{"id":"N0","rule":"safe"},{"id":"N1","rule":"faster"}]}

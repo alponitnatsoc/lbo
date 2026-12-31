@@ -1,0 +1,51 @@
+$ lbo map-seed
+lbo: no backlog yet
+exit 1
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+$ lbo map-seed
+map seeded: 5 features, 3 links; goal is empty
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-R01","name":"one","reqs":["R01"],"status":"implemented"},{"id":"F-R02","name":"two","reqs":["R02"],"status":"planned"},{"id":"F-R03","modules":["src/**"],"name":"three","reqs":["R03"],"status":"planned"},{"id":"F-R04","name":"four","reqs":["R04"],"status":"planned"},{"id":"F-R05","name":"five","reqs":["R05"],"status":"planned"}],"goal":"","links":[{"from":"R02","to":"R01","type":"depends"},{"from":"R03","to":"R01","type":"depends"},{"from":"R03","to":"R02","type":"depends"}]}
+$ lbo map-seed
+lbo: map.json already exists
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-R01","name":"one","reqs":["R01"],"status":"implemented"},{"id":"F-R02","name":"two","reqs":["R02"],"status":"planned"},{"id":"F-R03","modules":["src/**"],"name":"three","reqs":["R03"],"status":"planned"},{"id":"F-R04","name":"four","reqs":["R04"],"status":"planned"},{"id":"F-R05","name":"five","reqs":["R05"],"status":"planned"}],"goal":"","links":[{"from":"R02","to":"R01","type":"depends"},{"from":"R03","to":"R01","type":"depends"},{"from":"R03","to":"R02","type":"depends"}]}
+$ lbo map-set
+lbo: STATE/drafts/map.json is not a map (needs objectives and features arrays)
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F-R01","name":"one","reqs":["R01"],"status":"implemented"},{"id":"F-R02","name":"two","reqs":["R02"],"status":"planned"},{"id":"F-R03","modules":["src/**"],"name":"three","reqs":["R03"],"status":"planned"},{"id":"F-R04","name":"four","reqs":["R04"],"status":"planned"},{"id":"F-R05","name":"five","reqs":["R05"],"status":"planned"}],"goal":"","links":[{"from":"R02","to":"R01","type":"depends"},{"from":"R03","to":"R01","type":"depends"},{"from":"R03","to":"R02","type":"depends"}]}
+$ lbo map-set
+map installed: 1 objectives, 1 features, 0 rules
+exit 0
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F1","mine":1,"name":"n"}],"goal":"g","mine":2,"objectives":[{"id":"O1","text":"o"}]}
+{"features":[{"id":"F-R01","name":"one","reqs":["R01"],"status":"implemented"},{"id":"F-R02","name":"two","reqs":["R02"],"status":"planned"},{"id":"F-R03","modules":["src/**"],"name":"three","reqs":["R03"],"status":"planned"},{"id":"F-R04","name":"four","reqs":["R04"],"status":"planned"},{"id":"F-R05","name":"five","reqs":["R05"],"status":"planned"}],"goal":"","links":[{"from":"R02","to":"R01","type":"depends"},{"from":"R03","to":"R01","type":"depends"},{"from":"R03","to":"R02","type":"depends"}]}
+$ lbo map-set TMP/m
+lbo: TMP/m is not a map (needs objectives and features arrays)
+exit 1
+--- STATE/backlog.json
+{"items":[{"checkpoint":{"after":"x"},"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"ACTIVE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"base":"","gate":"OPEN","goal":"","id":"","land":"manual","path":"serial"},"loop":{"mode":"interactive","note":"","runtime":"claude","status":"RUN"}}
+--- STATE/map.json
+{"features":[{"id":"F1","mine":1,"name":"n"}],"goal":"g","mine":2,"objectives":[{"id":"O1","text":"o"}]}

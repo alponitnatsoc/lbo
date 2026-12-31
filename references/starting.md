@@ -1,19 +1,21 @@
 # Starting a requirement: size, path, slicing, task rows
 
-Read this once per requirement, when `next` (or step 4 of the loop) activates a backlog item.
+Read this once per requirement, at step 4 of the loop.
 It ends with the tasks written on the board; after that you only need `SKILL.md`.
 
 ## Activate the item
 
-Take the first `PENDING` backlog item whose `deps` are all `DONE`, or the one the user named
-with `next <id>`. `PARKED` and `ROLLED_BACK` items wait for the person. A named item whose `deps` are not `DONE` is not started: say which are
-missing. An item marked `NEEDS_UPDATE` is not started either; tell the user and offer `add` to
-revise it (`references/requirements.md`).
+`lbo.sh next` takes the first `PENDING` item whose `deps` are all `DONE`; `lbo.sh next <id>` takes
+the one the user named. It marks the item `ACTIVE` and puts it on the board with its base commit,
+files, landing mode and checks, including the checks of the items it must verify again. If the previous requirement landed `manual`,
+first ask whether it is merged, and run `lbo.sh clean`.
 
-Set on the board: `feature.id`, `goal`, `base` (the current `HEAD` commit), `gate` `WORK`,
-`skipped` `[]`, and `land` from the top of `backlog.json`. Copy the item's `writes` and `checks`
-into the feature, plus the `checks` of every item in its `reverify` list. Mark the backlog item
-`ACTIVE`.
+When it refuses, tell the user the reason it prints: `deps` that are not `DONE`, another
+requirement still on the board, or an item that is `NEEDS_UPDATE` (offer `add` to revise it,
+`references/requirements.md`). `PARKED` and `ROLLED_BACK` items wait for the person; when they
+want one again, `lbo.sh backlog requeue <id>`, then `lbo.sh next <id>`. When `requeue` says that the item has landed, `lbo.sh rollback <id>` comes first.
+A parked item comes back without task rows. `next` brings its integration branch up to date, or starts again when that conflicts, and prints
+where the old work is (`lbo-old/`, `parked/<id>.board.json`). Look at it, then slice what is left.
 
 ## Size sets the effort
 
@@ -34,7 +36,7 @@ of work, the interfaces that must not change, and the risks, in 60 lines or fewe
 `spec.md`. Workers get that section in their briefs. It does not redesign a requirement that
 already states its scope.
 
-Then decide two things and record them in `feature.path`.
+Then decide two things.
 
 ## Is a spec already given?
 
@@ -52,23 +54,24 @@ having run. Use `lbo.sh g importers <file>` to see coupling.
   after another, each by a fresh Worker, all in the single `_int` worktree on the integration
   branch (`"wt": "_int"` in the task row). No per-task branches, no Merger.
 - **`parallel`.** Two or more tasks have fully disjoint `writes` and the runtime's
-  `max_parallel` is above 1. Follow `references/team.md` for worktrees, locks, and the Merger.
+  `max_parallel` is above 1. Run `lbo.sh feature path parallel` (`next` sets `serial`) and follow
+  `references/team.md` for worktrees, locks, and the Merger.
 
 Shared build resources (one simulator, one database, a slow full build) are a reason to stay
 serial even when the files are disjoint.
 
 ## Task rows
 
-`deps` and `writes` are the dependency and file-lock matrix:
+Write the rows as a JSON list to a file in the state directory, such as `findings/tasks-<id>.json`,
+and save them with `lbo.sh tasks <file>`. `deps` and `writes` are the dependency and file-lock matrix:
 
 ```json
-{"id": "T2", "title": "", "role": "worker", "status": "READY", "deps": ["T1"], "wt": "_int",
- "writes": ["App/Storage.swift", "Tests/**"], "test": "bash Tests/run.sh", "done_when": "",
- "est_pct": 6, "attempts": 0, "err_sig": null, "handoff": null}
+[{"id": "T2", "title": "Store the date", "role": "worker", "status": "READY", "deps": ["T1"], "wt": "_int",
+  "writes": ["App/Storage.swift", "Tests/**"], "test": "bash Tests/run.sh", "done_when": ""}]
 ```
 
-- `est_pct` comes from the formula in section 4 of `SKILL.md`. A task over `task_cap_pct` is
-  split now, not at dispatch.
+- `lbo.sh tasks` fills in `est_pct` and prints it. A task it calls over `task_cap_pct` is split
+  now, not at dispatch.
 - `test` is one command. Agents run it through `lbo.sh exec`, which records the real exit code.
   Run once: never put `-n 2` or "run it twice" in a task's `test` or `done_when` (only a fix
   task for an intermittent failure repeats). Make it the narrowest command that proves the
@@ -81,5 +84,6 @@ serial even when the files are disjoint.
 - A task created later from a failing check also carries `"fix": <round>`
   (`references/closing.md`).
 
-You write these rows once, here. From then on their status changes only through
-`lbo.sh start` and `lbo.sh finish`.
+From then on their status changes only through `lbo.sh start` and `lbo.sh finish`. To re-slice or
+re-brief an unfinished task, give `lbo.sh tasks` its whole row again, `READY` and with the same id:
+its attempts and handoff are kept. `lbo.sh tasks drop <id>` takes an unfinished one off the board.

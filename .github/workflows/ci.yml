@@ -13,10 +13,14 @@ jobs:
     name: Smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # the docs check lists files changed since the last docs review
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo build --release --locked --manifest-path core/Cargo.toml
       - name: Scripts, documentation and diagrams
         run: tests/smoke.sh
 
@@ -25,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push
+      - run: shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/writers.sh tests/state.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push
 
   core:
     name: Rust program
@@ -40,10 +44,15 @@ jobs:
       - run: rustup toolchain install 1.101.0 --profile minimal --component clippy
       - run: cargo build --release --locked --manifest-path core/Cargo.toml
       - run: cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings
+      - run: cargo test --release --locked --manifest-path core/Cargo.toml
       - name: The shell version still gives the recorded output
         run: tests/core.sh --shell
       - name: The Rust program gives the same output
         run: tests/core.sh
+      - name: The commands that change state do what 0.8.1 did
+        run: tests/writers.sh
+      - name: State files stay whole, also when commands overlap or are killed
+        run: tests/state.sh
       - name: Smoke test with the Rust program
         run: tests/smoke.sh
 

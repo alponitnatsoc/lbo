@@ -42,12 +42,13 @@ setting, the global config, the default.
 
 Rules are `always`, `medium`, `large`, `tagged`, `on_fail`, `off`. To change them:
 
-- One item: `"roles": {"security": true, "validator": false}` on the backlog item.
-- One project: `"roles": {"docs": "always"}` at the top of `backlog.json`.
+- One item: `lbo.sh backlog set <id> '{"roles": {"security": true, "validator": false}}'`.
+- One project: `lbo.sh backlog project '{"roles": {"docs": "always"}}'`.
 - Everywhere: `"roles": {"<role>": {"run": "...", "tier": "t2", "effort": "high", "turns": 20}}`
   in `config.json`, then `lbo.sh setup` so the agent files match.
 
-When the user asks to enable, disable, or change a role, make that edit and show
+Both replace the whole `roles` setting, so name every role that should stay switched; `null`
+removes it. When the user asks to enable, disable, or change a role, do that and show
 `lbo.sh roles <item>`.
 
 ## Running one role as a step (`run <role> [item]`)
@@ -56,8 +57,8 @@ When the user asks to enable, disable, or change a role, make that edit and show
 `lbo.sh brief <id> <role>`, `lbo.sh start <id> <role>`, dispatch,
 `lbo.sh finish <id> <role> <status> [actual_pct]`, with the same id throughout. `start` adds
 the step's estimate to the ledger (one task of its tier touching one file), shows it in
-`lbo.sh status`, and lets `lbo.sh stale` watch it. Check that estimate against the quota gate
-first. What the role produces and what you do with it is in `references/closing.md`.
+`lbo.sh status`, and lets `lbo.sh stale` watch it. It refuses
+a step that does not fit the quota or passes `max_parallel`. What the role produces and what you do with it is in `references/closing.md`.
 
 `run validator` with no item audits the whole suite: one dispatch per test file, largest first,
 each as its own step and quota check. Stop when the user says so.

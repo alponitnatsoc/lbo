@@ -13,11 +13,11 @@ changed as a side effect.
 
 ```json
 {"goal": "what the product is for, in two sentences",
- "objectives": [{"id": "O1", "name": "Consolidate every source into one library", "text": "the full statement",
+ "objectives": [{"id": "O1", "name": "Let a customer order without an account", "text": "the full statement",
                  "status": "active | deferred"}],
- "flows": [{"id": "U1", "name": "Import photos from a folder", "features": ["F-R01"]}],
+ "flows": [{"id": "U1", "name": "Place an order", "features": ["F-R01"]}],
  "features": [{"id": "F-R01", "name": "", "status": "implemented | planned | replaced | removed",
-               "reqs": ["R01"], "modules": ["App/Storage.swift"], "objectives": ["O1"]}],
+               "reqs": ["R01"], "modules": ["src/orders.ts"], "objectives": ["O1"]}],
  "nfr": [{"id": "N1", "kind": "security | privacy | performance | scalability | maintainability | accessibility",
           "rule": "no network access", "reqs": ["R02"]}],
  "links": [{"from": "R05", "to": "R03", "type": "depends | extends | conflicts | replaces"}]}
@@ -25,7 +25,8 @@ changed as a side effect.
 
 - No map yet: `lbo.sh map-seed` builds one from the backlog (one feature per requirement, links
   from `deps`). Then ask the user for the goal in one or two sentences and for any rule that
-  must always hold (those become `nfr` entries). Do not build the map by reading code.
+  must always hold (those become `nfr` entries). Write a copy of the map with both added to
+  `drafts/map.json` and install it with `lbo.sh map-set`. Do not build the map by reading code.
 - **`map <objectives or a source document>`** fills in what the backlog does not say. A backlog
   usually covers only current work, while the product already has features and goals beyond it.
   Save the person's objectives, verbatim, to `drafts/map.request.md` (with the path of any
@@ -40,9 +41,10 @@ changed as a side effect.
   person, not something to fill in yourself. Every new requirement names the objective it serves;
   one that serves none is asked about before it is accepted.
 - The map is the dependency matrix. `lbo.sh impact` reads it together with the backlog and
-  prints, for a set of files: the requirements that share those files (done and pending), the
+  prints, for a set of files: the requirements that share or overlap those files (done and pending; `src/** ~ src/a` is a wildcard covering a path), the
   features on them, and every rule in force. Rules apply to every requirement.
-- You do not edit the map by hand. `lbo.sh accept` updates it from a confirmed draft.
+- You never edit `map.json` itself. `lbo.sh accept` updates it from a confirmed draft, and
+  `lbo.sh map-set` installs a whole new one.
 
 ## `add`: one round, then confirm
 
@@ -58,7 +60,7 @@ changed as a side effect.
    - what it touches: each entry in `effects` that is not `none`, as one sentence;
    - its questions, at most 3.
    Do not show file names, sizes, or tags unless they ask.
-4. If the answers change anything, save them to `drafts/<id>.answers.md` and dispatch the Analyst
+4. If the answers change anything, save them to `drafts/<id>.answers.md`, name that file in the prompt, and dispatch the Analyst
    once more to finalise the draft. One revision; after that, save what there is and let the
    person correct it later with another `add`.
 5. If the person said where it goes ("before R07", "first", "in place of R12"), the draft's
@@ -76,7 +78,7 @@ The Analyst gives every requirement that `lbo.sh impact` listed one effect:
 |---|---|---|
 | `none` | Shares files but not behaviour | Nothing |
 | `reverify` | A finished requirement could be broken by this one | Its checks are added to the new item's VERIFY step |
-| `update` | A pending requirement's text must change | Marks it `NEEDS_UPDATE`; it cannot start until revised through `add` |
+| `update` | A pending requirement's text must change | Marks it `NEEDS_UPDATE`; it cannot start until revised through `add`. Refused for the requirement being built: park it first, or draft again after it is closed, because an update does not reopen a finished requirement |
 | `replace` | The new requirement supersedes it | Marks it `REPLACED`, only with `--confirmed-replace` |
 | `remove` | It is no longer wanted | Marks it `REMOVED`, only with `--confirmed-replace` |
 
@@ -96,13 +98,14 @@ the id of the requirement that replaced them, so the history of what the product
 ## Non-functional requirements
 
 A request such as "it must be faster", "nobody else should see my data", or "it should keep
-working with 100,000 photos" is a requirement of `"type": "nfr"`. The Analyst writes it as a
+working with 100,000 orders" is a requirement of `"type": "nfr"`. The Analyst writes it as a
 rule in `map.nfr` with a measurable check where one is possible, tags the item with the kind
 (`security`, `performance`), and lists as `reverify` every finished requirement the rule now
 applies to. The tag switches on the matching reviewer for that item.
 
 ## Revising an item marked `NEEDS_UPDATE`
 
-Run `add` with the item's own id: the request file is the `note` left on the item plus the
-person's instruction. The Analyst rewrites `reqs/<id>.md` and the draft; after confirmation set
-the item back to `PENDING` with the new fields.
+Run `add` with the item's own id: write `drafts/<id>.request.md` with the `note` left on the item
+(`lbo.sh next <id>` prints it) plus the person's instruction. The Analyst rewrites `reqs/<id>.md`
+and the draft; after confirmation `lbo.sh accept <id>` replaces the item's fields, keeps its place
+and makes it `PENDING` again.

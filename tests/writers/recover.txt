@@ -1,0 +1,24 @@
+$ lbo recover --check
+ORPHAN T1: its session ended; run: lbo recover
+ORPHAN T2: its session ended; run: lbo recover
+ORPHAN T3: its session ended; run: lbo recover
+ORPHAN gate/verifier: its session ended; run: lbo recover
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","steps":[{"est_pct":1,"id":"gate","owner":"OWNER","role":"verifier","started_at":"TIME","status":"IN_PROGRESS"}],"tasks":[{"est_pct":1,"id":"T1","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":1,"id":"T2","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":1,"handoff":{"next":"n"},"id":"T3","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"}]}
+$ lbo recover
+recovered T1 (its session ended): PAUSED; it left work to verify, not redo:
+  6ea08f3 work
+  c1686d7 base
+recovered T2 (its session ended): READY (no commits, no handoff)
+recovered T3 (its session ended): PAUSED; it left work to verify, not redo:
+    (its handoff)
+recovered gate/verifier (its session ended): READY, dispatch it again
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"handoff":{"done":["6ea08f3 work","c1686d7 base"],"next":"Its session ended before the result was recorded. Check these commits against done_when and run the task check once: finish DONE if it holds, otherwise continue from them.","notes":["recovered: its session ended"]},"id":"T1","status":"PAUSED"},{"attempts":1,"est_pct":1,"id":"T2","status":"READY"},{"est_pct":1,"handoff":{"next":"n"},"id":"T3","status":"PAUSED"}]}
+$ lbo recover
+ok: no orphaned work
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"handoff":{"done":["6ea08f3 work","c1686d7 base"],"next":"Its session ended before the result was recorded. Check these commits against done_when and run the task check once: finish DONE if it holds, otherwise continue from them.","notes":["recovered: its session ended"]},"id":"T1","status":"PAUSED"},{"attempts":1,"est_pct":1,"id":"T2","status":"READY"},{"est_pct":1,"handoff":{"next":"n"},"id":"T3","status":"PAUSED"}]}

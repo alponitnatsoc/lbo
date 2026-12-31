@@ -4,10 +4,25 @@ Issues and pull requests are welcome. By opening a pull request you agree that y
 may be distributed under this project's license and under the commercial licenses its author
 grants. Before opening a pull request:
 
-- Run `tests/smoke.sh`; it needs only `git` and `jq`, and takes about a minute.
-- After a change to `status`, `report` or `stale`, change the Rust and the shell version together, build,
-  and run `tests/core.sh` and `tests/core.sh --shell`. Rust changes must pass `cargo clippy` with
-  warnings as errors, and a new package needs the author's approval first.
+- Build the Rust program first, and again after a change to `core/`; the tests of commands that change the state need it:
+  `cargo build --release --locked --manifest-path core/Cargo.toml`.
+- Run `tests/smoke.sh`; it needs `git`, `jq` and that build, and takes about a minute. Do not run two at once on one
+  machine: it looks at all processes, so one can fail because of the other.
+- Run the tests for what you changed:
+
+  | Changed | Run |
+  |---|---|
+  | Anything | `tests/smoke.sh` |
+  | Anything in `core/` | `cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings`, `cargo test --release --locked --manifest-path core/Cargo.toml`, `tests/core.sh`, `tests/writers.sh`, `tests/state.sh` |
+  | `status`, `report` or `stale` | Change the Rust and the shell version together; then also `tests/core.sh --shell` |
+  | A command that changes the state, in `core/` or `scripts/`, or a file in `templates/` | `tests/writers.sh`, `tests/state.sh` |
+  | `packaging/release.sh` | `tests/release.sh` (the smoke test runs it too) |
+
+  `ONLY=<name>` limits `tests/writers.sh` and `tests/state.sh` to one case.
+- `tests/writers.sh` compares with recordings of 0.8.1. When a command differs on purpose, put the lines and the reason in
+  `tests/writers/<case>.meant`; do not record again. New behaviour gets a test in `tests/state.sh`.
+- State files are changed only by the Rust program, through `Store` in `core/src/store.rs`: never with `jq` in a script, and never by
+  telling an agent to edit one. A new Rust package needs the author's approval first.
 - Keep `SKILL.md` at 300 lines and 2,600 words or fewer (the smoke test checks both). It is
   loaded on every invocation, so it holds only what every iteration needs. Put anything tied to
   one moment (starting a requirement, closing it, intake) in that moment's file under
@@ -18,11 +33,12 @@ grants. Before opening a pull request:
 - Keep graphify use code-only. Nothing in this skill should trigger a model call through it.
 - Add a line to `CHANGELOG.md`.
 - Turn on the pre-push check once after cloning: `git config core.hooksPath .githooks`. It runs
-  ShellCheck (when installed) and `tests/smoke.sh` before every push, and `clippy` and `tests/core.sh` when the push
-  changes the Rust program or the scripts.
-- `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, the Rust build with `clippy` and
-  `tests/core.sh`, ShellCheck at warning level, and a check that the version in `SKILL.md`, the changelog, the README and
-  the tag agree. It warns when the Homebrew tap still serves an older version.
+  ShellCheck (when installed) and `tests/smoke.sh` before every push, after building the Rust program. When the push changes the Rust program, the
+  scripts, the templates or their tests, it also runs `clippy`, `cargo test`, `tests/core.sh`,
+  `tests/writers.sh` and `tests/state.sh`.
+- `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, after a Rust build; the Rust program
+  with `clippy`, `cargo test`, `tests/core.sh`, `tests/writers.sh` and `tests/state.sh`; ShellCheck
+  at warning level; and a check that the version in `SKILL.md`, the changelog, the README and the tag agree. It warns when the Homebrew tap still serves an older version.
 - Changes reach `main` only through a pull request with those four `CI` jobs green. Direct and force pushes are refused.
 - **The macOS check that counts is the local one:** the pre-push hook, on a Mac. `CI macOS` repeats it on GitHub after a merge and
   nothing waits for it, because GitHub often has no Mac free ("The job was not acquired by Runner"). Fix a real failure
@@ -62,11 +78,21 @@ to record the review.
 | [`references/roles.md`](references/roles.md) | Read for `roles` and `run <role>`: the roles, which ones run, switching them |
 | [`references/team.md`](references/team.md) | Read only for the team path: Architect calls, parallel file locks, Merger, conformance review |
 | [`references/unattended.md`](references/unattended.md) | Read only in unattended runs: the Decider, hard limits, parking, checkpoints, waiting requests, skill proposals |
-| [`scripts/lbo.sh`](scripts/lbo.sh) | Helper: setup and readiness (`setup`, `check`, `doctor`, `init`), worktrees and briefs, task and step state (`start`, `finish`, `stale`), running checks (`exec`, `watch`), closing order (`gate`), file-lock and test-change checks (`diffcheck`, `testdiff`), intake and map (`impact`, `accept`, `map-seed`, `map-set`, `coverage`, `roles`), landing, checkpoints and parking (`land`, `rollback`, `park`), graph lookups, usage readings |
-| [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, stops hung sessions; `--unattended` lets the Decider answer for you |
-| [`core/`](core/) | The Rust version of `status`, `report` and `stale`; `lbo.sh` calls it when it is installed |
+| [`scripts/lbo.sh`](scripts/lbo.sh) | Helper: setup and readiness (`setup`, `check`, `doctor`, `init`), worktrees and briefs, a requirement's start and end (`next`, `feature`, `close`), task and step state (`tasks`, `start`, `finish`, `handoff`, `stale`), the loop's state (`loop`), running checks (`exec`, `watch`), closing order (`gate`), file-lock and test-change checks (`diffcheck`, `testdiff`), intake and map (`impact`, `accept`, `backlog`, `map-seed`, `map-set`, `coverage`, `roles`), landing, checkpoints and parking (`land`, `rollback`, `park`), graph lookups, usage readings |
+| [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, stops hung sessions; with two runtimes, hands over between them and reads their usage; `--unattended` lets the Decider answer for you |
+| [`core/`](core/) | The Rust program, `lbo-core`: makes every change to the state files, and runs `status`, `report` and `stale`. `lbo.sh` calls it |
+| `core/src/main.rs`, `args.rs` | The list of commands; the options and JSON they are given |
+| `core/src/folders.rs`, `model.rs`, `locate.rs` | Every path to a state file; one type per state file, unknown fields kept; the field a JSON error is about |
+| `core/src/store.rs`, `process.rs` | The lock, and the one way to save: whole files, and several together through a journal; whether a process has ended |
+| `core/src/work.rs`, `checks.rs`, `paths.rs` | `start`, `finish`, `handoff`, `tasks`; checks that are running; whether two tasks may write the same files, and whether a check names the main checkout |
+| `core/src/requirement.rs` | `next`, `feature`, `gate`, `close`, `park`, and what `land` and `rollback` record |
+| `core/src/intake.rs`, `decisions.rs` | `request`, `accept`, `backlog`, `map-seed`, `map-set`; `decide` |
+| `core/src/driver.rs`, `ledger.rs`, `quota.rs`, `calibration.rs` | `loop` and usage readings; runtimes, their quota ledgers and usage windows; what is used and whether more work fits; the estimates and what corrects them |
+| `core/tests/quota_sequences.rs` | Random sequences of quota commands against a model of the real usage; `cargo test` runs it, `SEEDS=600` runs more |
+| `core/src/status.rs`, `report.rs`, `stale.rs`, `time.rs` | The three commands that also have a shell version; minutes and seconds |
 | [`templates/config.json`](templates/config.json) | Global config: plan size, model names, caps |
 | [`templates/board.json`](templates/board.json) | Per-project task board: loop status, active tasks, calibration, telemetry |
+| [`templates/backlog.json`](templates/backlog.json) | The empty backlog that commands read when a project has none yet |
 | [`templates/draft.json`](templates/draft.json) | Format of the requirement draft the Analyst writes for `add` |
 | [`assets/logo.svg`](assets/logo.svg) | The project logo |
 | [`packaging/build-core.sh`](packaging/build-core.sh) | Builds the ready-made files of the Rust program, with license notices and checksums |
@@ -74,7 +100,9 @@ to record the review.
 | [`packaging/release.sh`](packaging/release.sh) | Publishes a version in one command: checks, tag, files, Homebrew; `tests/release.sh` tests it with stand-ins |
 | [`packaging/homebrew/`](packaging/homebrew/) | The Homebrew formula template, and `bump.sh`, which writes the formula for a released version into the tap |
 | [`tests/smoke.sh`](tests/smoke.sh) | Smoke test of the scripts, with stub commands on a throwaway home directory and repo, and of the documentation; also run by CI |
-| [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions with recorded output on sample projects |
+| [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares the Rust and shell versions of `status`, `report` and `stale` with recorded output on sample projects |
+| [`tests/writers.sh`](tests/writers.sh), `tests/writers/` | Compares the commands that change the state with recordings of 0.8.1: output, exit code and every state file. `<case>.txt` is a recording, `<case>.meant` the lines that differ on purpose, with reasons |
+| [`tests/state.sh`](tests/state.sh) | What recordings cannot show: commands at the same time, killed commands, damaged and unknown content, loops sharing an account, and the commands added in 0.9.0 |
 | [`tools/code.sh`](tools/code.sh) | For work on lbo: lists the parts of a file and prints one, so nobody reads a long file whole |
 | [`docs/`](docs/) | The guides for a person |
 | [`AGENTS.md`](AGENTS.md) | Rules for an agent that changes lbo itself (`CLAUDE.md` only points to it) |

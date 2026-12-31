@@ -2,7 +2,8 @@
 # Runs the smoke test (scripts and documentation consistency) before every push, and ShellCheck when it is
 # installed. On macOS, install coreutils (brew install coreutils) so the smoke test also checks the scripts with
 # GNU stat, as CI on Linux does.
-# When the push changes the Rust program or the scripts, it also runs clippy and tests/core.sh.
+# It builds the Rust program first, which the smoke test needs.
+# When the push changes the Rust program or the scripts, it also runs clippy, cargo test, tests/core.sh, tests/writers.sh and tests/state.sh.
 # Turn on once per clone: git config core.hooksPath .githooks
 top=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
@@ -13,19 +14,23 @@ else
     [ "$new" != "$zero" ] || continue   # a deletion pushes no code
     push=1; base=$old
     git cat-file -e "$old^{commit}" 2>/dev/null || base=$(git merge-base "$new" origin/main 2>/dev/null)
-    [ -n "$base" ] && git diff --quiet "$base" "$new" -- core scripts tests/core tests/core.sh || core=1
+    [ -n "$base" ] && git diff --quiet "$base" "$new" -- core scripts templates tests/core tests/core.sh tests/writers tests/writers.sh tests/state.sh || core=1
   done
 fi
 [ "$push" = 1 ] || exit 0
 if command -v shellcheck >/dev/null; then
-  (cd "$top" && shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
+  (cd "$top" && shellcheck -S warning scripts/*.sh tools/*.sh tests/smoke.sh tests/core.sh tests/writers.sh tests/state.sh tests/release.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push) || exit 1
+fi
+PATH=$PATH:$HOME/.cargo/bin
+if command -v cargo >/dev/null; then   # the smoke test needs the program whatever the push changes; this is quick when it is built
+  (cd "$top" && cargo build --release --locked --manifest-path core/Cargo.toml) || exit 1
 fi
 if [ "$core" = 1 ]; then
-  PATH=$PATH:$HOME/.cargo/bin
   (cd "$top" && tests/core.sh --shell) || exit 1
   if command -v cargo >/dev/null; then
-    (cd "$top" && cargo build --release --locked --manifest-path core/Cargo.toml &&
-      cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings && tests/core.sh) || exit 1
+    (cd "$top" && cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings &&
+      cargo test --release --locked --manifest-path core/Cargo.toml && tests/core.sh &&
+      tests/writers.sh < /dev/null && tests/state.sh < /dev/null) || exit 1
   else echo "pre-push: Rust is not installed, so the Rust program was not checked here; CI checks it" >&2; fi
 fi
 exec "$top/tests/smoke.sh"

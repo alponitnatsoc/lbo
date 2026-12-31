@@ -1,0 +1,43 @@
+$ lbo land squash R02: two
+lbo: the checkout has uncommitted changes; land refuses to touch it
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo land squash R02: two
+Squash commit -- not updating HEAD
+landed R02 on main at 9f321106e9a256b978705c580c1b322847acb275 (not pushed); checkpoint tag lbo/R02; undo with: lbo.sh rollback R02
+exit 0
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"9f321106e9a256b978705c580c1b322847acb275","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"squash"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+9f32110 R02: two
+c1686d7 base
+lbo/R02         lbo checkpoint R02: landed on main, before c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb
+* main
+$ lbo rollback R02 --reset
+lbo: commits were added after R02; use: lbo.sh rollback R02
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"9f321106e9a256b978705c580c1b322847acb275","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"squash"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo rollback R02 nope
+exit 1
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"9f321106e9a256b978705c580c1b322847acb275","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"squash"},"deps":["R01"],"id":"R02","size":"L","status":"DONE","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+$ lbo rollback R02
+rolled back R02 on main (revert, not pushed); it is ROLLED_BACK in the backlog and will not start again by itself
+exit 0
+--- STATE/backlog.json
+{"items":[{"id":"R01","mine":7,"status":"DONE","title":"one"},{"checkpoint":{"after":"9f321106e9a256b978705c580c1b322847acb275","at":"TIME","before":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","branch":"main","mode":"squash"},"deps":["R01"],"id":"R02","rolled_back_at":"TIME","size":"L","status":"ROLLED_BACK","title":"two"},{"deps":["R02","R01"],"id":"R03","status":"PENDING","title":"three","writes":["src/**"]},{"id":"R04","status":"PENDING","title":"four"},{"id":"R05","note":"old","status":"NEEDS_UPDATE","title":"five"}],"land":"ff","mine":true}
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+Revert "R02: two"
+later
+R02: two
+base

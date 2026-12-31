@@ -13,11 +13,12 @@ wait_s=${RELEASE_WAIT_S:-20}; tries=${RELEASE_TRIES:-90}     # 30 minutes for ea
 step() { echo "== $*"; }
 die() { echo "release: $*" >&2; exit 1; }
 
-checks() {   # the required macOS check
-  tests/smoke.sh && tests/core.sh --shell &&
+checks() {   # the required macOS check; the build comes first, because the smoke test needs the program too
   cargo build --release --locked --manifest-path core/Cargo.toml &&
+  tests/smoke.sh && tests/core.sh --shell &&
   cargo test --release --locked --manifest-path core/Cargo.toml &&
-  cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings && tests/core.sh
+  cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings && tests/core.sh &&
+  tests/writers.sh < /dev/null && tests/state.sh < /dev/null
 }
 wait_checks() {   # $1 repo, $2 commit, then the names of the checks that must be green there
   local r=$1 c=$2 i=0 all name state; shift 2

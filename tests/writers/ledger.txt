@@ -1,0 +1,21 @@
+$ lbo start T1
+T1 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"},{"est_pct":4,"id":"T2","status":"READY"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"mine":1,"t3_calls":0,"window_start":"TIME"}
+$ lbo finish T1 DONE 0
+T1 DONE
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","status":"DONE"},{"est_pct":4,"id":"T2","status":"READY"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":0,"t3_calls":1,"window_start":"TIME"}
+$ lbo start T2
+T2 IN_PROGRESS
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":4,"id":"T1","status":"DONE"},{"est_pct":4,"id":"T2","owner":"OWNER","started_at":"TIME","status":"IN_PROGRESS"}]}
+--- HOME/accounts/claude-0.json
+{"ledger_pct":4,"t3_calls":1,"window_start":"TIME"}

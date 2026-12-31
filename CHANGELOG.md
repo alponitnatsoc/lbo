@@ -2,32 +2,142 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-31
+
+Three big steps. The Rust program now makes every change to the state files, and is required for it. A requirement lands only
+when its tasks, checks and changed files are proven. And an unattended run can use a Claude Code and a Codex subscription in turn.
+
+**When you update:** install the Rust program (Homebrew and `lbo setup` do it). Existing state loads as it is, and no file moves. A
+requirement that is in progress needs one more run of its checks before it can land.
 
 ### Added
 
-- `tools/code.sh`, for work on lbo itself: it lists the commands, functions, types or headings of a file with their
-  lines, and prints one of them. Found on real sessions: agents that changed lbo filled 40 to 74% of their context by
-  reading `lbo.sh`, the tests and the references whole. The code graph could not help, because it does not see the
-  commands of `lbo.sh`. `AGENTS.md` now says to use it.
-- `packaging/release.sh <version>` publishes a version in one command, from the checks to Homebrew. It stops at the first
-  failure and can be run again. Before, a release was five manual steps with an approval for each.
+- **Proof at landing.** `land`, and `gate next` when you land by hand, refuse until the tasks are done and their work is merged and
+  committed, every listed check has passed on exactly the content that lands, only allowed files changed, and you said yes to changed
+  assertions. The refusal lists what is
+  missing and the commands that solve it; `gate` shows it beforehand. Files under the project's `docs` paths are always allowed and
+  make no check run again. A yes for other files, or for tests that failed before too, is recorded as decision `<id>-files` or
+  `<id>-checks`. Before, `land` looked at none of this.
+- `exec` records the command, the commit, the content and the unsaved changes of every run in `logs/runs.jsonl`, and the
+  files in the allowed paths that the check itself made or changed. The Verifier's
+  brief leaves out checks that have passed on exactly this content.
+- **The relay: `lbo-loop claude codex`** uses two subscriptions in turn. When the 5-hour window or the week of one is used up, or its
+  CLI does not work, the other goes on from the board; when both are used up, the loop waits for the first reset. It reads the real
+  usage of both CLIs before each session, without a model call. Before, an unattended run slept for hours beside a subscription
+  that was not in use. Calls with one runtime work as before.
+- The setting `keep_pct`, per runtime, leaves a share of the usage window (in a relay also of the week) for your own work.
+- The project setting `clean_repo` (off by default) keeps the files of coding agents out of the repository: `land` refuses a
+  requirement that adds or changes `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` or `graphify-out`, in any folder, and
+  says how to go on. In real use, requirement texts had told agents to build the code graph inside the repository.
+- Commands for the edits agents made by hand: `next` starts a requirement, `tasks` puts task rows on the board, `feature` records
+  how its tasks run and which tests failed before it, `handoff` stores a stopped agent's note, `close` archives the tasks and
+  records the result, `loop` sets the loop's status, mode and runtime, and `backlog import`, `set`, `project` and `requeue` change
+  the backlog. The skill's instructions use them, and no longer tell an agent to edit a state file.
+- `commit <task> "<message>" --executable <file> ...` makes files executable, in the commit and in the worktree. In a real run
+  `chmod +x` was refused, and a test script could not be fixed.
+- `rollback <id> --done` records that you undid a landing yourself, for when lbo cannot prove it.
+- `usage <pct> [reset]` takes the time the 5-hour window resets, and prints until when the figure counts.
+- For work on lbo itself: `tools/code.sh` prints one part of a file, because agents filled 40 to 74% of their context by reading files
+  whole. `tests/writers.sh` compares the commands that change the state with recordings of 0.8.1, and `tests/state.sh` tests
+  commands at the same time, killed commands and damaged files. `packaging/release.sh <version>` publishes a version in one command.
 
 ### Changed
 
-- The README is now a short introduction. The rest moved to guides in `docs/` (setup, daily use, unattended runs, how it
-  works, troubleshooting, releasing), `CONTRIBUTING.md`, and `AGENTS.md` for agents that change lbo itself. The smoke test
-  checks each guide, and now every link between them.
-- The required macOS check is now the local one: the pre-push hook on a Mac, which also runs `clippy` and `tests/core.sh`
-  when a push changes the Rust program or the scripts. On GitHub, `CI macOS` runs only after a merge and nothing waits
-  for it, because GitHub often had no Mac free and the run ended red without starting. The macOS files of a release are
-  built on a Mac.
-- `main` takes changes only through a pull request with green Linux checks, here and in the Homebrew tap. A new
-  formula version is now a pull request too.
+- **Commands that change the state have no shell version any more.** Without the Rust program they change nothing and say how to
+  install it; `check` and `doctor` report it. `status`, `report` and `stale` keep their shell version. `impact` needs the program too.
+- **`start` enforces the quota and `max_parallel`.** Both were only text: with a limit of 2, five agents were started and the ledger
+  went to 102%. It refuses with exit code 75, changes nothing, and shows the figures, the work that
+  runs in other projects, and the ways on. What a session that has ended left on the board does not count, and work
+  that began more than 5 hours ago is not carried into later windows. From `VERIFY` to `LAND` the
+  requirement's own work may use the reserve.
+- **The quota ledger follows the real window.** A usage figure counts until the reset, not for 10 minutes, and lbo adds the estimates
+  of the work since, in all projects. A real rate limit counts as 100% until the reset, and raises the estimates once. Before, the
+  loop could wait for hours in a fresh window, or go on past the limit. `lbo dash` shows the percentage that `start` uses.
+- `testdiff` asks only for changed or removed assertions and tests. Other changed lines, such as waits and setup, are listed and
+  need no yes. In a file where it recognises no assertion, every line still does. A test file that was renamed counts as removed:
+  before, one that was renamed and weakened at once was not listed.
+- `diffcheck _int` allows the project's `docs` paths, and does not count files that came in with a merge of the main branch.
+- `land` no longer deletes unmerged task branches or unsaved files: branches stay and are named, worktrees move to `kept/` in the
+  state folder, without what git ignores there (build output). `next` and `wt` do the same with a worktree of an earlier requirement.
+  `clean` leaves `kept/` alone, and `doctor` lists it.
+- `land` says "nothing to land" and ends well when a requirement needed no commit or was merged by hand. It refuses when work is not
+  committed or not merged, or no branch is checked out.
+- `next` brings the old branch of a parked requirement up to date. When that conflicts it starts again, and keeps the old work under
+  `lbo-old/<id>/`. Before, such a requirement could not land when your branch had moved meanwhile, which is the usual case.
+- `recover` names the uncommitted changes that an ended session left in the worktree and marks the task `PAUSED`. It said `READY`, as
+  if nothing had been done.
+- `accept`, `backlog set` and `backlog import` refuse a check that names the main checkout, where it would test the old code; that
+  parked a good requirement in a real run. `accept` also takes the revised draft of a `NEEDS_UPDATE` requirement, and refuses a draft
+  that updates, replaces or removes the requirement being built.
+- The Analyst writes checks that prepare what they need, recognise an expected failure by its exit code and message, and run the
+  behaviour that changes. In real runs, checks could not run, or passed for the wrong reason.
+- A refused command no longer halts the whole run: only a refused write to git or to lbo's state does. Otherwise the requirement is
+  parked with the command as the reason, and the run goes on with the next one.
+- `finish` records the estimate against the real figure and corrects later estimates itself.
+- A state file with a value of the wrong type stops the command, with the file and the field in the message. Fields lbo does not
+  know are kept. Known fields that are `null` are dropped when a file is written, and the order of the fields can change.
+- A runtime is a name under `runtimes` in `config.json`; another name is refused. `loop runtime` refuses a change while work runs.
+- The status line and `usage codex` print `unknown` for a missing figure. Wrong usage of `start`, `finish` and `decide` always exits 1.
+- The README is now a short introduction, and the rest moved to guides in `docs/`, `CONTRIBUTING.md`, and `AGENTS.md` for agents that
+  change lbo itself. `main` and the Homebrew tap take changes only through a pull request with green Linux checks; the required macOS
+  check is the local one, because GitHub often had no Mac free.
+
+### Removed
+
+- The rule about three failures with the same `err_sig`. Nothing read the field, and a task fails before a third one.
 
 ### Fixed
 
-- The setup guide said ten role agents; there are eleven.
+State and killed commands:
+
+- A change of several files is saved whole: when a command is killed halfway, the next one finishes it. Before, a killed `accept`
+  could leave the backlog without the map and refuse a second run, and `start` and `finish` the board without the ledger.
+- The loop script and the status line changed state files without the lock, and could overwrite another command's change. A command
+  killed while it cleared the lock of another killed command blocked every later change.
+- `recover` could take a live session for an ended one, in a sandbox that hides other processes, such as Codex's, or in a shell with
+  another language setting. It then put a running task back to `READY`. What lbo may not ask about now counts as running.
+- `land` and `rollback` can be repeated after they were stopped. `status` and `doctor` show an unfinished landing; `close`, `park` and
+  `gate next` refuse until it is finished. When a hook refuses the squash commit, `land` puts your checkout back.
+
+Checks and tests:
+
+- **`testdiff _int`, the check for weakened tests after each serial task, always answered "none".** It looked for a branch that
+  does not exist. `testdiff all`, before landing, did find them.
+- **`exec` ran a check in whatever folder it was called from.** In a real run three Verifiers called it from the main checkout: one
+  check passed on the old code, and one false failure parked a good requirement. It now runs in the worktree in use and prints which.
+  With several in use, or none yet, it refuses.
+- **`diffcheck` answered `OK: 0 files` for a branch that does not exist.** That is now an error, and the requirement's id means the
+  whole requirement, as `_int` does.
+- `exec` refuses a command with a `$NAME` that nothing sets, and names it. Briefs print every listed check as a complete command.
+  Before, the Verifier skipped a check with a variable, and the run halted.
+- `next` took the checks of `reverify` requirements that were not finished. Only those of `DONE` requirements count now.
+- `testdiff` and `diffcheck` read file names with spaces or accents correctly.
+- `start` compared write paths as plain text, so two agents could write the same file. `src/a/**` and `src/a/x.swift` now count as
+  shared, and `src/a` and `src/ab` do not. It refuses work on the integration branch while the Decider reads changed tests there.
+- A diagnosis overwrote that of another requirement. Its file name now has the requirement in it: `findings/diag-<requirement>-<id>.md`.
+
+Parking and undoing:
+
+- **`park` did nothing, without a message, when the requirement had no worktree yet** (0.7.0 to 0.8.1), so an unattended run could not
+  go on to the next one. It now sets the requirement aside.
+- **`park` lost the uncommitted work of unfinished tasks.** It now commits the work of every worktree on its own branch, and removes
+  nothing when that fails.
+- `park` marked a `DONE`, replaced or rolled back requirement as `PARKED`. It now refuses one that is done or has landed, and an
+  ended one keeps its status.
+- **`rollback` always refused a requirement landed with `ff` when its branch held a merge**, as after two parallel tasks. It now
+  undoes a requirement as one revert commit, and refuses when later work moved the code elsewhere.
+
+Unattended runs:
+
+- **A check longer than 10 minutes could not finish in `lbo-loop claude`**, because `claude -p` stops background work 10 minutes after
+  its last turn. The loop now raises that to the session's own time limit, unless you have set
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`.
+- `lbo-loop codex` could not make a worktree or commit, because Codex's sandbox keeps `.git` read-only. It now gives the
+  session the repository's git folder. That includes `.git/hooks` and `.git/config`; see `docs/unattended.md`.
+- Two loops waiting on one account: the second to wake waited again and then cleared what the first had recorded.
+- `loop.sh` waits by the clock. After the Mac had slept, a wait ended too late by that time.
+- A run ended at once when the last requirement had closed as `DONE`, even with work waiting.
+- After an unattended run, interactive sessions could go on deciding for the person. `loop mode interactive` now ends that.
 
 ## [0.8.1] - 2026-12-30
 
@@ -103,7 +213,7 @@ runs after a `cd`, and nobody is there to answer.
   sessions use, the skill link and the install path, and prints the ones that are missing before
   any session starts.
 - `rollback --reset` refuses a requirement that was already pushed; the default revert still works.
-- `testdiff` forgot approvals: on Luma's R19 two sessions in a row sent the same 27 lines to the
+- `testdiff` forgot approvals: in a real run two sessions in a row sent the same 27 lines to the
   Decider, and landing would have asked again. Lines covered by decision `<feature>-testdiff` are no
   longer listed; lines changed after it are.
 - The decision log saved a heading of the Decider's file as the reason. It now saves the first
@@ -304,8 +414,7 @@ Until now `loop.sh` stopped at the first decision that needed them, which `repor
 ### Removed
 
 - The advice to turn on XCTest's per-test time limit (120 s). The `exec` kill switch already
-  stops a hung check, and a fixed limit can fail a slow but healthy UI test: one project has a
-  107 s test. Kept after the same review, because each one is cheap and measurable: `ORPHAN`
+  stops a hung check, and a fixed limit can fail a slow but healthy UI test. Kept after the same review, because each one is cheap and measurable: `ORPHAN`
   (script output only), the Test Validator's `SLOW` label (the suite time before and after is
   in `logs/durations.json`), and `check_runs_max` (runs per task are in `logs/runs.jsonl`).
 
@@ -490,7 +599,7 @@ retry repeated the work. Over an hour went on about eleven check runs and on rea
 
 ## [0.4.2] - 2026-12-29
 
-Changes from the first requirement where a verification gate failed repeatedly on a real project.
+Changes from the first requirement where a verification gate failed repeatedly in real use.
 
 ### Added
 

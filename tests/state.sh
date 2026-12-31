@@ -1,0 +1,1663 @@
+#!/usr/bin/env bash
+# Tests of the state files that tests/writers.sh cannot make by comparing with 0.8.1: commands at the same time, killed
+# commands, damaged and unknown content, two folders, several loops on one account, and the commands added in 0.9.0.
+#   tests/state.sh          all of them; ONLY=<name> runs one
+# Build the Rust program first: cargo build --release --locked --manifest-path core/Cargo.toml
+set -eu
+export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null LBO_NO_UPDATE_CHECK=1
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars) LBO_LOCK LBO_NOW
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+SKILL=$(cd "$(dirname "$0")/.." && pwd -P); L=$SKILL/scripts/lbo.sh
+export LBO_CORE=${LBO_CORE:-$SKILL/core/target/release/lbo-core}
+[ -x "$LBO_CORE" ] || { echo "build it first: cargo build --release --locked --manifest-path core/Cargo.toml" >&2; exit 1; }
+T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
+export HOME=$T/user; mkdir -p "$HOME"
+
+bad=0; checks=0
+fail() { bad=$((bad + 1)); echo "FAIL $t: $1"; [ ! -s "$T/out" ] || sed 's/^/  | /' "$T/out" | head -5; }
+ok() { checks=$((checks + 1)); "$L" "$@" > "$T/out" 2>&1 || fail "lbo $* ended with $?"; }
+no() {   # $1 = text the refusal must have; a refused command must change nothing
+  local want=$1 rc=0 was; shift; checks=$((checks + 1)); was=$(everything)
+  "$L" "$@" > "$T/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "lbo $* should be refused"
+  grep -qF -- "$want" "$T/out" || fail "lbo $* should say: $want"
+  [ "$(everything)" = "$was" ] || fail "lbo $* was refused but changed the state"
+}
+no_says() { checks=$((checks + 1)); ! grep -qF -- "$1" "$T/out" || fail "the output should not have: $1"; }
+says() { checks=$((checks + 1)); grep -qF -- "$1" "$T/out" || fail "the output should have: $1"; }
+is() {   # $1 = file, $2 = a jq condition that must hold
+  checks=$((checks + 1)); jq -e "$2" "$1" > /dev/null 2>&1 || { : > "$T/out"; fail "$(basename "$1") does not hold: $2, but is $(jq -c . "$1" 2>&1 | cut -c1-600)"; }
+}
+same() { checks=$((checks + 1)); [ "$1" = "$2" ] || { : > "$T/out"; fail "$3: expected '$1', got '$2'"; }; }
+everything() { (cd "$S" && cat ./*.json ./*.jsonl parked/* drafts/* "$LBO_HOME"/accounts/* 2>/dev/null) || true; }
+clean_up_left() {   # nothing of a finished or repaired change may stay behind
+  checks=$((checks + 1)); local left; left=$(find "$LBO_HOME" \( -name '.lock' -o -name '.lock.takeover' -o -name '.unfinished.json' -o -name '*.tmp' \) | head -3)
+  [ -z "$left" ] || fail "$1 left $left"
+}
+fresh() {   # a new home, a new repository with one commit, and its state folder in $S
+  rm -rf "${T:?}/home" "${T:?}/repo"; export LBO_HOME=$T/home; git init -q -b main "$T/repo"; cd "$T/repo"
+  echo a > a; git add a; git commit -qm base; S=$("$L" path); LEDGER=$LBO_HOME/accounts/claude-0.json
+}
+ITEMS='{"land":"ff","mine":"kept","items":[{"id":"R01","title":"one","writes":["src/**"],"checks":["make test"],"mine":7},{"id":"R02","title":"two","deps":["R01"]},{"id":"R03","title":"three"}]}'
+ROWS='[{"id":"T1","title":"a","role":"worker","writes":["src/a.x"],"est_pct":4,"mine":[1]},{"id":"T2","title":"b","role":"worker","writes":["src/b.x"],"est_pct":2,"deps":["T1"]}]'
+working() { fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; }   # R01 is active with two tasks
+closing() { working; ok start T1; ok finish T1 DONE; ok start T2; ok finish T2 DONE; edit board.json '.feature.gate = "CLOSED"'; }
+edit() { jq "$2" "$S/$1" > "$T/edit"; cp "$T/edit" "$S/$1"; }
+
+# ---- at the same time ----------------------------------------------------------------------------
+t_together() {   # five commands at once, 20 times: every change of every command is there afterwards
+  working; local i
+  for i in $(seq 1 20); do
+    "$L" decide "d$i" q yes why > "$T/p1" 2>&1 &
+    "$L" request "wish $i" > "$T/p2" 2>&1 &
+    "$L" backlog set R03 "{\"k$i\":$i}" > "$T/p3" 2>&1 &
+    "$L" tasks "{\"id\":\"N$i\",\"title\":\"n\",\"role\":\"worker\",\"writes\":[\"n/$i\"]}" > "$T/p4" 2>&1 &
+    "$L" feature baseline "test $i" > "$T/p5" 2>&1 &
+    wait
+  done
+  same 20 "$(jq -r .id "$S/decisions.jsonl" | sort -u | grep -c .)" "decisions"
+  same 20 "$(cat "$S"/drafts/*.request.md | sort -u | grep -c wish)" "requests"
+  is "$S/backlog.json" '[.items[] | select(.id == "R03") | keys[] | select(test("^k[0-9]"))] | length == 20'
+  is "$S/board.json" '([.tasks[] | select(.id | startswith("N"))] | length == 20) and (.feature.baseline_fail | length == 20)'
+  clean_up_left "five commands at once"
+}
+t_one_starts() {   # sessions that start the same thing at once: exactly one gets it
+  local i n
+  for i in 1 2 3 4 5; do
+    fresh; ok backlog import "$ITEMS"
+    for n in 1 2 3; do ("$L" next R01 > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
+    same 1 "$(grep -c won "$T/won")" "sessions that started R01"; rm "$T/won"
+    ok tasks "$ROWS"
+    for n in 1 2 3; do ("$L" start T1 > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
+    same 1 "$(grep -c won "$T/won")" "sessions that started T1"; rm "$T/won"; is "$LEDGER" '.ledger_pct == 4'
+  done
+}
+
+# ---- killed --------------------------------------------------------------------------------------
+draft() {
+  mkdir -p "$S/drafts" "$S/reqs"; echo text > "$S/reqs/$1.md"
+  jq -n --arg id "$1" '{item: {id: $id, title: "new", feature: "F1"}, map: {features: [{id: "F1", name: "n", status: "planned"}]}, effects: [{id: "R03", action: "update", why: "w"}]}' > "$S/drafts/$1.json"
+}
+k_accept() { working; draft R09; CMD=(accept R09); }
+k_start() { working; CMD=(start T1); }
+k_finish() { working; ok start T1; CMD=(finish T1 DONE 9.5); }
+k_next() { fresh; ok backlog import "$ITEMS"; CMD=(next R01); }
+k_close() { closing; CMD=(close '{"quota_pct":12}'); }
+k_park() { working; CMD=(park "needs a yes"); }
+picture() {   # the state without its times, to compare a run that was killed with one that was not
+  local f; for f in "$S"/*.json "$S"/*.jsonl "$S"/parked/*.json "$LEDGER"; do
+    [ -f "$f" ] && [ "$(basename "$f")" != repo.json ] || continue
+    echo "$(basename "$f") $(jq -S -c 'walk(if type == "number" and . > 1500000000 then "TIME" elif type == "object" then del(.owner, .base) else . end)' "$f")"
+  done
+}
+t_stopped() {   # stopped after each of its file writes, then run again: the same state as without the stop
+  local c n want rc
+  for c in accept start finish next close park; do
+    "k_$c"; ok "${CMD[@]}"; want=$(picture)
+    for n in 1 2 3 4 5; do
+      "k_$c"; rc=0; LBO_STOP_AFTER_WRITES=$n "$L" "${CMD[@]}" > "$T/out" 2>&1 || rc=$?
+      [ "$rc" != 0 ] || break   # it has fewer writes than that
+      same 137 "$rc" "$c stopped after write $n"
+      "$L" "${CMD[@]}" > "$T/out" 2>&1 || true   # it may say that it is done already
+      same "$want" "$(picture)" "$c stopped after write $n, then run again"; clean_up_left "$c after write $n"
+    done
+    [ "$n" -gt 3 ] || fail "$c should write at least three files (its journal and two more), stopped at $n"
+  done
+}
+t_killed() {   # kill -9 of the whole command at any moment, then run again
+  local c d want done_first=0
+  for c in accept start finish next close park; do
+    "k_$c"; ok "${CMD[@]}"; want=$(picture)
+    for d in 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
+      "k_$c"; set -m; "$L" "${CMD[@]}" > "$T/out" 2>&1 & pid=$!; set +m
+      sleep "$d"; if kill -9 -- "-$pid" 2>/dev/null; then :; else done_first=$((done_first + 1)); fi; wait "$pid" 2>/dev/null || true
+      "$L" "${CMD[@]}" > "$T/out" 2>&1 || true
+      same "$want" "$(picture)" "$c killed after ${d}s, then run again"; clean_up_left "$c killed after ${d}s"
+    done
+  done
+  [ "$done_first" -lt 48 ] || fail "no command was killed in time"
+}
+t_dead_lock() {   # what a killed command, also one of 0.8.1, leaves does not stop the next one
+  working; sleep 0 & local gone=$!; wait
+  ln -s "$gone" "$LBO_HOME/.lock"; ok loop note one; clean_up_left "a dead lock"
+  ln -s "$gone" "$LBO_HOME/.lock"; mkdir "$LBO_HOME/.lock.takeover"; ok loop note two; rmdir "$LBO_HOME/.lock.takeover" 2>/dev/null || true
+  ln -s "$gone" "$LBO_HOME/.lock"; echo 1 > "$LBO_HOME/.lock.takeover"; ok loop note three; clean_up_left "a takeover file"
+  is "$S/board.json" '.loop.note == "three"'
+}
+# Runs until the file $T/hold is gone, which also happens when this script ends. Its relative name keeps "lbo" out of its command.
+HOLD='while [ -e hold ]; do sleep 0.1; done'
+t_lock_holder() {   # a lock of the calling lbo command stays; one whose process id another program has now does not count
+  working; ln -s "$$" "$LBO_HOME/.lock"; export LBO_LOCK=$$; ok loop note shared; unset LBO_LOCK
+  same "$$" "$(readlink "$LBO_HOME/.lock")" "the lock of the caller"; rm -f "$LBO_HOME/.lock"
+  : > "$T/hold"; (cd "$T" && exec sh -c "$HOLD") & local other=$!
+  ln -s "$other" "$LBO_HOME/.lock"; ok loop note reused; kill -0 "$other" || fail "the other program should still run"
+  rm -f "$T/hold"; wait "$other" || true; clean_up_left "a reused process id"; is "$S/board.json" '.loop.note == "reused"'
+}
+# Commands of the system that answer as a sandbox does: `ps` fails. Process 1 cannot be signalled by a normal user either.
+sandboxed() { mkdir -p "$T/sandbox"; printf '#!/bin/sh\necho "ps: Operation not permitted" >&2; exit 1\n' > "$T/sandbox/ps"; chmod +x "$T/sandbox/ps"; PATH=$T/sandbox:$PATH "$@"; }
+t_sandbox() {   # what a sandbox does not let lbo ask about counts as alive: its lock, its task and its check stay
+  working; ln -s 1 "$LBO_HOME/.lock"; echo '{"rate_limits":{"five_hour":{"used_percentage":33}}}' > "$T/in"; sandboxed ok statusline < "$T/in"
+  same 1 "$(readlink "$LBO_HOME/.lock")" "the lock of a process that may not be signalled"; rm -f "$LBO_HOME/.lock"
+  ok start T1; edit board.json '.tasks[0].owner = "1|x"'; sandboxed ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  local run=$S/logs/R01-x.log.run; : > "$S/logs/R01-x.log"
+  jq -n --arg log "$S/logs/R01-x.log" --argjson now "$(date +%s)" '{pid: 1, pg: 1, name: "R01-x", cwd: "/", log: $log, start: $now, max: 30, usual: null}' > "$run"
+  ok watch; says "RUNNING R01-x"; [ -f "$run" ] || fail "watch deleted the record of a check that runs"
+  ok status; [ -f "$run" ] || fail "status deleted the record of a check that runs"
+  sleep 0 & local gone=$!; wait; edit board.json ".tasks[0].owner = \"$gone|x\""; sandboxed ok recover; is "$S/board.json" '.tasks[0].status == "READY"'   # certainly gone
+  ok start T1; edit board.json ".tasks[0].owner = \"$$|another start\""; ok recover; is "$S/board.json" '.tasks[0].status == "READY"'   # the number belongs to another program now
+}
+t_no_kill_program() {   # some small Linux images have no `kill` program: a dead lock is still found
+  working; sleep 0 & local gone=$! c; wait; rm -rf "$T/few"; mkdir "$T/few"; for c in sh ps; do ln -s "$(command -v "$c")" "$T/few/$c"; done
+  ln -s "$gone" "$LBO_HOME/.lock"; checks=$((checks + 1))
+  PATH=$T/few "$LBO_CORE" reading --home "$LBO_HOME" --project "$S" --lane "$S" --root "$T/repo" --runtime claude --used 5 --keep yes -- > "$T/out" 2>&1 || fail "reading ended with $?"
+  clean_up_left "a dead lock without a kill program"; is "$LBO_HOME/accounts/claude-0.reading.json" '.used_pct == 5'
+}
+t_busy() {   # another command writes for long: a waiting loop tries again; any other failure still ends it
+  working; mkdir -p "$T/other"; : > "$T/other/hold"; (cd "$T/other" && exec sh -c ": lbo; $HOLD") & local holder=$! i loop rc=0
+  ln -s "$holder" "$LBO_HOME/.lock"; LBO_LOCK_WAIT_MS=50 "$L" loop wake > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "the exit code of a busy lock"; rm -f "$LBO_HOME/.lock" "$T/second"
+  cat > "$T/session" <<X
+#!/bin/sh
+if [ -e "$T/second" ]; then exec "$L" loop "done" finished; fi
+: > "$T/second"; "$L" loop wait $(($(date +%s) + 2)) && ln -s "$holder" "$LBO_HOME/.lock"
+X
+  chmod +x "$T/session"; : > "$T/out"
+  LBO_LOCK_WAIT_MS=50 LBO_CMD=$T/session LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1 & loop=$!
+  for i in $(seq 1 100); do ! grep -q 'trying again' "$T/out" || break; kill -0 "$loop" 2>/dev/null || break; sleep 0.1; done
+  rm -f "$LBO_HOME/.lock" "$T/other/hold"; rc=0; wait "$loop" || rc=$?; wait "$holder" || true; same 0 "$rc" "loop.sh while the lock was busy"; is "$S/board.json" '.loop.status == "DONE" and .loop.note == "finished"'
+  working; ok loop wait; echo '{"ledger_pct": "a"}' > "$LEDGER"; checks=$((checks + 1)); if LBO_CMD=false LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1; then fail "a damaged ledger should end the loop"; fi; says "ledger_pct"
+}
+t_refused_write() {   # a folder that refuses a file: nothing changes, and other projects go on
+  [ "$(id -u)" != 0 ] || return 0   # nothing refuses root
+  working; chmod 500 "$LBO_HOME/accounts"; no "cannot write" start T1; ! grep -q IN_PROGRESS "$T/out" || fail "a refused start says that the task runs"
+  is "$S/board.json" '.tasks[0].status == "READY"'; clean_up_left "a refused write"
+  git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; ok status; ok request "a wish"
+  cd "$T/repo"; chmod 700 "$LBO_HOME/accounts"; ok start T1; says "T1 IN_PROGRESS"; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+}
+t_deleted_project() {   # an interrupted change of a project folder that was deleted since: its other files are finished, the folder stays away
+  working; local gone=$S rc=0; LBO_STOP_AFTER_WRITES=1 "$L" start T1 > "$T/out" 2>&1 || rc=$?; same 137 "$rc" "start stopped after its journal"
+  is "$LBO_HOME/.unfinished.json" 'keys | length == 2'; rm -rf "$gone"; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base
+  ok loop note x; same no "$([ -e "$gone" ] && echo yes || echo no)" "the deleted project folder is back"; is "$LEDGER" '.ledger_pct == 4'; clean_up_left "a deleted project"
+}
+
+# ---- what is in the files ------------------------------------------------------------------------
+t_unknown_fields() {   # fields lbo does not know, at every level, survive every command that writes the file
+  working; edit board.json '.mine = 1 | .loop.mine = 2 | .feature.mine = 3 | .tasks[0].deep = {"a": [1, {"b": null}]}'
+  jq -n '{features: [{id: "F1", name: "n", mine: 4}], mine: 5, links: [{from: "a", to: "b", mine: 6}]}' > "$S/map.json"
+  ok start T1; ok finish T1 DONE 3; ok start T2; ok finish T2 PAUSED; ok handoff T2 '{"next":"x","mine":8}'; ok loop note n; ok feature path parallel; draft R09; ok accept R09
+  is "$S/board.json" '.mine == 1 and .loop.mine == 2 and .feature.mine == 3 and .tasks[0].deep.a[0] == 1 and .tasks[0].mine == [1] and .tasks[1].handoff.mine == 8'
+  is "$S/backlog.json" '.mine == "kept" and .items[0].mine == 7'
+  is "$S/map.json" '.mine == 5 and .features[0].mine == 4 and .links[0].mine == 6'
+  ok start T2; ok finish T2 DONE; edit board.json '.feature.gate = "CLOSED"'; ok close; is "$S/archive.jsonl" 'select(.id == "T1") | .mine == [1] and .deep.a[0] == 1'
+}
+t_wrong_types() {   # the message names the file and the field, and the file stays as it is
+  working; edit board.json '.tasks[1].est_pct = "much"'; no 'tasks[1].est_pct' start T1; no 'board.json' start T1
+  working; edit board.json '.tasks[0].writes = "src"'; no 'tasks[0].writes' loop note x
+  working; edit backlog.json '.items[2].deps = 3'; no 'items[2].deps' backlog requeue R01; no 'backlog.json' backlog requeue R01
+  working; echo '{"features": 3}' > "$S/map.json"; draft R09; no 'map.json' accept R09; no 'features' accept R09
+  working; echo '{"loop": {' > "$S/board.json"; no 'board.json is damaged' start T1
+  working; : > "$S/board.json"; no 'board.json is damaged' loop note x
+  working; echo '{"ledger_pct": "a"}' > "$LEDGER"; no 'ledger_pct' start T1; no 'claude-0.json' start T1
+}
+t_two_folders() {   # a project folder and a lane folder that differ: each file in its own
+  fresh; local p=$T/project l=$T/lane; rm -rf "$p" "$l"; mkdir -p "$p/drafts" "$p/reqs" "$l"; mv "$S/board.json" "$l/"
+  c() { local w=$1; shift; checks=$((checks + 1)); "$LBO_CORE" "$w" --home "$LBO_HOME" --project "$p" --lane "$l" --root "$T/repo" --tiers "worker=t2" --owner "$$|x" -- "$@" > "$T/out" 2>&1 || fail "lbo-core $w $* ended with $?"; }
+  c backlog import "$ITEMS"; c next R01; c tasks "$ROWS"; c handoff T1 '{"next":"x"}'; c start T1; c finish T1 DONE 3; c start T2; c finish T2 DONE; c decide d q yes why; c request words; c map-seed
+  S=$p; draft R09; c accept R09; c loop note n; c gate to CLOSED; c close; c status < /dev/null; c next R02; c park why
+  same "archive.jsonl backlog.json decisions.jsonl drafts map.json parked reqs" "$(cd "$p" && echo ./* | sed 's|\./||g')" "files in the project folder"
+  same "board.json" "$(cd "$l" && echo ./* | sed 's|\./||g')" "files in the lane folder"
+  is "$p/backlog.json" '[.items[].status] == ["DONE", "PARKED", "NEEDS_UPDATE", "PENDING"]'
+}
+
+# ---- quota ---------------------------------------------------------------------------------------
+t_two_loops() {   # two projects wait on one account: the first to wake resets the ledger, the second leaves it alone
+  fresh; local a=$S b now; now=$(date +%s); git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; b=$("$L" path)
+  [ "$a" != "$b" ] || fail "the two projects should have their own state"
+  echo "{\"window_start\":$((now - 17000)),\"ledger_pct\":90,\"t3_calls\":2}" > "$LEDGER"
+  cd "$T/repo"; ok loop wait $((now + 3600)); cd two; ok loop wait $((now + 3600)); ok loop wake; says "wait "; is "$LEDGER" '.ledger_pct == 90'
+  jq ".resume_at = $((now - 5))" "$LEDGER" > "$T/edit"; cp "$T/edit" "$LEDGER"
+  cd "$T/repo"; ok loop wake; says "run "; is "$LEDGER" '.ledger_pct == 0 and .resume_at == null'
+  ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; ok start T1; is "$LEDGER" '.ledger_pct == 4'
+  cd two; ok loop wake; says "already reset"; is "$LEDGER" '.ledger_pct == 4'; is "$b/board.json" '.loop.status == "RUN" and .loop.wait_until == null'
+}
+t_windows() {   # a reset that has passed starts a new window once; what was recorded after it stays
+  working; local now; now=$(date +%s)
+  echo "{\"window_start\":$((now - 10)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 24 and .resume_at == null'
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok start T1; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":20,\"resume_at\":$((now - 100))}" > "$LEDGER"; ok loop wait; is "$S/board.json" '.loop.status == "WAIT" and .loop.wait_until == null'; ok loop wake; says "wait 960"   # neither the reset that has passed nor the end of the window it closed
+}
+t_runtimes() {   # a runtime is a name in config.json, with its own ledger
+  working; no "unknown runtime 'made-up'" loop runtime made-up
+  jq '.runtimes["made-up"] = {plan_scale: 2}' "$LBO_HOME/config.json" > "$T/edit"; cp "$T/edit" "$LBO_HOME/config.json"
+  ok loop runtime made-up; ok tasks '{"id":"T3","title":"c","role":"worker","writes":["x"]}'; is "$S/board.json" '.tasks[2].est_pct == 2'   # twice the plan, half the share
+  ok start T1; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 4'; ok finish T1 DONE 5; is "$LBO_HOME/accounts/made-up-0.json" '.ledger_pct == 5'
+  same no "$([ -e "$LEDGER" ] && echo yes || echo no)" "a ledger for claude"
+  echo '{"at":1900000000,"source":"x"}' > "$LBO_HOME/accounts/made-up-0.reading.json"; ok start T2; ok loop wait; is "$S/board.json" '.loop.status == "WAIT" and .loop.wait_until > 1500000000'   # no reset time in the reading: the ledger's window
+  echo '{"context_window":{"used_percentage":22}}' > "$T/in"; ok statusline < "$T/in"; says "5h unknown"
+}
+t_calibration() {   # finish records estimate and actual, and moves the factor of that tier only
+  working; ok start T1; ok finish T1 DONE 8
+  is "$S/board.json" '.calib.t2 == 1.3 and (.calib.t1 // 1) == 1 and .telemetry[-1].task == "T1" and .telemetry[-1].est == 4 and .telemetry[-1].actual == 8 and .telemetry[-1].tier == "t2"'
+  ok start T2; ok finish T2 READY; is "$S/board.json" '(.telemetry | length) == 1'; ok start T2; ok finish T2 DONE
+  is "$S/board.json" '(.telemetry | length) == 2 and .telemetry[-1].actual == null and .calib.t2 == 1.3'
+  ok tasks '{"id":"T3","title":"c","role":"worker","writes":["x","y"]}'; is "$S/board.json" '.tasks[2].est_pct == 7.8'   # 4 x 1.5 files x 1.3
+  local i; for i in $(seq 1 12); do ok tasks "{\"id\":\"N$i\",\"title\":\"n\",\"role\":\"worker\",\"writes\":[\"n/$i\"]}"; ok start "N$i"; ok finish "N$i" DONE; done
+  is "$S/board.json" '[.telemetry[].task] == ["N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12"]'   # the last ten
+}
+
+# ---- shared files --------------------------------------------------------------------------------
+t_shared() {   # may refuse a safe pair, never allow an unsafe one; in both orders
+  local a b want first
+  while read -r want a b; do
+    for first in 1 2; do
+      working; ok tasks "[{\"id\":\"A\",\"title\":\"a\",\"role\":\"worker\",\"writes\":[\"$a\"]},{\"id\":\"B\",\"title\":\"b\",\"role\":\"worker\",\"writes\":[\"other\",\"$b\"]}]"
+      if [ "$first" = 1 ]; then set -- A B; else set -- B A; fi
+      ok start "$1"; if [ "$want" = shared ]; then no "write path" start "$2"; else ok start "$2"; fi
+    done
+  done <<'P'
+shared src/a/** src/a/x.swift
+shared src/a src/a/x.swift
+shared src/a/ src/a/b/c
+shared src/** src/a/**
+shared src/a.x src/a.x
+shared ** docs/x
+shared src/*.x src/a.x
+free src/a.x src/b.x
+free src/a/** src/b/**
+P
+}
+
+# ---- the new commands ----------------------------------------------------------------------------
+t_next() {
+  fresh; no "no backlog yet" next; ok backlog import "$ITEMS"; no "R02 waits on R01" next R02; no "not in the backlog" next R77; ok next
+  is "$S/board.json" ".feature | .id == \"R01\" and .base == \"$(git rev-parse HEAD)\" and .land == \"ff\" and .gate == \"WORK\" and .path == \"serial\" and .writes == [\"src/**\"] and .checks == [\"make test\"]"
+  is "$S/backlog.json" '[.items[].status] == ["ACTIVE", "PENDING", "PENDING"]'; no "still on the board" next; no "still on the board" next R03
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].status = "ACTIVE"'; no "already ACTIVE" next R01; ok next; is "$S/board.json" '.feature.id == "R03"'   # two may be ACTIVE
+  fresh; ok backlog import "$ITEMS"; ok start R09 analyst; ok next R01; ok finish R09 analyst DONE 2; is "$LEDGER" '.ledger_pct == 2'   # started before any requirement
+  closing; ok close; ok start R09 analyst; ok start D1 decider; ok next R03; is "$S/board.json" '[.steps[].id] == ["R09", "D1"]'   # steps for what comes next go on
+  no "R03 is still on the board" next R02; ok finish R09 analyst DONE 2; echo 'Decision: yes' > "$S/findings/decision-D1.md"; ok finish D1 decider DONE 1; is "$S/decisions.jsonl" '.id == "D1" and .decision == "yes"'
+  working; ok tasks drop T2; ok tasks drop T1; ok start R01 validator; edit board.json '.feature.gate = "CLOSED"'; no "still on the board" next R03   # a step of an open requirement
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].status = "DONE" | .items[2].reverify = ["R01"]'; ok next R03; is "$S/board.json" '.feature.checks == ["make test"]'
+}
+t_reverify() {   # what is not DONE is not in the base: such a check could not pass, and in a real run it parked a good requirement
+  local st; fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2] += {checks: ["own"], reverify: ["R01", "R99"]}'; cp "$S/backlog.json" "$T/before"
+  for st in PENDING PARKED NEEDS_UPDATE ROLLED_BACK REPLACED REMOVED ACTIVE; do
+    cp "$T/before" "$S/backlog.json"; edit backlog.json ".items[0].status = \"$st\""; ok next R03; is "$S/board.json" '.feature.checks == ["own"]'; edit board.json '.feature.id = ""'
+  done
+  # the list is kept: when R01 is DONE by the time R03 starts again, its checks count
+  is "$S/backlog.json" '.items[2].reverify == ["R01", "R99"]'
+  edit backlog.json '.items[0].status = "DONE" | .items[2].status = "PARKED"'; ok backlog requeue R03; ok next R03; is "$S/board.json" '.feature.checks == ["own", "make test"]'
+}
+t_tasks() {
+  fresh; ok backlog import "$ITEMS"; no "no active requirement" tasks "$ROWS"; ok next; ok tasks "$ROWS"; is "$S/board.json" '[.tasks[].status] == ["READY", "READY"]'
+  no "nothing was saved" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"T9","title":"y"}]'; no "it is there twice" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"T8","title":"x","writes":["x"]}]'
+  no "names a branch" tasks '{"id":"../x","title":"x","writes":["x"]}'; no "cannot wait on T77" tasks '{"id":"T8","title":"x","writes":["x"],"deps":["T77"]}'
+  no "a new row is READY" tasks '{"id":"T8","title":"x","writes":["x"],"status":"DONE"}'; no "waits on T1" tasks drop T1; ok tasks drop T2; is "$S/board.json" '[.tasks[].id] == ["T1"]'
+  ok start T1; no "already on the board" tasks '{"id":"T1","title":"x","writes":["x"]}'; no "stays on the board" tasks drop T1; ok finish T1 FAILED; ok handoff T1 '{"next":"go on"}'
+  ok tasks '{"id":"T1","title":"again","writes":["x"],"role":"worker"}'; is "$S/board.json" '.tasks[0] | .title == "again" and .attempts == 1 and .status == "READY" and .handoff.next == "go on"'
+  echo '{"id":"T5","title":"file","writes":["f"],"role":"worker"}' > "$T/in"; ok tasks "$T/in"; sed 's/T5/T6/' "$T/in" > "$T/in2"; ok tasks - < "$T/in2"; is "$S/board.json" '[.tasks[].id] == ["T1", "T5", "T6"]'
+}
+t_start_finish() {
+  working; edit board.json '.tasks[0].fix = 4'; ok start T1 architect; ok finish T1 architect DONE; ok tasks '{"id":"T1","title":"again","writes":["x"],"role":"worker","fix":4}'; ok start T1   # a new row keeps the review
+  working; ok start T1; ok finish T1 FAILED; no "T2 waits on unfinished tasks: T1" start T2   # FAILED is not DONE
+  working; edit board.json '.tasks[0].fix = 4'; no "fix round 4" start T1; ok start T1 architect; ok finish T1 architect FAILED   # only a DONE review counts
+  is "$S/board.json" '.steps == [] and .tasks[0].arch_review != true'; no "fix round 4" start T1
+  ok start T1 architect; ok finish T1 architect DONE; is "$S/board.json" '.tasks[0].arch_review == true'; ok start T1
+}
+t_running_check() {   # a task is not DONE while its check runs; another outcome only warns
+  working; ok start T1; git worktree add -q -b t1 "$S/wt/T1"; : > "$T/hold"; local i run=$S/logs/R01-slow.log.run check
+  (cd "$S/wt/T1" && exec "$L" exec slow "cd '$T' && $HOLD") > "$T/check" 2>&1 & check=$!
+  for i in $(seq 1 300); do ! jq -e .pid "$run" > /dev/null 2>&1 || break; sleep 0.1; done; is "$run" '.pid > 0'
+  no "check R01-slow is still running in T1" finish T1 DONE; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  ok finish T1 PAUSED; says "warning: check R01-slow is still running in T1"
+  rm -f "$T/hold"; wait "$check" || true; same 1 "$(grep -cx PASS "$T/check")" "the check that ended"; ok start T1; ok finish T1 DONE
+}
+t_feature_handoff() {
+  fresh; no "no active" feature path parallel; working; ok feature path parallel; ok feature baseline "a test" b; ok feature baseline b c; is "$S/board.json" '.feature.path == "parallel" and .feature.baseline_fail == ["a test", "b", "c"]'
+  no "usage" feature path sideways; no "usage" feature baseline; ok handoff T1 '{"next":"go on"}'; is "$S/board.json" '.tasks[0].handoff.next == "go on"'; no "no task T9" handoff T9 '{}'; no "JSON given" handoff T1 '{"next"}'
+}
+t_loop() {
+  working; ok loop halt "why"; is "$S/board.json" '.loop.status == "HALT" and .loop.note == "why"'; ok loop run; is "$S/board.json" '.loop.status == "RUN" and .loop.note == "why"'; ok loop "done" ""; is "$S/board.json" '.loop.status == "DONE"'
+  ok loop mode auto; is "$S/board.json" '.loop.mode == "auto"'; no usage loop mode fast; no usage loop; no usage loop wait soon
+  local now; now=$(date +%s); ok start T1; ok loop wait; is "$S/board.json" ".loop.status == \"WAIT\" and .loop.wait_until > $((now + 17000)) and .loop.wait_until < $((now + 18100))"   # its own window
+  is "$S/board.json" '[.calib[]? | select(. != 1)] == []'   # no real limit was hit, so the estimates stay
+  ok loop wait $((now + 60)) --rate-limit; is "$S/board.json" ".loop.wait_until == $((now + 60)) and .calib == {t1: 4, t2: 4, t3: 4}"   # 4% used at the limit: raised, at most to 4
+  ok loop halt "the owner said so"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "HALT" and .loop.note == "the owner said so"'   # loop.sh clears only its own halt
+  ok loop halt "wrapper halt: x"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "RUN"'
+}
+t_close() {
+  working; no "is at WORK" close; closing; ok close '{"quota_pct":12,"tasks":99}'
+  is "$S/backlog.json" '.items[0] | .status == "DONE" and .result.quota_pct == 12 and .result.tasks == 99 and .result.retries == 0'; is "$S/board.json" '.tasks == [] and .loop.status == "DONE"'
+  same "T1 T2" "$(jq -r 'select(.feature == "R01" and .closed_at > 1500000000) | .id' "$S/archive.jsonl" | tr '\n' ' ' | sed 's/ $//')" "archived tasks"
+  ok close; says "already closed"; same 2 "$(grep -c . "$S/archive.jsonl")" "archived tasks after closing again"; ok next; is "$S/board.json" '.feature.id == "R02"'
+  closing; edit board.json '.tasks[0].attempts = 1 | .tasks[1].attempts = 2 | .tasks[0].fix = 1 | .tasks[1].fix = 2'; ok close; is "$S/backlog.json" '.items[0].result | .retries == 3 and .fix_rounds == 2'
+  closing; edit board.json '.tasks[1].status = "PAUSED"'; no "unfinished tasks" close
+  closing; edit board.json '.loop.autonomy = "decide"'; ok close; is "$S/board.json" '.loop.status == "RUN"'   # unattended, and more can start
+}
+t_close_ended() {   # closing frees the board; what was rolled back or replaced meanwhile does not become DONE
+  local status; for status in ROLLED_BACK REPLACED; do
+    closing; edit backlog.json ".items[0].status = \"$status\""; ok close; says "item stays $status"
+    is "$S/backlog.json" ".items[0] | .status == \"$status\" and (has(\"result\") | not)"; is "$S/board.json" '.tasks == []'; same 2 "$(grep -c . "$S/archive.jsonl")" "archived tasks"; ok next R03
+  done
+}
+t_backlog() {
+  fresh; no "needs a title" backlog import '[{"id":"R01"}]'; no "in the backlog already" backlog import '[{"id":"R01","title":"x"},{"id":"R01","title":"x"}]'; no "PENDING or DONE" backlog import '[{"id":"R01","title":"x","status":"ACTIVE"}]'
+  no "land is" backlog import '{"land":"push","items":[]}'; ok backlog import "$ITEMS"; ok backlog import '[{"id":"R04","title":"four","status":"DONE"}]'; is "$S/backlog.json" '(.items | length) == 4 and .land == "ff" and .items[3].status == "DONE"'
+  ok backlog set R03 '{"size":"L","checks":["a"]}'; ok backlog set R03 '{"size":null}'; is "$S/backlog.json" '.items[2] | .checks == ["a"] and (has("size") | not)'
+  no "'status' is recorded" backlog set R03 '{"status":"DONE"}'; no "'by' is recorded" backlog set R03 '{"by":"R01"}'; no "'before' is recorded" backlog set R03 '{"before":"R01"}'; no "deps" backlog set R03 '{"deps":3}'; no "not in the backlog" backlog set R99 '{"size":"L"}'
+  ok backlog project '{"land":"squash"}'; is "$S/backlog.json" '.land == "squash" and .mine == "kept" and (.items | length) == 4'; no "land is" backlog project '{"land":"x"}'; no "items are added" backlog project '{"items":[]}'
+  no "only a PARKED" backlog requeue R03; ok next R03; ok park "wait"; is "$S/backlog.json" '.items[2].status == "PARKED"'; no "requeue R03" next R03; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and (has("parked") | not)'; ok next R03
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[2] += {status: "ROLLED_BACK", rolled_back_at: 1700000000, checkpoint: {before: "x"}}'; ok backlog requeue R03; is "$S/backlog.json" '.items[2] | .status == "PENDING" and .checkpoint == null and .rolled_back_at == null'
+}
+t_checks_in_checkout() {   # a check that names the main checkout tests the code without the change: refused where it enters the backlog
+  rm -rf "$T/my repo" "$T/my repo old" "$T/my" "$T/repo-old" "$T/repo old" "$T/link" "$HOME/linked"; fresh; ok backlog import "$ITEMS"
+  local main=$T/repo c st
+  try() { jq -n --arg c "$1" '{checks: ["true", $c]}' > "$T/fields"; }
+  names_main() { while IFS= read -r c; do try "$c"; no "check 2 of R03 names the main checkout" backlog set R03 "$T/fields"; done; }
+  taken() { while IFS= read -r c; do try "$c"; ok backlog set R03 "$T/fields"; done; }
+  mkdir sub; ln -s "$T" "$T/link"; ln -s "$main" "$HOME/linked"
+  names_main <<EOF
+cd $main && make test
+cd $main
+cd "$main" && make test
+cd '$main/sub'; make test
+bash -c 'cd "$main" && make test'
+bash -c "cd \\"$main\\" && make test"
+(cd $main; make test)
+true;$main/run.sh
+DIR=$main make test
+make --directory=$main test
+PATH=/bin:$main/bin make test
+bash $main/tests/not-there-yet.sh
+cat file://$main/a
+cd $T/link/repo && make test
+cd $T/link/../${T##*/}/repo && make test
+cd ~/linked && make test
+cd \$HOME/linked/sub && make test
+cd "\${HOME}/linked" && make test
+cat $main/.claude/x $main/a
+cat $main/.claude-old
+$main/scripts/lbo.sh exec a 'cd $main && make test'
+$main/scripts/lbo.sh status
+EOF
+  case $main in /private/*) names_main <<<"cd ${main#/private} && make test" ;; esac   # macOS: /var is a link to /private/var
+  mkdir "$T/repo-old" "$T/repo old"; git worktree add -q "$main/trees/w" -b below; git init -q "$main/other"; mkdir "$main/other/sub"
+  taken <<EOF
+make test
+cd sub && ./run.sh /dev/null
+cd $main-old && make test
+cd $main.old && make test
+cd ${main}2 && make test
+cd "$main old" && make test
+cd "$main old/sub" && make test
+bash -c 'cd "$main old" && make test'
+cd $main\\ old && make test
+cd $T/link/repo-old && make test
+cat /elsewhere$main/a ./$main/a \${X}$main/a
+grep -q "in $T there is no repo" a
+$main/.claude/skills/lbo/scripts/lbo.sh diffcheck R03
+cat $main/.agents/skills/x/SKILL.md "$main/.claude"
+$main/scripts/lbo.sh diffcheck R03
+$main/scripts/lbo.sh exec a 'make test'
+cd $main/trees/w && make test
+cd $main/other/sub && make test
+cd $S/wt/_int && make test
+cat $S/logs/x.log $LBO_HOME/config.json
+EOF
+  # accept and import refuse too, and say what to write
+  c="cd $main && make test"; draft R09; edit drafts/R09.json ".item.checks = [\"$c\"]"
+  no "check 1 of draft $S/drafts/R09.json names the main checkout ($main), which does not have the change" accept R09; says ": $c"; says "relative to that (Tests/run.sh, not $main/Tests/run.sh)"; says "nothing was saved"
+  edit drafts/R09.json '.item.checks = ["make test"]'; ok accept R09
+  for st in PENDING DONE; do no "check 2 of R10 names the main checkout" backlog import "[{\"id\":\"R10\",\"title\":\"x\",\"status\":\"$st\",\"checks\":[\"true\",\"$c\"]}]"; done
+  # one that is in the backlog already stops nothing, until its checks are set
+  edit backlog.json ".items[0].checks = [\"$c\"]"; ok backlog set R01 '{"size":"S"}'; ok backlog import '[{"id":"R11","title":"x"}]'
+  ok next R01; is "$S/board.json" ".feature.checks == [\"$c\"]"; ok park why; ok backlog requeue R01; ok backlog set R01 '{"checks":["make test"]}'
+  # a checkout with a space in its path
+  main="$T/my repo"; git init -q -b main "$main"; mkdir -p "$main/sub" "$main old" "$T/my"; cd "$main"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"
+  names_main <<EOF
+cd "$main" && make test
+cd $T/my\\ repo && make test
+bash -c 'cd "$main/sub" && make test'
+bash $T/my\\ repo/run.sh
+EOF
+  taken <<EOF
+cd "$main old" && make test
+cd $T/my\\ repo\\ old && make test
+cd $T/my && make test
+cd "$S/wt/_int" && make test
+EOF
+  cd "$T/repo"
+}
+t_park() {   # also before the requirement has a worktree, where park stopped without a word up to 0.8.1
+  working; [ ! -d "$S/wt/_int" ] || fail "this needs a requirement without a worktree"; ok park why; says "parked R01: why"; is "$S/board.json" '.feature.id == "" and .tasks == []'
+  is "$S/parked/R01.board.json" '[.tasks[].id] == ["T1", "T2"]'; is "$S/backlog.json" '.items[0] | .status == "PARKED" and .parked.reason == "why"'
+}
+t_park_work() {   # park removes every worktree, so it first keeps what is unfinished in each of them
+  working; local w; w=$("$L" wt T1); ok start T1; echo b > "$w/a"; mkdir -p "$w/src"; echo new > "$w/src/a.x"; echo out > "$w/built"; ok finish T1 PAUSED
+  git -C "$w" checkout -q --detach; no "nothing was removed" park why; [ -d "$w" ] || fail "a refused park removed a worktree"; git -C "$w" checkout -q lbo/R01/T1
+  mkdir -p .git/hooks; printf '#!/bin/sh\nexit 1\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; no "git refused" park why; [ -d "$w" ] || fail "a refused park removed a worktree"; rm .git/hooks/pre-commit
+  ok park why; says "kept on lbo/R01/T1"; says "not kept from T1 (untracked, e.g. build output): built"; [ ! -d "$w" ] || fail "the worktree should be gone"
+  same "WIP T1 (parked): why" "$(git log -1 --format=%s lbo/R01/T1)" "the commit"; same "b new" "$(git show lbo/R01/T1:a | tr '\n' ' ')$(git show lbo/R01/T1:src/a.x)" "the files on the branch"
+}
+t_park_status() {   # what is done or has landed cannot be parked, and nothing is touched; an ended one only frees the board
+  local w status; working; w=$("$L" wt _int); echo b > "$w/a"; edit backlog.json '.items[0].status = "DONE"'; no "nothing to park" park why
+  edit backlog.json '.items[0].status = "ACTIVE" | .items[0].checkpoint = {before: "x"}'; no "has landed" park why; same b "$(cat "$w/a")" "the file in the worktree"; same base "$(git log -1 --format=%s lbo/R01/integration)" "the branch"
+  for status in REPLACED REMOVED ROLLED_BACK NEEDS_UPDATE; do
+    working; edit backlog.json ".items[0].status = \"$status\""; ok park why; says "It stays $status"; is "$S/backlog.json" ".items[0] | .status == \"$status\" and (has(\"parked\") | not)"; is "$S/board.json" '.feature.id == "" and .tasks == []'
+  done
+  working; for w in one two three; do edit board.json ".mine = \"$w\""; ok park "$w"; ok backlog requeue R01; ok next R01; done   # each earlier board stays
+  same "three one two" "$(jq -r .mine "$S/parked/R01.board.json" "$S/parked/R01.board-1.json" "$S/parked/R01.board-2.json" | tr '\n' ' ' | sed 's/ $//')" "the parked boards"
+  ok park x; edit backlog.json '.items[0].checkpoint = {before: "x"}'; no "lbo.sh rollback R01" backlog requeue R01   # parked by 0.8.1 after it had landed
+}
+t_no_program() {   # without the Rust program, a command that needs it fails
+  working; local LBO_CORE=$T/none; export LBO_CORE; no "Rust program" loop runtime; no "Rust program" usage 5; no "Rust program" loop run
+}
+t_revise() {   # accept of a NEEDS_UPDATE item keeps its place and what the draft does not mention
+  working; ok park x; draft R09; ok accept R09; is "$S/backlog.json" '.items[2] | .id == "R03" and .status == "NEEDS_UPDATE"'; no "NEEDS_UPDATE" next R03; no "revise it through add" backlog requeue R03
+  edit backlog.json '.items[2].mine = "m" | .items[2].size = "L"'; draft R03; edit drafts/R03.json '.effects = [] | .item.title = "revised"'; ok accept R03
+  is "$S/backlog.json" '.items[2] | .id == "R03" and .status == "PENDING" and .title == "revised" and .mine == "m" and .size == "L"'; is "$S/backlog.json" '.items | length == 4'
+  draft R10; edit drafts/R10.json '.item.id = "R11"'; no "must have item.id R10" accept R10
+}
+
+# ---- rollback of merges, next after a requeue, the loop's status between runs ---------------------
+put() { mkdir -p "$(dirname "$1/$2")"; printf '%s\n' "$3" > "$1/$2"; git -C "$1" add "$2"; git -C "$1" commit -qm "$4"; }   # $1 = checkout, $2 = file, $3 = content, $4 = message
+holds() { checks=$((checks + 1)); [ -e "$1" ] || fail "missing: $1"; }
+gone_from() { checks=$((checks + 1)); [ ! -e "$1" ] || fail "should not be there: $1"; }
+refs() { git rev-parse HEAD; git status --porcelain; git for-each-ref; git worktree list; }
+two_tasks() {   # R01 with two tasks that ran at the same time, both merged into _int
+  working; local i=$S/wt/_int; "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; "$L" wt T2 > /dev/null
+  put "$S/wt/T1" src/a.x a t1; put "$S/wt/T2" src/b.x b t2; git -C "$i" merge -q --no-ff -m m1 lbo/R01/T1; git -C "$i" merge -q --no-ff -m m2 lbo/R01/T2; ready
+}
+ready() { edit board.json '.tasks[].status = "DONE" | .feature.checks = [] | .feature.writes = ["src/**", "tests/**", "a", "b", "sub", "lib/**"]'; }   # to land, with nothing left to prove: the t_proof tests look at that
+undone() { gone_from src/a.x; gone_from src/b.x; same "" "$(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; }
+t_rollback_merges() {
+  two_tasks; ok land ff; ok rollback R01; undone; same 'Revert "R01: one"' "$(git log -1 --format=%s)" "the subject"; same "$(git rev-parse 'lbo/R01^{commit}')" "$(git rev-parse HEAD^)" "the commit before the undoing one"
+  for i in $(git log -1 --format=%b | grep -oE '[0-9a-f]{40}'); do git merge-base --is-ancestor "$i" HEAD || fail "the message names $i, which is on no branch"; done
+  two_tasks; put . late.x later later; git -C "$S/wt/_int" merge -q --no-ff -m "main by hand" main; ok land ff; put . after.x after after; ok rollback R01; undone; holds late.x; holds after.x
+  two_tasks; ok land squash "R01 in one"; put . after.x after after; ok rollback R01; undone; holds after.x
+}
+t_rollback_conflict() {   # refused, and the checkout is as before
+  two_tasks; ok land ff; put . src/a.x changed later; local was; was=$(refs); no "conflicts with later work" rollback R01; same "$was" "$(refs)" "branches and checkout"
+  [ ! -e .git/REVERT_HEAD ] || fail "a revert is still under way"; same changed "$(cat src/a.x)" "the later work"
+  two_tasks; ok land ff; was=$(refs); mkdir -p "$T/hooks"; printf '#!/bin/sh\nexit 1\n' > "$T/hooks/prepare-commit-msg"; chmod +x "$T/hooks/prepare-commit-msg"
+  git config core.hooksPath "$T/hooks"; no "could not commit" rollback R01; same "$was" "$(refs)" "after a commit that failed"
+}
+parked() {   # R01 is parked with T1 merged and T2 not, and starts again. $1 = file changed on main meanwhile, if any
+  fresh; mkdir tests; echo 1 > tests/main_test.py; git add tests; git commit -qm tests; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"
+  "$L" wt _int > /dev/null; "$L" wt T1 > /dev/null; put "$S/wt/T1" src/a.x a t1; git -C "$S/wt/_int" merge -q --no-ff -m m1 lbo/R01/T1; "$L" wt T2 > /dev/null; put "$S/wt/T2" src/b.x b t2
+  T2=$(git rev-parse lbo/R01/T2); ok park wait; [ -z "${1:-}" ] || put . "$1" main "main moved"; ok backlog requeue R01
+}
+kept() { checks=$((checks + 1)); [ -n "$(git for-each-ref --contains "$1" refs/heads)" ] || fail "commit $2 is on no branch"; }
+t_requeue_moved() {
+  local how
+  for how in ff squash; do
+    parked tests/main_test.py; ok next R01; says "continues on lbo/R01/integration"; says "lbo-old/R01/1/T2"; says "parked/R01.board.json"; gone_from "$S/wt/_next"
+    ok wt _int; holds "$S/wt/_int/src/a.x"; same main "$(cat "$S/wt/_int/tests/main_test.py")" "main's change in _int"
+    ok testdiff all; ok diff; same "src/a.x" "$(sed -n 's|^+++ b/||p' "$S/findings/R01.diff")" "the files in the diff"
+    ready; if [ $how = ff ]; then ok land ff; else ok land squash "R01 done"; fi
+    kept "$T2" T2; holds src/a.x; ok rollback R01; gone_from src/a.x; same main "$(cat tests/main_test.py)" "main's change after the rollback ($how)"
+  done
+}
+t_requeue_unmoved() {
+  parked; ok next R01; says "with its earlier work"; ok wt T1; same "$(git rev-parse lbo/R01/integration)" "$(git rev-parse lbo/R01/T1)" "where the new T1 starts"
+  ok wt T2; gone_from "$S/wt/T2/src/b.x"; ready; ok land ff; kept "$T2" T2; holds src/a.x
+  parked; git branch -D lbo/R01/integration > /dev/null 2>&1; ok next R01; says "starts from the checked-out branch"; kept "$T2" T2; ok wt _int; gone_from "$S/wt/_int/src/a.x"
+}
+t_requeue_conflict() {
+  parked src/a.x; local was; was=$(git rev-parse lbo/R01/integration); ok next R01; says "starts again"; says src/a.x; same "$was" "$(git rev-parse lbo-old/R01/1/integration)" "the old work"
+  kept "$T2" T2; same 1 "$(git worktree list | wc -l | tr -d ' ')" "worktrees"; is "$S/board.json" '.feature.id == "R01"'; ok wt _int; same main "$(cat "$S/wt/_int/src/a.x")" "where the new work starts"
+  put "$S/wt/_int" src/a.x again again; ok park twice; put . src/a.x more "main moved again"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/integration"; same "$was" "$(git rev-parse lbo-old/R01/1/integration)" "the first old work"
+}
+t_requeue_parked_edits() {   # what `park` saved from a task's worktree outlives the restart and the landing
+  parked "" ; ok next R01; ok wt T1; echo edited >> "$S/wt/T1/src/a.x"; ok park again; local wip; wip=$(git rev-parse lbo/R01/T1)
+  put . m.x main "main moved"; ok backlog requeue R01; ok next R01; says "lbo-old/R01/2/T1"
+  ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff; kept "$wip" "saved by park"; same "a edited" "$(git show lbo-old/R01/2/T1:src/a.x | tr '\n' ' ' | xargs)" "the saved edit"
+}
+t_owner_language() {   # `ps` prints dates in the language of the shell; a live session must not look ended from another one
+  working; LC_ALL=en_NZ.UTF-8 LBO_OWNER_PID=$$ ok start T1; LC_ALL=C ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+  local old; old=$(LC_ALL=en_NZ.UTF-8 ps -o lstart= -p $$ | xargs); edit board.json ".tasks[0].owner = \"$$|$old\""   # written by 0.8.1
+  LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
+}
+t_requeue_stopped() {   # stopped after the git work and before the state is saved
+  local real=$LBO_CORE f
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
+  for f in tests/main_test.py src/a.x; do
+    parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
+    is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff
+  done
+}
+t_requeue_git_fails() {   # git refuses halfway: `next` fails, nothing is lost, and it works once the cause is gone
+  local was
+  parked tests/main_test.py; git worktree add -q "$T/repo/../left" lbo/R01/T2; was=$(refs); no "lbo/R01/T2 is checked out in" next R01; same "$was" "$(refs)" "with a leftover worktree"; git worktree remove --force "$T/left"; ok next R01; kept "$T2" T2
+  parked src/a.x; git branch lbo-old; was=$(refs); no "could not rename" next R01; same "$was" "$(refs)" "after a rename that failed"; git branch -D lbo-old > /dev/null; ok next R01; kept "$T2" T2
+  parked; git branch lbo-old; no "could not rename" next R01; kept "$T2" T2; git rev-parse -q --verify lbo/R01/T2 > /dev/null || fail "T2 lost its branch"; git branch -D lbo-old > /dev/null; ok next R01; says "lbo-old/R01/1/T2"
+  parked tests/main_test.py; : > .git/refs/heads/lbo/R01/integration.lock; no "could not move" next R01; gone_from "$S/wt/_next"; rm .git/refs/heads/lbo/R01/integration.lock; ok next R01; kept "$T2" T2
+  parked tests/main_test.py; : > .git/refs/heads/lbo/R01/T1.lock; no "could not delete" next R01; rm .git/refs/heads/lbo/R01/T1.lock; ok next R01; kept "$T2" T2
+  parked tests/main_test.py; mkdir -p "$S/wt/_next"; echo x > "$S/wt/_next/x"; ok next R01; gone_from "$S/wt/_next"
+  parked tests/main_test.py; was=$(refs); checks=$((checks + 1)); if GIT_COMMITTER_NAME='' GIT_COMMITTER_EMAIL='' "$L" next R01 > "$T/out" 2>&1; then fail "a merge without a committer should fail"; fi; says "could not bring"; same "$was" "$(refs)" "after a merge that failed"; ok next R01
+}
+t_loop_between_runs() {
+  fresh; ok backlog import "$ITEMS"; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "RUN" and .autonomy == "decide" and .note == ""'
+  ok loop halt "ask first"; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "HALT" and .note == "ask first"'
+  edit backlog.json '.items |= map(.status = "PARKED")'; ok loop "done" nothing; ok loop begin claude decide; is "$S/board.json" '.loop | .status == "DONE" and .note == "nothing"'
+  ok request "a wish"; ok loop begin claude halt; is "$S/board.json" '.loop.status == "DONE"'; ok loop begin claude decide; is "$S/board.json" '.loop.status == "RUN"'
+  ok loop mode auto; is "$S/board.json" '.loop.autonomy == "decide"'; ok loop mode interactive; is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
+}
+t_small_wait() {   # a time that is not ahead is refused, and does not wake the ledger
+  working; local now; now=$(date +%s); no "seconds since 1970" loop wait 300; no "seconds since 1970" loop wait $((now - 5)); no "seconds since 1970" loop wait $((now + 9 * 86400))
+  ok loop wait $((now + 3600)); is "$S/board.json" ".loop.wait_until == $((now + 3600))"
+}
+t_small_rate_limit() {   # a real limit raises the estimates once, whatever the board said before
+  local now two='{t1: 1.667, t2: 1.667, t3: 1.667}'; working; now=$(date +%s); echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":60}" > "$LEDGER"
+  ok loop wait $((now + 600)) --rate-limit; is "$S/board.json" ".calib == $two"; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":60}" > "$LEDGER"   # a planned wait first, then the limit
+  ok loop wait; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; echo '{"ledger_pct":0}' > "$LEDGER"; ok loop wait $((now + 600)) --rate-limit; is "$LEDGER" '.ledger_pct == 100'   # a limit at 0% still fills the window
+  working; echo '{"ledger_pct":60}' > "$LEDGER"   # no reset time known
+  ok loop wait --rate-limit; ok loop wait --rate-limit; is "$S/board.json" ".calib == $two"
+  working; ok loop wait $((now + 3600)); echo "{\"window_start\":$((now - 1000)),\"ledger_pct\":50}" > "$LEDGER"; ok loop wait --rate-limit; is "$S/board.json" '.calib == {t1: 2, t2: 2, t3: 2}'   # room was shown during a planned wait
+  ok loop run; ok loop wait --rate-limit; is "$S/board.json" '.calib == {t1: 2, t2: 2, t3: 2}'
+}
+t_small_ids() {   # ids that git or a Mac cannot tell apart are refused
+  working
+  for id in integration Integration _INT T1.lock T1. a..b t1; do no "task $id:" tasks "{\"id\":\"$id\",\"title\":\"x\",\"writes\":[\"x\"]}"; done
+  no "differs only in capitals" tasks '[{"id":"T8","title":"x","writes":["x"]},{"id":"t8","title":"x","writes":["y"]}]'
+  ok tasks '{"id":"T3.x","title":"x","writes":["x"]}'
+}
+t_small_closed() {   # no rows on a requirement that is closed
+  closing; no "lbo.sh close" tasks '{"id":"T9","title":"x","writes":["x"]}'; is "$S/board.json" '[.tasks[].id] == ["T1", "T2"]'
+}
+t_small_paths() {   # empty and "." parts of a path do not hide a shared file; braces are refused
+  working; no "{" tasks '{"id":"T8","title":"x","writes":["src/{a,b}.rs"]}'
+  ok tasks '{"id":"T7","title":"x","writes":["src/users_{id}.yaml"]}'; ok tasks '{"id":"T8","title":"x","writes":["src/a.rs"]}'; ok tasks '{"id":"T9","title":"x","writes":["src//a.rs"]}'
+  ok start T8; no "write path" start T9
+}
+t_small_accept() {   # accept does not change the requirement being built; the draft stays for later
+  working; draft R09; local a
+  for a in update replace remove; do
+    edit drafts/R09.json ".effects = [{\"id\":\"R01\",\"action\":\"$a\",\"why\":\"w\"}]"
+    no "R01 is being built" accept R09; no "R01 is being built" accept R09 --confirmed-replace; is "$S/backlog.json" '.items[0].status == "ACTIVE"'; [ -f "$S/drafts/R09.json" ] || fail "the draft was removed"
+  done
+  edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; no "an update does not reopen a finished requirement" accept R09
+  edit drafts/R09.json '.effects = [{"id":"R01","action":"reverify"}]'; ok accept R09
+  working; draft R09; edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; ok park why; ok accept R09; is "$S/backlog.json" '.items[0].status == "NEEDS_UPDATE"'
+  closing; ok close; draft R09; edit drafts/R09.json '.effects = [{"id":"R01","action":"update","why":"w"}]'; ok accept R09
+}
+t_small_impact() {   # impact sees overlapping paths, not only equal ones; equal paths print as before
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[1].writes = ["docs/x.md"]'
+  ok impact --files src/a; says "R01 (PENDING) one: src/** ~ src/a"; ok impact --files src/**; says "R01 (PENDING) one: src/**"; no_says "~"
+  ok impact --files docs/x.md; says "R02 (PENDING) two: docs/x.md"; no_says "R01"
+  ok impact --files src/ab.rs; says "R01"; ok impact --files docs/x; no_says "R02"; ok impact --files docs/x.mdx; no_says "R02"
+  echo '{"features":[{"id":"F1","name":"Lib","status":"planned","modules":["lib/**","docs/x.md"]}]}' > "$S/map.json"
+  ok impact --files lib/a.rs; says "F1 Lib (planned)"; ok impact --files libx/a.rs; no_says "F1"; ok impact --files docs/x.md; says "F1 Lib"
+  mkdir -p "$S/drafts"; echo '{"item":{"id":"R09","title":"n","writes":["lib/a/b.rs"]}}' > "$S/drafts/R09.json"; ok impact R09; says "F1 Lib (planned)"
+  echo '{"item":{"id":"R09","title":"n"}}' > "$S/drafts/R09.json"; ok impact R09; no_says "F1"; rm "$S/map.json"; ok impact --files src/a; says "R01"
+}
+t_small_impact_big() {   # a backlog over 1.5 MB still gets an answer
+  fresh; ok backlog import "$ITEMS"; edit backlog.json '.items[0].writes = [range(0; 2000) | "gen/\(.)_" + ("p" * 800)] + ["src/**"] | .items[1].writes = ["src/**"] | .items[2].writes = ["src/**"]'
+  [ "$(wc -c < "$S/backlog.json")" -gt 1500000 ] || fail "the backlog should be over 1.5 MB"; local i files=(); for i in $(seq 1 9000); do files+=("src/generated/file_${i}_padding_padding.txt"); done
+  ok impact --files "${files[@]}"; [ "$(wc -c < "$T/out")" -gt 1000000 ] || fail "the answer should be over 1 MB"; says "R02"
+}
+t_small_impact_edges() {   # no files is a usage error; braces in drafts and imports are compared safely
+  fresh; ok backlog import "$ITEMS"; no "usage" impact --files; no "usage" impact --files ""; edit backlog.json '.items[1].writes = ["{{name}}/x"]'; ok impact --files docs/z; no_says "R02"; edit backlog.json '.items[1].writes = ["docs/z"]'; ok impact --files docs/z; says "R02"
+  ok impact --files "src/x"; no_says "R02"; edit backlog.json '.items[1].writes = ["docs/{a,b}.md"]'; ok impact --files docs/a.md; says "R02"
+}
+t_loop_script() {   # the real loop.sh, with a stand-in for the session
+  fresh; ok backlog import "$ITEMS"; ok backlog project '{"land":"squash"}'; echo '{"objectives":["o"]}' > "$S/map.json"; ok loop "done" nothing
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\njq -r .loop.autonomy "%s/board.json" > "%s/ran"\n"%s" loop done finished\n' "$S" "$T" "$L" > "$T/session"; chmod +x "$T/session"
+  checks=$((checks + 1)); LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
+  same decide "$(cat "$T/ran" 2>/dev/null)" "autonomy in the session that loop.sh starts after DONE"
+}
+t_testdiff_int() {   # serial work is checked with `testdiff _int`: until 0.9.0 it always answered "none"
+  parked; ok next R01; ok wt _int; local i=$S/wt/_int
+  put "$i" tests/main_test.py 2 weaken; no "main_test.py: 1" testdiff _int; no "main_test.py: 1" testdiff
+  put "$i" src/a.x b code; ok testdiff _int; says "none"
+  no "no branch lbo/R01/T9" testdiff T9
+}
+t_exec_folder() {   # a check tests the change: called in the main checkout, `exec` goes to the worktree or refuses
+  local w runs main; fresh; main=$(pwd -P); mkdir sub; : > sub/x; git add sub; git commit -qm sub; w=$S/wt; runs=$S/logs/runs.jsonl
+  ran_in() { same "$1" "$(cat "$S/logs/R01-$2.log" 2>/dev/null)" "folder of the check $2"; same "$1" "$(tail -1 "$runs" | jq -r .cwd)" "folder recorded for $2"; }
+  ok exec none 'pwd -P'; same "$main" "$(cat "$S/logs/none.log")" "folder with no requirement"; rm "$runs"
+  ok backlog import "$ITEMS"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","writes":["src/a.x"]},{"id":"T2","title":"b","role":"worker","writes":["src/b.x"]},{"id":"S1","title":"c","role":"worker","writes":["src/c.x"],"wt":"_int"}]'
+  no "no worktree _int yet" exec early 'pwd -P'; ok start T1; no "lbo.sh wt T1" exec early 'pwd -P'; gone_from "$runs"; gone_from "$S/logs/R01-early.log"
+  ok finish T1 PAUSED; ok wt _int; ok wt T1; ok wt T2
+  # at the gate; the record that watch and stale read has the same folder
+  ok start gate verifier; ok exec gate "pwd -P; sleep 1; jq -r .cwd '$S/logs/R01-gate.log.run' >&2"; says "running in $w/_int, not in $main"; same "$w/_int $w/_int" "$(xargs < "$S/logs/R01-gate.log")" "folder at the gate, and in the running record"
+  no "" exec gate-fails false; cd sub; ok exec sub 'pwd -P'; ran_in "$w/_int/sub" sub; cd ..; mkdir -p new; cd new; ok exec new 'pwd -P'; ran_in "$w/_int" new; cd ..
+  # one running task: its worktree, and its check limit counts; with a step in _int as well, there are two
+  ok start T1; no "$w/_int" exec both 'pwd -P'; ok finish gate verifier DONE; ok start R02 analyst; ok exec one 'pwd -P'; ran_in "$w/T1" one
+  edit ../../config.json '.check_runs_max = 1'; no "check run limit reached for T1" exec again 'pwd -P'; edit ../../config.json 'del(.check_runs_max)'
+  # two: refused from outside, unchanged from inside, also in the worktree of neither. With the analyst three agents run
+  setting 'del(.runtimes.claude.max_parallel)'
+  ok start T2; no "$w/T2" exec two 'pwd -P'; says "$w/T1"; gone_from "$S/logs/R01-two.log"
+  for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
+  ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
+  # landed: the worktrees are gone and the checkout has the change; closed: there is no active requirement
+  put "$w/_int" src/a.x a change; ready; ok land ff; ok exec landed 'pwd -P; cat src/a.x >&2'; same "$main a" "$(xargs < "$S/logs/R01-landed.log")" "folder after landing"
+  edit board.json '.feature.gate = "CLOSED"'; ok finish R02 analyst DONE; ok close; edit backlog.json 'del(.items[].checkpoint)'; ok exec closed 'pwd -P'; ran_in "$main" closed
+}
+t_diffcheck_unknown() {   # a comparison that git cannot make is an error, not "OK: 0 files"
+  two_tasks; put "$S/wt/T1" src/a.x more t1; ok diffcheck T1; says "OK: 1 files"; ok diffcheck _int; says "OK: 2 files"
+  ok diffcheck R01; says "OK: 2 files"; no "no branch or commit lbo/R01/T9;" diffcheck T9
+  edit board.json '.tasks[0].wt = "_int"'; no "Use: lbo.sh diffcheck _int" diffcheck T1; says "serial task"
+  edit board.json '.feature.base = "0123456789012345678901234567890123456789"'; no "no branch or commit 0123" diffcheck _int
+  edit board.json '.feature.base = ""'; no "no base commit" diffcheck _int
+  git -C "$S/wt/T2" checkout -q --orphan apart; git -C "$S/wt/T2" commit -qm apart; git branch -f lbo/R01/T3 apart; no "git could not compare" diffcheck T3
+  working; no "no branch or commit lbo/R01/integration;" diffcheck _int; fresh; no "no active feature" diffcheck _int
+}
+t_diffcheck_brief() {   # a brief gives the form that works for its role and task
+  working; edit board.json '.tasks[1].wt = "_int"'; local x
+  for x in "T1 worker:T1" "T2 worker:_int" "gate verifier:_int" "gate merger:<task-id>"; do
+    # shellcheck disable=SC2086
+    checks=$((checks + 1)); grep -q "^Diffcheck command: .* diffcheck ${x#*:}   (run from" "$("$L" brief ${x%:*})" || fail "the brief of ${x%:*} should say diffcheck ${x#*:}"
+  done
+}
+t_commit_executable() {   # an unattended Worker may not run chmod: `commit --executable` sets the mode in git and in the worktree
+  working; edit board.json '.tasks[0].writes = ["src/a.x","bin/**"]'; "$L" wt T1 > /dev/null; ok start T1; local w=$S/wt/T1 at x; git -C "$w" config core.fileMode true
+  mode() { same "$2" "$(git -C "$w" ls-tree HEAD -- "$1" | cut -c1-6)" "the mode of $1 in git"; same "$2" "100$([ -x "$w/$1" ] && echo 755 || echo 644)" "the mode of $1 in the worktree"; }
+  mkdir -p "$w/bin/sub"; echo 1 > "$w/bin/one"; echo 2 > "$w/bin/a b"; echo 3 > "$w/bin/sub/-x"; echo 4 > "$w/bin/plain"; ok commit T1 plain; says "committed 4 files"; mode bin/one 100644
+  # the mode alone, by a relative and a full path; then with other changes; then where git does not look at modes
+  ok commit T1 modes --executable bin/one "$w/bin/a b"; says "committed 2 files"; mode bin/one 100755; mode "bin/a b" 100755; mode bin/plain 100644; same "" "$(git -C "$w" status --porcelain)" "left over"
+  echo 5 >> "$w/bin/plain"; echo 6 > "$w/bin/new"; ok commit T1 more --executable bin/new; says "committed 2 files"; mode bin/new 100755; mode bin/plain 100644
+  git -C "$w" config core.fileMode false; ok commit T1 quiet --executable bin/sub/-x; mode bin/sub/-x 100755; git -C "$w" config core.fileMode true
+  no "nothing to commit" commit T1 again --executable bin/one
+  # refused: nothing is committed and no mode changes, also not of the good file named first
+  echo 7 > "$w/src.x"; echo 8 > "$T/outside"; ln -s plain "$w/bin/link"; ln -s "$T" "$w/bin/out"; ln -s sub "$w/bin/in"; echo 9 > "$w/bin/sub/y"; ok commit T1 links; at=$(git -C "$w" rev-parse HEAD); echo 10 >> "$w/bin/plain"
+  for x in src.x:outside bin/link:regular bin/out/outside:regular bin/in/y:regular bin/sub:regular bin/none:regular bin/../src.x:"not the path" "$T/outside:not the path"; do
+    no "${x##*:}" commit T1 bad --executable bin/plain "${x%:*}"; says "nothing was committed"; [ ! -x "$w/bin/plain" ] && [ ! -x "$T/outside" ] && [ ! -x "$w/bin/sub/y" ] || fail "a refused commit made a file executable (${x%:*})"
+  done
+  no "usage: lbo.sh commit" commit T1 bad --executable; no "usage: lbo.sh commit" commit T1 bad --other bin/plain; same "$at" "$(git -C "$w" rev-parse HEAD)" "the last commit"
+}
+t_exec_unset() {   # a check with a variable nothing sets does not run half empty; one that is valid is never refused
+  fresh; unset NOT_SET X_SET; local c
+  refuses() { no "no check was run: nothing sets $1," exec unset "$2"; gone_from "$S/logs/unset.log"; gone_from "$S/logs/runs.jsonl"; }
+  # shellcheck disable=SC2016
+  {
+  refuses NOT_SET 'echo id=$NOT_SET'; refuses NOT_SET 'echo "a b,id=${NOT_SET}"'; refuses NOT_SET '! NOT_SET=$NOT_SET true'; refuses NOT_SET 'NOT_SET="${NOT_SET}" true'
+  refuses NOT_SET "echo \"it's \$NOT_SET\""; refuses "NOT_SET X_SET" 'echo $(echo "$NOT_SET" `echo $X_SET`)'; refuses NOT_SET "true # it's
+echo \$NOT_SET"
+  export X_SET=there; ok exec given 'echo "id=$X_SET ${X_SET}"'; same "id=there there" "$(cat "$S/logs/given.log")" "the variable in a check"; unset X_SET
+  while IFS= read -r c; do ok exec valid "$c"; done <<'EOF'
+echo $? $# $@ $$ $1 "$*"
+f() { echo "$1"; }; f a
+echo ${X_SET:-default} ${X_SET:-$NOT_SET} "${X_SET:-'}'}" ${#X_SET}
+echo a b | awk '{print $NF}'
+test "$(echo a b | awk '{print $NF}')" = b
+echo "don't"; echo a | awk '{print $NF}'; echo "won't"
+echo a | awk "{print \$NF}"; echo \$NOT_SET '$NOT_SET'
+for i in 1 2; do echo "$i"; done
+echo a b | while read -r one two; do echo $one $two; done
+X_SET=1; echo $X_SET
+X_SET=$(echo 1) && echo "$X_SET"
+X_SET=${X_SET:-1}; echo $X_SET
+[ -z "${X_SET:-}" ] || echo $X_SET
+eval 'X_SET=1'; echo $X_SET
+echo X_SET=1 > env.sh; . ./env.sh; echo $X_SET
+case a in a) echo ok;; esac
+true | true; echo $PIPESTATUS $RANDOM $PWD $HOME $((1 + 2))
+[[ ab =~ a(b) ]] && echo $BASH_REMATCH
+EOF
+  }
+}
+t_brief_checks() {   # a brief prints each listed check as a complete exec command, and running that line runs the check as written
+  fresh; local c brief; export UDID=phone
+  # shellcheck disable=SC2016
+  c='printf "%s|" "id=$UDID" '\''it is $UDID'\'' && pwd -P'
+  jq -n --arg c "$c" '{items: [{id: "R01", title: "one", writes: ["src/**"], checks: [$c, "true", "/x/lbo.sh exec a '\''b c'\''", "/x/lbo.sh diffcheck R01", "diffcheck R01: only src"]}]}' > "$T/items"; ok backlog import "$T/items"; ok next R01
+  jq -n --arg c "$c" '[{id: "T1", title: "a", role: "worker", writes: ["src/a.x"], test: $c}, {id: "T2", title: "b", role: "worker", writes: ["src/b.x"], deps: ["T1"]}]' > "$T/rows"; ok tasks "$T/rows"; ok wt _int; ok wt T1
+  runs_as_printed() {   # $1 = the line of the brief, $2 = its log, $3 = the folder
+    checks=$((checks + 1)); bash -c "$1" > "$T/out" 2>&1 || fail "the printed check should pass: $1"
+    # shellcheck disable=SC2016
+    same 'id=phone|it is $UDID|'"$3" "$(cat "$S/logs/R01-$2.log" 2>/dev/null)" "what $2 printed"
+  }
+  ok start gate verifier; brief=$("$L" brief gate verifier); runs_as_printed "$(sed -n '/^Commands to run/{n;p;}' "$brief")" check-1 "$S/wt/_int"; ok finish gate verifier DONE
+  checks=$((checks + 1)); grep -qxF "  $L exec check-2 'true'" "$brief" || fail "the second check should have its own line"
+  checks=$((checks + 1)); grep -qxF "  /x/lbo.sh exec a 'b c'" "$brief" || fail "a check that already uses exec should stay as it is"
+  same 2 "$(grep -cxF "  $L diffcheck _int" "$brief")" "diffchecks listed with the id of the requirement"
+  ok start T1; brief=$("$L" brief T1); runs_as_printed "$(sed -n 's/^Check command: //p' "$brief")" T1-worker "$S/wt/T1"; unset UDID
+  # what the Worker is told about modes, listed checks and refused commands
+  for c in "commit T1 '<message>'" "--executable <file>" "A listed check is not your own" "When a command is refused"; do checks=$((checks + 1)); grep -qF -- "$c" "$brief" || fail "the Worker's brief should say: $c"; done
+  checks=$((checks + 1)); grep -qx "Check command: none" "$("$L" brief T2)" || fail "a task without a check should say so"
+}
+t_diagnosis_name() {   # F1 of one requirement must not write over the diagnosis of F1 of another
+  local id; fresh; ok backlog import "$ITEMS"
+  for id in R01 R03; do
+    ok next "$id"; ok tasks '[{"id":"F1","title":"a","role":"worker","writes":["src/a.x"],"fix":1}]'
+    checks=$((checks + 1)); grep -qxF "Write the finding to: $S/findings/diag-$id-F1.md" "$("$L" brief F1 diagnostician)" || fail "the file of the Diagnostician should have $id in its name"
+    checks=$((checks + 1)); grep -qF "Finding: $S/findings/diag-$id-F1.md" "$("$L" brief F1 architect)" || fail "the Architect should read the file that the Diagnostician of $id wrote"
+    ok park why
+  done
+}
+t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
+  fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "%s/wait"\n"%s" loop done finished\n' "$T" "$L" | tee "$T/bin/claude" > "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+  session() {   # $1 = runtime, the rest = variables for loop.sh; what the session saw is in $T/wait
+    local runtime=$1; shift; rm -f "$T/wait"; ok loop run again
+    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
+    cat "$T/wait" 2>/dev/null
+  }
+  mkdir -p "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
+  same 5400000 "$(session claude)" "the wait with the default limit"
+  same 7000000 "$(session claude LBO_TIMEOUT_S=7000)" "the wait with another limit"
+  same 9 "$(session claude CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=9)" "the wait the person set"
+  same unset "$(session codex)" "the wait in a Codex session"
+}
+# ---- land and rollback stopped halfway, left-over worktrees ---------------------------------------
+stops() {   # $1 = the point of LBO_STOP_AT, then the command that is killed there
+  local at=$1 rc=0; shift; checks=$((checks + 1)); { LBO_STOP_AT=$at "$L" "$@" > "$T/out" 2>&1 || rc=$?; } 2> /dev/null; [ "$rc" = 137 ] || fail "lbo $* should be stopped at $at, ended with $rc"
+}
+land_as() { case $1 in ff) LAND=(land ff) ;; *) LAND=(land squash "R01 in one") ;; esac; }
+all_of() { picture; refs; git ls-tree -r HEAD; }
+checkpoint() { is "$S/backlog.json" ".items[0].checkpoint | .before == \"$1\" and .after == \"$2\" and .branch == \"${4:-main}\" and .mode == \"$3\""; }
+t_land_stopped() {   # stopped at each point, then run again: the same state, branches, tags and files as without the stop
+  local how at want; local -x GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z
+  for how in ff squash; do
+    land_as $how; two_tasks; ok "${LAND[@]}"; want=$(all_of)
+    for at in tagged staged merged moved recorded cleaned; do
+      [ "$how $at" != "ff staged" ] || continue
+      two_tasks; stops $at "${LAND[@]}"; ok status
+      case $at in
+        merged|moved) says "UNFINISHED: R01 is merged into main, but that is not recorded. Finish it: lbo.sh land"; no "is merged into main" park why
+          edit board.json '.feature.gate = "LAND" | .tasks = []'; no "is merged into main" gate next; edit board.json '.feature.gate = "CLOSED"'; no "is merged into main" close
+          two_tasks; stops $at "${LAND[@]}" ;;
+        staged) says "is staged on main, not committed"; no "is staged on main" park why ;;
+        *) checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "nothing to finish at $at" ;;
+      esac
+      ok "${LAND[@]}"; same "$want" "$(all_of)" "$how stopped at $at, then run again"
+      ok rollback R01; undone
+    done
+  done
+}
+t_land_stopped_then() {   # what a person may do between the stop and the second run
+  local how base tip
+  for how in ff squash; do
+    land_as $how
+    two_tasks; base=$(git rev-parse HEAD); stops merged "${LAND[@]}"; tip=$(git rev-parse HEAD); put . after.x after after; ok land; says "finished an interrupted landing"; checkpoint "$base" "$tip" $how; ok rollback R01; undone; holds after.x
+    two_tasks; base=$(git rev-parse HEAD); stops merged "${LAND[@]}"; tip=$(git rev-parse HEAD); git checkout -q -b side "$base"; echo mine > junk; ok land; checkpoint "$base" "$tip" $how
+    same "side ?? junk" "$(git symbolic-ref --short HEAD) $(git status --porcelain)" "the checkout"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"
+    two_tasks; stops merged "${LAND[@]}"; echo mine > "$S/wt/T1/junk"; ok land; says "$S/kept/R01-T1"; holds "$S/kept/R01-T1/junk"; gone_from "$S/wt/T1"; gone_from "$S/wt/T2"
+    ok land; says "has landed already"; holds "$S/kept/R01-T1/junk"
+    two_tasks; stops tagged "${LAND[@]}"; put . late.x late late; tip=$(git rev-parse HEAD); no "Look at: git show $tip" "${LAND[@]}"; ok status; says "UNFINISHED: a landing of R01 on main was interrupted"
+    git merge -q --no-ff -m "by hand" lbo/R01/integration; ok land; says "finished an interrupted landing"; ok rollback R01; undone; holds late.x
+    two_tasks; ok "${LAND[@]}"; ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ready; ok wt _int; put "$S/wt/_int" src/c.x c again; base=$(git rev-parse HEAD); ok status
+    checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "the old tag is taken for a landing"
+    stops merged "${LAND[@]}"; ok land; checkpoint "$base" "$(git rev-parse HEAD)" $how; ok rollback R01; undone; gone_from src/c.x
+  done
+  two_tasks; base=$(git rev-parse HEAD); stops merged land ff; put "$S/wt/_int" src/c.x c more; ok land ff; checkpoint "$base" "$(git rev-parse HEAD)" ff; ok rollback R01; undone; gone_from src/c.x
+  two_tasks; stops merged land squash one; put "$S/wt/_int" src/c.x c more; tip=$(git rev-parse lbo/R01/integration); if "$L" land > "$T/out" 2>&1; then fail "land should not end well with work left"; fi; says "lbo/R01/integration has commits that did not"; kept "$tip" "that did not land"; is "$S/backlog.json" '.items[0].checkpoint.after != null'
+  two_tasks; stops staged land squash one; echo mine >> src/a.x; no "Ask the person to commit or stash" land squash one; says "part of them may be lbo's"; git stash -q -u; echo other > mine.x; git tag -d lbo/R01 > /dev/null; no "refuses to touch it. Ask" land squash one; rm mine.x; git stash pop -q; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the edit"; git stash -q -u; ok land squash one; ok rollback R01; undone
+}
+hook() { mkdir -p .git/hooks; printf '#!/bin/sh\n%s\n' "$2" > ".git/hooks/$1"; chmod +x ".git/hooks/$1"; }
+t_land_hooks() {
+  local was tip
+  two_tasks; was=$(git rev-parse HEAD); hook pre-commit "exit 1"; no "git refused the commit" land squash one; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; ok rollback R01; undone
+  two_tasks; hook pre-commit "echo f >> src/a.x; exit 1"; no 'in git stash, as "lbo land R01"' land squash one; same "" "$(git status --porcelain)" "the checkout"
+  no "in git stash" land squash one; ok park hook; same "" "$(git status --porcelain)" "the checkout after park"; same "a f" "$(git show 'stash@{0}:src/a.x' | tr '\n' ' ' | sed 's/ $//')" "what was set aside"; ok backlog requeue R01; ok next R01; rm .git/hooks/pre-commit; ready; ok land squash one
+  two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops merged land squash one; no "git show $(git rev-parse HEAD)" land squash one; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; says "was interrupted"; ok close
+  two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops moved land squash one; ok land; says "finished"; ok rollback R01; undone
+  two_tasks; was=$(refs); git config tag.gpgSign true; git config gpg.program false; no "could not write the tag" land ff; same "$was" "$(refs)" "after a tag that failed"
+}
+t_land_refuses() {   # also without a stop: nothing to land, or nowhere to land it; no empty checkpoint is written
+  two_tasks; git checkout -q --detach; no "no branch is checked out" land ff; git checkout -q main; git merge -q lbo/R01/integration; ok land ff; says "nothing to land; go on with: lbo.sh gate next"
+  is "$S/backlog.json" '.items[0].checkpoint == null'; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; ok close
+  two_tasks; ok land ff; ok rollback R01; no "was rolled back" land ff
+}
+t_rollback_stopped() {
+  local how want base back; local -x GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z
+  for how in ff squash; do
+    land_as $how; two_tasks; ok "${LAND[@]}"; ok rollback R01; want=$(all_of)
+    for at in reverted undone; do two_tasks; ok "${LAND[@]}"; stops $at rollback R01; ok rollback R01; undone; same "$want" "$(all_of)" "$how, rollback stopped at $at, then run again"; done
+    no "ROLLED_BACK already" rollback R01
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01 --reset; ok rollback R01 --reset; undone
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01 --reset; put . after.x after after; ok rollback R01; undone; holds after.x
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01; put . src/a.x other later; base=$(git rev-parse HEAD); ok rollback R01; same "$base" "$(git rev-parse HEAD)" "nothing more to undo"; same other "$(cat src/a.x)" "the later work"
+    two_tasks; ok "${LAND[@]}"; stops undone rollback R01; back=$(git rev-parse HEAD); git revert --no-edit HEAD > /dev/null; holds src/a.x; ok rollback R01; undone; [ "$back" != "$(git rev-parse HEAD)" ] || fail "it was brought back, so it had to be undone again"
+  done
+}
+t_rollback_refuses() {
+  two_tasks; ok land ff; edit backlog.json '.items[0].checkpoint |= (.before = .after)'; no "is empty" rollback R01
+  local was; two_tasks; put . x.x 1 one; put . x.x 2 two; git -C "$S/wt/_int" merge -q main; ok land ff; put . y.x 1 y; put . x.x 3 three
+  git revert --no-edit HEAD~3 > /dev/null 2>&1 || true; [ -e .git/REVERT_HEAD ] || git revert --no-commit HEAD; was=$(refs; cat .git/REVERT_HEAD); no "in the middle of a revert" rollback R01; same "$was" "$(refs; cat .git/REVERT_HEAD)" "the revert that the person started"
+  two_tasks; ok land ff; stops reverted rollback R01; echo mine > a; no "in the middle of a revert" rollback R01; same mine "$(cat a)" "the unsaved file"
+}
+t_doctor_unfinished() {
+  two_tasks; stops merged land ff; "$L" doctor > "$T/out" 2>&1 || true; says "UNFINISHED: R01 is merged into main"; ok land; edit backlog.json '.items[0].status = "DONE"'
+  "$L" doctor > "$T/out" 2>&1 || true; checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "it has landed and is recorded"
+  stops undone rollback R01; "$L" doctor > "$T/out" 2>&1 || true; says "UNFINISHED: nothing of R01 is left on main"; ok rollback R01; "$L" doctor > "$T/out" 2>&1 || true; ! grep -q UNFINISHED "$T/out" || fail "the rollback is recorded"
+  two_tasks; ok land ff; finished; git rm -q src/a.x src/b.x; git commit -qm "not needed any more"; doctor; silent "later work removed it, nobody rolled it back"
+  two_tasks; ok land ff; finished; stops undone rollback R01 --reset; doctor; says "UNFINISHED: nothing of R01 is left on main"
+}
+clean_on() { two_tasks; ok backlog project '{"clean_repo":true}'; I=$S/wt/_int; edit board.json '.feature.gate = "LAND" | .feature.writes = ["**"] | .tasks |= map(.status = "DONE")'; }   # R01 is ready to land in a project with clean_repo
+t_clean_repo_setting() {   # off by default, and then nothing changes; a value that would be taken for off is refused
+  two_tasks; I=$S/wt/_int; put "$I" AGENTS.md rules rules; put "$I" .claude/s.json x x; mkdir .codex; echo x > .git/info/exclude; echo .codex/ >> .git/info/exclude; echo x > .codex/x; edit board.json '.feature.writes = ["**"]'
+  doctor; no_says "clean_repo"; ok land ff; no_says "clean_repo"; holds AGENTS.md
+  two_tasks; mkdir .claude; echo x > .claude/x; no "uncommitted changes" land ff
+  no "clean_repo is true or false" backlog project '{"clean_repo":"yes"}'; no "clean_repo is true or false" backlog import '{"clean_repo":1,"items":[]}'
+  ok backlog project '{"clean_repo":true}'; is "$S/backlog.json" '.clean_repo == true'; ok backlog project '{"clean_repo":null}'; is "$S/backlog.json" 'has("clean_repo") | not'
+}
+t_clean_repo_refuses() {   # each kind, in any folder, added or changed; the refusal changes nothing, also no tag
+  local f was how
+  for f in AGENTS.md CLAUDE.md "App/new part/AGENTS.md" .codex/config.toml "App/.claude/my settings.json" .agents/skills/x/SKILL.md App/graphify-out/graph.json; do
+    clean_on; put "$I" "$f" x x; was=$(refs); no "new:     $f" land squash one; same "$was" "$(refs)" "after the refusal of $f"
+  done
+  clean_on; ln -s a "$I/CLAUDE.md"; git -C "$I" mv a .claude; git -C "$I" add -A; git -C "$I" commit -qm link; no "new:     CLAUDE.md" land ff; says "new:     .claude"
+  for how in ff squash; do   # a file that is there already may go, but not change
+    land_as $how; clean_on; put . AGENTS.md old old; put . App/CLAUDE.md old old; git -C "$I" merge -q --no-ff -m main main; put "$I" AGENTS.md new new; no "changed: AGENTS.md" "${LAND[@]}"; no_says "App/CLAUDE.md"
+    git -C "$I" rm -q AGENTS.md App/CLAUDE.md; git -C "$I" commit -qm gone; ok "${LAND[@]}"; gone_from AGENTS.md; gone_from App/CLAUDE.md; no_says "clean_repo"
+  done
+  clean_on; for f in $(seq 1 25); do echo x > "$T/f"; mkdir -p "$I/.agents"; cp "$T/f" "$I/.agents/$f"; done; git -C "$I" add -A; git -C "$I" commit -qm many; no "and 5 more" land ff
+}
+t_clean_repo_allows() {   # the app's own files with names like these
+  local f; clean_on
+  for f in agents/a.x "src/agents/my agent.x" src/Claude.swift docs/agents.md docs/claude.md App/MyAGENTS.md App/AGENTS.md.txt src/claude/x .claudeignore src/graphify-output/x codex/x x.claude/y; do put "$I" "$f" x x; done
+  doctor; no_says "clean_repo"; ok land ff; no_says "clean_repo"; holds src/Claude.swift; holds agents/a.x
+}
+t_clean_repo_warns() {   # what git does not track, and graphify's hooks: said by next, land and doctor, and nothing is stopped
+  local how all='.claude/ (untracked), App/AGENTS.md (untracked), .codex/ (ignored), graphify-out/ (ignored), graphify hook post-commit'
+  for how in ff squash; do
+    land_as $how; clean_on; printf 'graphify-out/\n.codex/\nnode_modules/\n' >> .git/info/exclude; hook post-commit ": graphify"
+    mkdir -p graphify-out .codex .claude App node_modules/p; echo x > graphify-out/graph.json; echo x > .codex/x; echo x > .claude/settings.local.json; echo x > App/AGENTS.md; echo x > node_modules/p/CLAUDE.md
+    doctor; says "$all"; echo mine > junk; no "uncommitted changes" "${LAND[@]}"; rm junk
+    ok "${LAND[@]}"; says "landed R01"; says "$all"; no_says node_modules; holds .claude/settings.local.json; holds graphify-out/graph.json; ok gate next; ok close; ok next; says "$all"
+  done
+  clean_on; mkdir .claude; echo x > .claude/x; stops staged land squash one; ok status; says "is staged on main"; ok land squash one; holds .claude/x   # finished as without the file
+  clean_on; mkdir .claude; echo x > ".claude/my x"; hook pre-commit "echo f >> src/a.x; exit 1"; no "in git stash" land squash one; holds ".claude/my x"; same "?? .claude/" "$(git status --porcelain)" "the checkout"; no_says "cannot set aside"
+  clean_on; put . AGENTS.md x x; echo y > AGENTS.md; no "uncommitted changes" land ff   # a tracked file with changes is the person's work
+}
+t_clean_repo_ways_on() {   # after the refusal: the task it names makes the requirement land; or it is parked, and the next one starts
+  clean_on; put "$I" App/AGENTS.md x x; no '"wt": "_int"' land ff; says 'unattended: lbo.sh park "<reason>"'
+  ok tasks '[{"id":"C1","title":"no agent files","role":"worker","wt":"_int","writes":["App/AGENTS.md"]}]'; no "" gate next; ok start C1; rm "$I/App/AGENTS.md"; ok commit C1 "no agent files"; ok finish C1 DONE; ok land ff; says "landed R01"; gone_from App/AGENTS.md; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  clean_on; put "$I" AGENTS.md x x; edit board.json '.loop.autonomy = "decide" | .loop.status = "RUN"'; no "agent files" land ff; ok park "needs AGENTS.md"; is "$S/backlog.json" '.items[0].status == "PARKED"'; is "$S/board.json" '.loop.status == "RUN"'; ok next R03; is "$S/backlog.json" '.items[2].status == "ACTIVE"'
+}
+by_hand() { two_tasks; git merge -q lbo/R01/integration; edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; edit backlog.json '.items[1].deps = []'; }   # landed by hand, and nobody ran clean
+t_left_over() {
+  local w; by_hand; w=$S/wt; echo mine > "$w/T1/junk"; git -C "$w/T2" checkout -q --detach; git -C "$w/T2" commit -q --allow-empty -m loose; ok next
+  says "removed the old worktree $w/_int"; says "$S/kept/R01-T1"; says "$S/kept/T2"; holds "$S/kept/R01-T1/junk"; same loose "$(git -C "$S/kept/T2" log -1 --format=%s)" "the commit on no branch"; git rev-parse -q --verify lbo/R01/integration > /dev/null || fail "next deleted a branch"
+  ok wt _int; same lbo/R02/integration "$(git -C "$w/_int" symbolic-ref --short HEAD)" "the branch of R02's _int"
+  ok wt T1; ok wt T2; git -C "$w/T1" checkout -q -b other; git -C "$w/T2" checkout -q --detach; ok wt T1; git -C "$w/T2" commit -q --allow-empty -m loose2; ok wt T2; says "$S/kept/T2-2"; same loose2 "$(git -C "$S/kept/T2-2" log -1 --format=%s)" "the second commit on no branch"
+  same "lbo/R02/T1 lbo/R02/T2" "$(git -C "$w/T1" symbolic-ref --short HEAD) $(git -C "$w/T2" symbolic-ref --short HEAD)" "the branches"
+  echo work > "$w/T1/junk"; ok wt T1; holds "$w/T1/junk"
+  ok recover; ok stale; "$L" doctor > "$T/out" 2>&1 || true; says "kept worktree: $S/kept/T2-2"; ok clean; says "not removed: $S/kept/R01-T1"; holds "$S/kept/R01-T1/junk"; gone_from "$w/T1"
+}
+doctor() { "$L" doctor > "$T/out" 2>&1 || true; }
+silent() { checks=$((checks + 1)); ! grep -q UNFINISHED "$T/out" || fail "$1"; }
+finished() { edit backlog.json '.items[0].status = "DONE"'; }
+function_only() { working; ready; ok wt _int; put "$S/wt/_int" a "$(printf 'a\nfunction one')" one; ok "${LAND[@]}"; finished; }   # R01 only adds a function to a file that was there
+refused() {   # $1 = text: rollback refuses, and neither the branches nor the checkout change
+  local was; was=$(refs); no "$1" rollback R01; same "$was" "$(refs)" "after the refused rollback"; doctor; silent "R01 is still there"
+}
+move_all() { mkdir -p lib; git mv src/a.x src/b.x lib/; git commit -qm moved; }
+on_top_of() { git checkout -q -b up "$1"; put . up.x up up; git checkout -q main; git rebase -q up; }   # what git pull --rebase does
+t_rollback_moved() {   # later work moved what landed: that is not undone
+  local how base
+  for how in ff squash; do
+    land_as $how
+    two_tasks; ok "${LAND[@]}"; finished; move_all; refused "conflicts with later work"; holds lib/a.x
+    function_only; echo a > a; git add a; put . other "$(printf 'x\n    function one')" "function moved"; refused "is not where it landed"
+    two_tasks; base=$(git rev-parse HEAD); ok "${LAND[@]}"; finished; on_top_of "$base"; refused "no longer on main"; move_all; refused "no longer on main"
+    function_only; on_top_of HEAD~1; echo a > a; git add a; put . other "function one" "function moved"; refused "is not where it landed"
+    function_only; put . a a "undone by hand"; ok rollback R01; says "undone earlier"
+  done
+}
+t_rollback_brought_back() {   # undone, the record is missing, and the person brings the work back
+  local how
+  for how in cherry-pick revert; do
+    for more in no yes; do
+      two_tasks; ok land squash one; finished; stops undone rollback R01
+      if [ $how = revert ]; then git -c revert.reference=true revert --no-edit HEAD > /dev/null; else git cherry-pick HEAD~1 > /dev/null; fi
+      doctor; silent "it was brought back"; holds src/a.x
+      if [ $more = no ]; then ok rollback R01; undone; else put . src/a.x "$(printf 'a\nmore')" more; refused "conflicts with later work"; fi
+    done
+  done
+  working; ready; git rm -q a; put . b "$(printf 'one\ntwo')" b; git -C "$S/wt/_int" status > /dev/null 2>&1 || ok wt _int   # a landing that only removes lines
+  git -C "$S/wt/_int" merge -q main; put "$S/wt/_int" b one less; ok land squash less; stops undone rollback R01; git cherry-pick HEAD~1 > /dev/null; put . b three more; refused "conflicts with later work"
+}
+t_land_leftover_work() {   # commits after the landing; branches and files that were never merged
+  local how tip
+  for how in ff squash; do
+    land_as $how
+    two_tasks; ok "${LAND[@]}"; ok wt _int; put "$S/wt/_int" src/f.x f fix; no "lbo/R01/integration has commits that did not" "${LAND[@]}"; git merge -q --no-ff -m "by hand" lbo/R01/integration; ok "${LAND[@]}"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"
+    two_tasks; edit board.json '.tasks[1].status = "BLOCKED"'; ok tasks drop T2; put "$S/wt/T2" src/late.x late late; tip=$(git rev-parse lbo/R01/T2); echo mine > "$S/wt/T2/junk"; ok "${LAND[@]}"; says "did not land: lbo/R01/T2"; same "$tip" "$(git rev-parse lbo/R01/T2)" "the branch that was not merged"; holds "$S/kept/R01-T2/junk"; gone_from "$S/wt/T2"
+    ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int
+  done
+}
+t_land_nothing() {   # a requirement that needed no commit goes through to the next one, whatever its check left behind
+  local how
+  for how in ff squash; do
+    land_as $how
+    working; ok wt _int; echo x > "$S/wt/_int/.coverage"; ready; edit board.json '.feature.gate = "LAND"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
+    holds "$S/kept/R01-integration/.coverage"; same "" "$(git for-each-ref refs/heads/lbo refs/tags)" "branches and tags"; ok gate next; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
+    working; ok wt T1; put "$S/wt/T1" src/a.x a t1; no "not in it: lbo/R01/T1" "${LAND[@]}"
+    working; ok wt T1; mkdir "$S/wt/T1/src"; echo a > "$S/wt/T1/src/a.x"; no "not in it: $S/wt/T1" "${LAND[@]}"
+    working; ok wt _int; echo a >> "$S/wt/_int/a"; no "not in it: $S/wt/_int" "${LAND[@]}"
+    working; ready; ok "${LAND[@]}"; says "nothing to land"   # no worktree was ever made
+  done
+  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ready; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
+}
+t_land_old_tag() {   # stopped by 0.9.0 after it had removed the branches; and an old tag of a landing that was undone
+  local base tip; two_tasks; base=$(git rev-parse HEAD); git merge -q lbo/R01/integration; tip=$(git rev-parse HEAD); ok clean; git branch -q -D lbo/R01/integration lbo/R01/T1 lbo/R01/T2
+  git tag -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base"; ok status; says "UNFINISHED: R01 is merged into main"; ok land; checkpoint "$base" "$tip" ff; ok rollback R01; undone
+  ok park again; ok backlog requeue R01; ok next R01; ok status; silent "it was undone, and has no branch yet"
+  two_tasks; base=$(git rev-parse HEAD); ok land squash one; ok rollback R01; ok park again; ok backlog requeue R01; git checkout -q -b side "$base"; ok next R01; ok wt _int; put "$S/wt/_int" src/c.x c again; ok status; silent "the old landing on main was undone"
+}
+t_land_stopped_more() {
+  local base tip; two_tasks; base=$(git rev-parse HEAD); stops merged land squash one; on_top_of "$base"; no "may still have landed after it: check git log main" land
+  two_tasks; base=$(git rev-parse HEAD); stops merged land ff; tip=$(git rev-parse HEAD); move_all; ok status; says "UNFINISHED: R01 is merged"; ok land; checkpoint "$base" "$tip" ff
+  two_tasks; stops merged land ff; rm -f "$LBO_HOME/.lock"; ln -s $$ "$LBO_HOME/.lock"; ok status; silent "a living command holds the lock"; doctor; silent "a living command holds the lock"; rm "$LBO_HOME/.lock"; ok status; says UNFINISHED
+  two_tasks; stops staged land squash one; echo mine >> src/a.x; git add src/a.x; ok status; silent "the person staged more"; no "uncommitted changes" land squash one; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the staged edit"
+}
+old_tag() {   # R01 has just started, and the tag is of an earlier round: no landing is seen, and the new one is recorded right
+  local base; ready; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; ok "${LAND[@]}"; says "nothing to land"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  ok wt _int; ok status; silent "an old tag, nothing committed yet"; put "$S/wt/_int" src/n.x new new; ok status; silent "an old tag, new work"
+  base=$(git rev-parse HEAD); ok "${LAND[@]}"; checkpoint "$base" "$(git rev-parse HEAD)" "${LAND[1]}" "$(git symbolic-ref --short HEAD)"; ok rollback R01; gone_from src/n.x
+}
+new_state() { rm -rf "$LBO_HOME"; S=$("$L" path); ok backlog import "$ITEMS"; }   # another computer, or a deleted LBO_HOME: the tags are still there
+t_land_old_tag_same_line() {   # later work has a line in common with the old landing, or the old landing is still there
+  local how more base
+  for how in ff squash; do
+    land_as $how
+    working; ready; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; ok rollback R01; ok park again; put . other.x "$(printf 'import x\ntwo')" other; ok backlog requeue R01; ok next R01; old_tag
+    for more in no yes; do
+      two_tasks; ok "${LAND[@]}"; [ $more = no ] || put . other.x more more; new_state; ok next R01; old_tag; holds src/a.x
+    done
+    two_tasks; base=$(git rev-parse HEAD); ok "${LAND[@]}"; new_state; git checkout -q -b side "$base"; ok next R01; old_tag   # started from an older commit
+  done
+  two_tasks; base=$(git rev-parse HEAD); ok land ff; ok rollback R01; ok park again; put . other.x a other; ok backlog requeue R01; git tag -f -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base" 'lbo/R01^{commit}' > /dev/null; git checkout -q -b side "$base"; ok next R01; LAND=(land ff); old_tag
+  two_tasks; base=$(git rev-parse HEAD); ok land ff; git tag -f -a lbo/R01 -m "lbo checkpoint R01: landed on main, before $base" 'lbo/R01^{commit}' > /dev/null; new_state; ok next R01; edit board.json '.feature.base = ""'; ok status; silent "lbo cannot tell when it started"
+}
+with_submodule() {   # R01 has one commit in _int, where the submodule is checked out
+  rm -rf "${T:?}/sub"; git init -q -b main "$T/sub"; put "$T/sub" s s s
+  fresh; git -c protocol.file.allow=always submodule --quiet add "$T/sub" sub; git commit -qm sub; ok backlog import "$ITEMS"; ok next R01; ok wt _int
+  git -C "$S/wt/_int" -c protocol.file.allow=always submodule --quiet update --init; put "$S/wt/_int" src/a.x a a; ready
+}
+next_starts() {   # R01 is closed, and R02 gets its own worktree
+  edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
+}
+t_left_over_submodule() {   # git neither removes nor moves such a worktree by itself
+  local k
+  with_submodule; ok land ff; gone_from "$S/wt/_int"; gone_from "$S/kept"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"; next_starts
+  with_submodule; k=$S/kept/R01-integration; echo mine > "$S/wt/_int/sub/junk"; ok land ff; says "$k"; holds "$k/sub/junk"; same "?? junk" "$(git -C "$k/sub" status --porcelain)" "the submodule in kept/"; same "" "$(git for-each-ref refs/heads/lbo)" "branches left"; next_starts
+  with_submodule; k=$S/kept/R01-integration; put "$S/wt/_int/sub" c.x c "only here"; git -C "$S/wt/_int" commit -qam "sub moved"; ok land ff; same "only here" "$(git -C "$k/sub" log -1 --format=%s)" "the commit in the submodule"
+  with_submodule; k=$S/kept/R01-integration; echo mine >> "$S/wt/_int/sub/s"; git -C "$S/wt/_int/sub" stash -q; ok land ff; same 1 "$(git -C "$k/sub" stash list | wc -l | tr -d ' ')" "the stash in the submodule"
+}
+t_left_over_no_git() {   # git was killed while it removed a worktree, so the folder has no .git; for _int git has forgotten it too
+  local w; by_hand; w=$S/wt; echo mine > "$w/_int/junk"; rm "$w/_int/.git"; git worktree prune; git -C "$w/T2" checkout -q --detach; git -C "$w/T2" commit -q --allow-empty -m loose; rm "$w/T1/.git" "$w/T2/.git"
+  ok next; holds "$S/kept/_int/junk"; same loose "$(git -C "$S/kept/T2" log -1 --format=%s)" "the commit on no branch"; ok wt _int; ok wt T1; ok wt T2
+  same "lbo/R02/integration lbo/R02/T1 lbo/R02/T2" "$(for i in _int T1 T2; do git -C "$w/$i" symbolic-ref --short HEAD; done | xargs)" "the branches"
+}
+t_kept_small() {   # what git ignores does not go to kept/, and everything else does
+  local k; two_tasks; k=$S/kept/R01-T2; echo build/ >> .git/info/exclude; mkdir "$S/wt/T2/build"; echo big > "$S/wt/T2/build/big"; echo mine > "$S/wt/T2/junk"; echo more >> "$S/wt/T2/src/b.x"; edit board.json '.tasks[1].status = "BLOCKED"'; ok tasks drop T2; ok land ff
+  holds "$k/junk"; same "b more" "$(xargs < "$k/src/b.x")" "the unsaved edit"; gone_from "$k/build"
+}
+t_rollback_done() {   # lbo cannot prove that it was undone, because later work has a line in common: the person can say so
+  local how at base
+  for how in ff squash; do
+    for at in "" --reset; do
+      land_as $how; working; ready; ok wt _int; put "$S/wt/_int" src/a.x "$(printf 'import x\none')" one; ok "${LAND[@]}"; finished; stops undone rollback R01 $at; put . other.x "$(printf 'import x\ntwo')" other; base=$(git rev-parse HEAD)
+      no "nothing of it is left: lbo.sh rollback R01 --done" rollback R01; [ -n "$at" ] || { doctor; says "look: R01 is DONE, but was undone on main"; }
+      ok rollback R01 --done; undone; same "$base" "$(git rev-parse HEAD)" "main"; doctor; checks=$((checks + 1)); ! grep -q "look: R01" "$T/out" || fail "the rollback is recorded"
+    done
+    two_tasks; ok "${LAND[@]}"; finished; no "R01 is still on main" rollback R01 --done; same "" "$(git status --porcelain)" "the checkout"; ok rollback R01; undone
+  done
+}
+t_close_input() {   # `close -` does not hold the lock while it waits for its input
+  closing; mkfifo "$T/close-input"; "$L" close - < "$T/close-input" > "$T/closed" 2>&1 & local i pid=$!; exec 9> "$T/close-input"
+  for i in $(seq 1 20); do [ ! -L "$LBO_HOME/.lock" ] || break; sleep 0.1; done; checks=$((checks + 1)); [ "$i" = 20 ] || fail "close holds the lock while it waits"
+  ok loop note free; echo '{"quota_pct":12}' >&9; exec 9>&-; wait "$pid" || fail "close - should end well"; rm "$T/close-input"; is "$S/backlog.json" '.items[0] | .status == "DONE" and .result.quota_pct == 12'
+}
+t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without it no session can commit
+  fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"\n"%s" loop done finished\n' "$T" "$L" > "$T/bin/codex"; chmod +x "$T/bin/codex"
+  local git; git=$(git rev-parse --path-format=absolute --git-common-dir)
+  git worktree add -q "$T/linked" -b linked
+  for d in . "$T/linked"; do
+    rm -f "$T/args"; ok loop run again; checks=$((checks + 1))
+    (cd "$d" && PATH=$T/bin:$PATH LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" codex 1) > "$T/out" 2>&1 || true
+    grep -A1 -x -e --add-dir "$T/args" 2>/dev/null | grep -qxF "$git" || fail "codex started in $d may not write $git"
+    grep -A1 -x -e --add-dir "$T/args" 2>/dev/null | grep -qxF "$LBO_HOME" || fail "codex started in $d may not write the state"
+  done
+  git worktree remove --force "$T/linked"
+}
+FREE='[{"id":"A","title":"a","role":"worker","writes":["a"],"est_pct":4},{"id":"B","title":"b","role":"worker","writes":["b"],"est_pct":4},{"id":"C","title":"c","role":"worker","writes":["c"],"est_pct":4}]'
+apart() { fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; }   # three tasks that can run at the same time
+setting() { jq "$1" "$LBO_HOME/config.json" > "$T/edit"; cp "$T/edit" "$LBO_HOME/config.json"; }
+ledger() { echo "{\"window_start\":$(($(date +%s) - ${2:-1000})),\"ledger_pct\":$1,\"resume_at\":${3:-null}}" > "$LEDGER"; }   # $1 = used, $2 = age of the window in seconds
+reading() { echo "{\"used_pct\":$1,\"at\":$(($(date +%s) - ${2:-60})),\"resets_at\":${3:-null}}" > "$LBO_HOME/accounts/claude-0.reading.json"; }   # $1 = used, $2 = its age
+later() { no "was not started" start "$@"; local rc=0; "$L" start "$@" > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "the exit code of start without room"; "$L" start "$@" > "$T/out" 2>&1 || true; }
+t_start_limit() {   # max_parallel counts tasks and role steps together; what ended makes room
+  apart; ok start A; ok start gate verifier; later B; says "2 of 2 agents run already (A gate/verifier)"; says "lbo.sh recover"; later R03 analyst
+  ok finish gate verifier DONE; ok start B; later C; ok finish A READY; ok start C
+  setting 'del(.runtimes.claude.max_parallel)'; ok start A; ok start gate verifier; ok start R03 analyst
+  local i; for i in 1 2 3 4 5; do   # two at the same moment with room for one, by the limit and by the quota
+    apart; if [ "$i" -gt 2 ]; then ledger 85; else ok start C; fi; rm -f "$T/won"
+    for n in A B; do ("$L" start "$n" > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
+    same 1 "$(grep -c won "$T/won")" "starts at once with room for one"; is "$S/board.json" "[.tasks[] | select(.status == \"IN_PROGRESS\")] | length == $((i > 2 ? 1 : 2))"
+  done
+}
+t_start_quota() {   # used + running work that is not in that figure + this estimate stays within 100 - reserve_pct
+  apart; ledger 86; ok start A; is "$LEDGER" '.ledger_pct == 90'; later B; says "needs 4% and 0% is free"; says "90% (ledger"; says "lbo.sh usage <pct>"; says "lbo.sh loop wait"
+  ok usage 80; ok start B   # a figure of the person counts, plus A: 80 + 4 + 4
+  apart; ledger 20; ok start A; reading 83; later B; says "Used: 87% (measured 83% 1m"; says "Running here: A."; reading 82; ok start B
+  apart; ledger 20; reading 95 700; ok start A; ledger 95; reading 5 700; later B   # over 10 minutes old: the ledger counts
+  ledger 95; reading 5; ok start B
+  apart; echo '{"at":1700000000,"ctx_pct":5}' > "$LBO_HOME/accounts/claude-0.reading.json"; ledger 95; later A
+  apart; setting 'del(.reserve_pct)'; ledger 86.1; later A; ledger 86; ok start A   # the documented default
+  apart; setting '.reserve_pct = 0'; ledger 96; ok start A; later gate verifier
+}
+t_start_new_window() {   # a window or reset that has passed never refuses, and work that runs on counts in the new one
+  local now; now=$(date +%s)
+  apart; ledger 99 18001; ok start A; is "$LEDGER" '.ledger_pct == 4'
+  apart; ledger 99 1000 $((now - 100)); ok start A; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'
+  apart; reading 99 60 $((now - 10)); ok start A
+  apart; reading 99 200; ledger 99 1000 $((now - 100)); ok start A   # the person gave it before the reset
+  apart; reading 99 50; ledger 99 1000 $((now - 100)); later A       # and here after it
+  apart; ledger 3 17990; edit board.json '.tasks[0].est_pct = 87'; ok start A; export LBO_NOW=$((now + 20)); later B; says "Used: 87% (ledger"; ok finish A DONE; later B; says "Used: 87% (ledger"   # also when it ends without a figure
+  apart; ledger 3 17990; ok start A; LBO_NOW=$((now + 20)); ok finish A DONE 9; is "$LEDGER" '.ledger_pct == 9'
+  apart; ledger 3 17990; ok start A; LBO_NOW=$((now + 20)) ok finish A DONE; LBO_NOW=$((now + 86400)) ok start B; is "$LEDGER" '.ledger_pct == 4'   # it does not count for ever
+  unset LBO_NOW
+}
+t_start_closing() {   # from VERIFY to LAND the reserve may be used, by what the requirement needs to land and nothing else
+  local g; apart; ledger 92; later gate verifier
+  for g in VERIFY REVIEW DOCS LAND; do
+    apart; edit board.json ".feature.gate = \"$g\""; ledger 92
+    ok start A; ok start R01 security; ok finish R01 security DONE; later B; says "the reserve included"; ledger 92; later R03 analyst; later R01 validator
+  done
+  for g in WORK TESTS CLOSED; do apart; edit board.json ".feature.gate = \"$g\""; ledger 92; later A; later gate verifier; done
+}
+t_start_again() {   # a second run adds its estimate to that of the first in the ledger, but the first is not counted as running work too
+  local how; for how in READY BLOCKED PAUSED; do
+    apart; ledger 82; ok start A; ok finish A "$how"; is "$LEDGER" '.ledger_pct == 86'; ok start A; is "$LEDGER" '.ledger_pct == 90'
+    apart; ledger 50; reading 86; ok start A; ok finish A "$how"; [ "$how" != PAUSED ] || ok handoff A '{"next":"x"}'; ok start A
+  done
+}
+big() { no "split it" start "$@"; local rc=0; "$L" start "$@" > "$T/out" 2>&1 || rc=$?; same 1 "$rc" "the exit code for work that never fits"; checks=$((checks + 1)); ! grep -q "loop wait" "$T/out" || fail "waiting does not help here"; }
+t_start_too_big() {   # what an empty window cannot hold is not "later": split it
+  apart; edit board.json '.tasks[0].est_pct = 92'; big A; ledger 50; big A
+  apart; edit board.json '.tasks[0].est_pct = 90'; ok start A; apart; edit board.json '.tasks[0].est_pct = 101 | .feature.gate = "VERIFY"'; big A
+}
+t_start_after_reset() {   # a figure from before a reset does not count after it, however the reset was noticed
+  local now; now=$(date +%s)
+  apart; ledger 99 1000 $((now - 100)); reading 99 200; ok start gate verifier
+  apart; ledger 99 1000 $((now - 100)); reading 99 200; ok start A; ok start B; is "$LEDGER" ".last_reset == $((now - 100))"
+  apart; ledger 99 18100; reading 99 200; ok start A; ok start B
+  apart; echo "{\"window_start\":$((now - 50)),\"ledger_pct\":4,\"resume_at\":$((now - 100))}" > "$LEDGER"; reading 99 200; ok start A; ok start B
+  apart; ledger 50; ok usage 95; later A; ok loop wait $((now + 100)); LBO_NOW=$((now + 101)) ok loop wake; says "has reset"; LBO_NOW=$((now + 102)) ok start A
+  apart; ledger 50; ok usage 95; ok loop wait $((now + 100)); ok loop run; LBO_NOW=$((now + 102)) ok start A; LBO_NOW=$((now + 103)) ok start gate verifier
+}
+t_start_measured_reset() {   # a measured reset that has passed ends the ledger's window, which began later than the real one
+  local now; now=$(date +%s)
+  apart; ledger 88 3600; reading 40 900 $((now - 60)); ok start A; is "$LEDGER" '.ledger_pct == 4 and .resume_at == null'; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  apart; ledger 88 3600; reading 40 9000 $((now - 7200)); later A   # that reset was before the ledger's window
+  apart; ledger 88 3600 $((now + 86400)); reading 40 900 $((now - 60)); later A; is "$LEDGER" ".resume_at == $((now + 86400))"   # a longer limit is still waited for
+}
+t_start_waits() {   # refused, waited, woken, started
+  local now; now=$(date +%s); apart; ledger 88; later A; ok loop wait; is "$S/board.json" '.loop.status == "WAIT"'
+  LBO_NOW=$((now + 17100)) ok loop wake; says "has reset"; LBO_NOW=$((now + 17101)) ok start A; is "$LEDGER" '.ledger_pct == 4'
+}
+t_start_message() {   # what a refusal tells the session to do can be done
+  apart; ok start A; ok start B; no "lbo.sh finish <id> <status>" start R01 decider; ok finish A PAUSED; ok start R01 decider
+  apart; ledger 88; later A; says "only a figure the person read"
+}
+t_start_reserve_other() {   # the reserve is for the active requirement, not for another backlog item
+  apart; edit board.json '.feature.gate = "VERIFY"'; ledger 91; later R03 architect; ok start R01 architect; ok start F9 diagnostician
+}
+
+# ---- the person's figure: at <seconds> moves the clock, shows <pct> asks what start counts as used ------------------
+at() { export LBO_NOW=$((NOW + $1)); }
+used() { apart; NOW=$(date +%s); at 0; setting 'del(.runtimes.claude.max_parallel)'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
+shows() { no "Used: $1% (" start PROBE; }
+t_usage_keeps() {   # it corrects a wrong ledger, too high or too low, until the window ends
+  used; ledger 88; ok usage 30; ok start A; at 660; shows 34; ok start B; shows 38; is "$LEDGER" '.ledger_pct == 96'
+  at 17100; ok start C; is "$LEDGER" '.ledger_pct == 12'   # the ledger's window has ended, and the figure with it; A and B still run
+  used; ledger 20; ok usage 93; at 660; later A
+  used; ledger 100; ok usage 20; ok start A; at 660; shows 24; ok start B   # a real limit made it 100
+  unset LBO_NOW
+}
+t_usage_finish() {   # work that ran when the figure was given counts in full, whatever it is finished with
+  local how want
+  while read -r want how; do
+    used; ledger 10; ok start A; ok usage 50; at 660; shows 54
+    # shellcheck disable=SC2086
+    ok finish A $how; shows "$want"; ok start B; shows $((want + 4)); ok finish B DONE 7; shows $((want + 7))
+  done <<'P'
+59 DONE 9
+54 DONE
+50 READY 0
+50 DONE 0
+54 READY
+P
+  used; ledger 10; ok start A; ok usage 50; at 700; ok usage 20; at 1400; shows 24; ok finish A DONE 6; shows 26   # the second figure replaces the first
+  used; ledger 30 17990; ok start A; at 20; ok usage 50; at 660; shows 54; ok finish A DONE 9; shows 59; is "$LEDGER" '.ledger_pct == 9'   # begun in an earlier window
+  unset LBO_NOW
+}
+t_usage_projects() {   # what other projects run on the account counts too
+  used; ledger 10; local a=$S b; ok start A
+  git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; b=$("$L" path); S=$b; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; ok start A
+  cd "$T/repo"; S=$a; ok usage 50; is "$LBO_HOME/accounts/claude-0.reading.json" '.ledger_pct == 18 and .running_pct == 8'; at 660; shows 58
+  cd two; S=$b; ok finish A DONE 1; ok start B; cd ..; S=$a; shows 59   # 50 + A here 4 + 1 + B there 4
+  used; ledger 80; ok start A; a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"; ok start A; later B   # by the ledger, without a figure
+  cd "$T/repo"; unset LBO_NOW
+}
+t_usage_newer() {   # the newest reading wins, and keeps counting like the person's figure
+  used; ledger 88; ok usage 30; at 60; echo "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":70,\"resets_at\":$((NOW + 9000))}},\"context_window\":{\"used_percentage\":5}}" > "$T/in"; ok statusline < "$T/in"; shows 70
+  at 100; echo '{"context_window":{"used_percentage":6}}' > "$T/in"; ok statusline < "$T/in"; at 800; shows 70; ok start A; shows 74; at 9001; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  used; ledger 20; edit board.json '.loop.runtime = "codex"'; ok usage 30 codex; at 60; mkdir -p "$T/cx/sessions/1/1/1"
+  echo "{\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"primary\":{\"used_percent\":60,\"resets_at\":$((NOW + 9000))}}}}" > "$T/cx/sessions/1/1/1/rollout-1.jsonl"; CODEX_HOME=$T/cx ok usage codex; at 800; shows 60
+  unset LBO_NOW
+}
+t_usage_reset() {   # the reset time is optional, must be ahead, and ends the figure and the ledger's window
+  used; local wrong; ledger 20; ok usage 50; for wrong in 300 $((NOW - 5)) $((NOW + 5 * 3600 + 301)) $((NOW + 9 * 86400)); do no "seconds since 1970" usage 40 "$wrong"; done   # a weekly reset is not one either
+  no "usage: lbo.sh usage" usage 40 codex $((NOW + 3600)); no "usage: lbo.sh usage" usage 40 $((NOW + 3600)) codex x
+  no "unknown runtime 'nobody'" usage 40 nobody; ok usage 40 $((NOW + 3600)) codex; is "$LBO_HOME/accounts/codex-0.reading.json" ".used_pct == 40 and .resets_at == $((NOW + 3600))"
+  ok usage 89 $((NOW + 3600)); later A; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 3600))"; ok loop run; at 3599; later A; at 3601; ok start A; is "$LEDGER" '.ledger_pct == 4'
+  used; ledger 20 17000; ok usage 60 $((NOW + 7200)); at 3000; ok start A; shows 64; at 7300; shows 4; says "Running here: A."   # the ledger's window ends first: the figure goes on to its own reset
+  unset LBO_NOW
+}
+t_usage_no_window() {   # with no window in the ledger the figure ends 5 hours after it was given at the latest
+  used; ok usage 86; at 660; ok start A; shows 90; at 17999; later B; at 18000; shows 4; ok start B
+  unset LBO_NOW
+}
+t_usage_limit() {   # a real limit after a figure wins until the reset, and a figure after the limit wins over it
+  used; ledger 40; ok usage 30; at 60; ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; later A; at 1000; later A; at 3601; ok start A
+  used; ledger 40; ok usage 30; at 1000; ok loop wait --rate-limit; ok loop run; later A; at 2000; later A; ok usage 20; ok start A; at 3000; shows "$(jq '20 + ([.tasks[] | select(.id == "A") | .est_pct] | add)' "$S/board.json")"
+  used; ok loop wait $((NOW + 3600)) --rate-limit; later A   # with no figure and an empty ledger
+  unset LBO_NOW
+}
+t_usage_after_reset() {   # the first figure after a reset closes the old window for good
+  used; ledger 88 3600; reading 40 900 $((NOW - 60)); ok usage 3; is "$LEDGER" ".ledger_pct == 0 and .last_reset == $((NOW - 60))"; ok start A; shows 7; at 700; shows 7; ok start B
+  used; ok usage 40 $((NOW + 60)); ok start A; at 61; ok usage 3; ok finish A DONE 6; at 800; shows 9   # A ran across the reset
+  used; ledger 88 1000; ok loop wait; at 3000; ok usage 5 $((NOW + 20000)); is "$LEDGER" '.ledger_pct == 0 and .resume_at == null'; ok loop wake; says "run "; ok start A; shows 9   # nobody noticed the reset; the figure shows it, and waiting is over
+  unset LBO_NOW
+}
+t_usage_guessed_reset() {   # a reset that is given replaces one that was guessed, but not a longer limit
+  used; ledger 88 1000; ok loop wait; ok usage 70 $((NOW + 2400)); ok loop run; ok start A; at 2500; ok start B; is "$LEDGER" '.ledger_pct == 8'
+  used; ledger 88 1000; ok loop wait; ok usage 95 $((NOW + 2400)); ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 2400))"
+  used; ledger 88 17000; ok loop wait; ok usage 95 $((NOW + 2400)); ok loop wake; says "run "; later A; ok loop wait; at 1100; ok loop wake; says "wait 1360"; at 2401; ok loop wake; says "has reset"; ok start A   # the window waited for is over, and the new one is full until its own reset
+  used; ledger 88 1000; ok loop wait $((NOW + 86400)); ok usage 95 $((NOW + 2400)); is "$LEDGER" ".resume_at == $((NOW + 86400))"; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 86400))"
+  unset LBO_NOW
+}
+t_usage_early_end() {   # the figure's own reset ends the window, not the 5 hours the ledger counted
+  used; ledger 40 17000; ok usage 40 $((NOW + 9000)); ok start A; ok finish A DONE 30; at 900; shows 70; at 1100; shows 70; at 8999; shows 70; at 9001; ok start B
+  used; ledger 40 17000; ok start A; ok usage 40 $((NOW + 9000)); at 1100; shows 44
+  used; ledger 40 1000; ok usage 40 $((NOW + 17200)); ok start A; ok finish A DONE 30; at 17100; shows 70   # the ledger's window began a little before the real one
+  unset LBO_NOW
+}
+t_usage_high_no_reset() {   # with nothing else known, a high figure is waited for, not tried again every 15 minutes
+  used; ok usage 95; later A; ok loop wait; is "$S/board.json" ".loop.wait_until == $((NOW + 18000))"; ok loop wake; at 961; ok loop wake; says "wait "; at 962; later A; at 18000; ok loop wake; says "has reset"; ok start A
+  used; ok loop wait --rate-limit; says "unknown"; ok loop wake; says "wait 960"; at 961; ok loop wake; says "has reset"; ok start A   # a real limit without a time is tried again
+  used; ok loop wait --rate-limit; ok loop wake; ok usage 95; at 961; ok loop wake; says "wait "; later A
+  unset LBO_NOW
+}
+t_usage_ended() {   # work whose session has ended, or that began longer ago than a window lasts, takes no room, also when its repository is gone
+  local a b dead; sh -c 'exit 0' & dead=$!; wait "$dead"
+  used; a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; b=$("$L" path); S=$b; ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"
+  row() { S=$b; edit board.json ".tasks[0] += {status: \"IN_PROGRESS\", est_pct: 80, started_at: $1, owner: $2} | .steps = [{id: \"gate\", role: \"verifier\", est_pct: 5, started_at: $1, owner: $2}]"; S=$a; }
+  cd "$T/repo"; row "$NOW" "\"$$|x\""; ok usage 5; later A; says "Used: 90%"; says "Running in other projects: $(basename "$b"): A gate/verifier."
+  row "$NOW" "\"$dead|x\""; ok usage 5; shows 5; no_says "other projects"; row $((NOW - 18001)) "\"$$|x\""; ok usage 5; shows 5; row $((NOW - 17000)) null; ok usage 5; shows 90
+  # in the window after the reset: what lives still counts, and only that
+  row "$NOW" "\"$$|x\""; ledger 3 17990; rm "$LBO_HOME/accounts/claude-0.reading.json"; at 20; shows 85; row "$NOW" "\"$dead|x\""; at 0; ledger 3 17990; at 20; ok start B; is "$LEDGER" '.ledger_pct == 4'
+  rm -rf "$T/repo/two"; row $((NOW - 90000)) null; at 40000; ok start C; unset LBO_NOW
+}
+t_usage_first_minutes() {   # what ended since the figure counts at once, also in other projects
+  used; ledger 20; ok usage 82; ok start A; ok finish A DONE 8; shows 90; later B
+  used; ledger 20; local a=$S; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok backlog import "$ITEMS"; ok next R01; ok tasks "$FREE"
+  ok usage 80; ok start A; ok start B; cd "$T/repo"; S=$a; shows 88; later A
+  unset LBO_NOW
+}
+t_usage_rescale() {   # a real limit raises the estimates by what `start` counted, not by the ledger alone
+  used; ledger 20; ok usage 93; ok loop wait $((NOW + 3600)) --rate-limit; says "still counted 93% used"; is "$S/board.json" '.calib.t2 == 1.075'; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '.calib.t2 == 1.075'
+  used; ledger 20; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '.calib.t2 == 4'; unset LBO_NOW
+}
+t_usage_runtime() {   # work is counted where it began, so the runtime changes only when nothing runs
+  apart; ok start A; no "work runs on claude" loop runtime codex; says "lbo.sh recover"; ok loop runtime claude; ok finish A DONE 6; is "$LEDGER" '.ledger_pct == 6'; ok loop runtime codex; ok start B; is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 4'; is "$LEDGER" '.ledger_pct == 6'
+}
+t_usage_shown() {   # `usage` says until when a figure counts, and dash shows what `start` counts
+  local at; used; ledger 88; at=$(jq -rn "$((NOW + 17000)) | localtime | strftime(\"%H:%M\")"); ok usage 30; says "30% used, counts until $at"; says "resets earlier"
+  at=$(jq -rn "$((NOW + 3600)) | localtime | strftime(\"%H:%M\")"); ok usage 30 $((NOW + 3600)); says "counts until $at"; ok start A; ok dash --once; says "quota     34% of the 5-hour window"; unset LBO_NOW
+}
+t_decider_alone() {   # an approval covers the branch as it is when the Decider ends, so nothing may be added while it reads
+  fresh; mkdir tests; printf 'one\ntwo\n' > tests/a; git add .; git commit -qm t; ok backlog import "$ITEMS"; ok next R01; ok wt _int; local w=$S/wt/_int
+  ok tasks '[{"id":"A","title":"a","role":"worker","wt":"_int","writes":["tests/a"],"est_pct":1},{"id":"B","title":"b","role":"worker","wt":"_int","writes":["tests/a"],"est_pct":1},{"id":"C","title":"c","role":"worker","writes":["c"],"est_pct":1}]'
+  ok start A; printf 'ONE\ntwo\n' > "$w/tests/a"; git -C "$w" commit -qam A; no "TEST CHANGES: 1" testdiff; ok finish A DONE; ok start R01-testdiff decider
+  no "the Decider reads" start B; no "the Decider reads" start R01 merger; ok start C
+  mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"; ok finish R01-testdiff decider DONE; ok testdiff all; says "none new"
+  ok start B; printf 'ONE\nTWO\n' > "$w/tests/a"; git -C "$w" commit -qam B; no "tests/a: two" testdiff all
+}
+
+# ---- changes that were built apart and meet ---------------------------------------------------------
+t_limit_once() {   # a real limit fills the ledger and is a measured 100%: the estimates rise once, and nothing counts twice
+  local once='.calib.t2 == 1.25'
+  used; ledger 80; ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" "$once"; is "$LEDGER" '.ledger_pct == 100'; is "$LBO_HOME/accounts/claude-0.reading.json" '.used_pct == 100 and .ledger_pct == 100'
+  ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; ok loop wait --rate-limit; is "$S/board.json" "$once"; is "$S/board.json" ".loop.wait_until == $((NOW + 3600))"
+  ok loop run; later A; ok usage 20; shows 20; ok start A; shows 24; at 660; ok finish A DONE 6; shows 26; later PROBE; at 3601; ok start B; is "$LEDGER" '.ledger_pct == 4'; shows 4
+  # with work that runs since before the limit, and still runs at the reset
+  used; ledger 40; ok start A; ok usage 30; ok loop wait $((NOW + 3600)) --rate-limit; ok loop run; later B; ok usage 20; shows 24; at 3601; shows 4; ok finish A DONE 6; shows 6
+  # another project on the account meets the same limit: its estimates were not the cause
+  used; ledger 80; ok loop wait $((NOW + 3600)) --rate-limit; git init -q -b main "$T/repo/two"; cd "$T/repo/two"; git commit -q --allow-empty -m base; S=$("$L" path); ok loop wait $((NOW + 3600)) --rate-limit; is "$S/board.json" '(.calib.t2 // 1) == 1'; cd "$T/repo"
+  # a new limit after a reset is another one
+  used; ledger 80; ok loop wait $((NOW + 60)) --rate-limit; at 61; ok loop run; ledger 80; ok loop wait $((NOW + 9000)) --rate-limit; is "$S/board.json" '.calib.t2 == 1.563'
+  unset LBO_NOW
+}
+t_limit_no_reset() {   # nobody knows the reset: lbo tries again, and the limit it then meets is the same one; it does not stay full for ever
+  used; ledger 80; edit ../../accounts/claude-0.json 'del(.window_start)'; ok loop wait --rate-limit; says "unknown"; is "$S/board.json" '.calib.t2 == 1.25'
+  ok loop wake; says "wait 960"; at 961; ok loop wake; says "has reset"; ok start A; ok loop wait --rate-limit; is "$S/board.json" '.calib.t2 == 1.25'; ok finish A READY 0; ok loop run; later B
+  used; ok loop wait --rate-limit; ok loop run; later A; at 17999; later A; at 18001; ok start A; is "$LEDGER" '.ledger_pct == 4'   # a person went on without the loop
+  unset LBO_NOW
+}
+t_accept_both() {   # accept keeps both refusals, also for a revised draft, and with a check from either side nothing is saved
+  local bad_check="cd $T/repo && make test"; working; draft R09; edit drafts/R09.json ".effects = [{\"id\":\"R01\",\"action\":\"replace\",\"why\":\"w\"}] | .item.checks = [\"$bad_check\"]"
+  no "names the main checkout" accept R09 --confirmed-replace; edit drafts/R09.json '.item.checks = ["make test"]'; no "R01 is being built" accept R09 --confirmed-replace
+  ok park why; edit drafts/R09.json ".item.checks = [\"$bad_check\"]"; no "names the main checkout" accept R09 --confirmed-replace; edit drafts/R09.json '.item.checks = ["make test"]'; ok accept R09 --confirmed-replace; is "$S/backlog.json" '.items[0].status == "REPLACED"'
+  edit backlog.json '(.items[] | select(.id == "R03")).status = "NEEDS_UPDATE"'; draft R03; edit drafts/R03.json ".effects = [] | .item.checks = [\"$bad_check\"]"; no "names the main checkout" accept R03; edit drafts/R03.json '.item.checks = ["make test"]'; ok accept R03
+}
+t_reverify_landed() {   # the checks of a requirement count for a later one only while its code is there: landed, not undone, not set aside
+  local how third='.items[2] += {checks: ["own"], reverify: ["R01"]}'
+  takes() { ok next R03; is "$S/board.json" ".feature.checks == $1"; ok park why; ok backlog requeue R03; }
+  for how in ff squash; do
+    land_as $how; two_tasks; edit backlog.json "$third"; stops merged "${LAND[@]}"; no "is still on the board" next R03; ok "${LAND[@]}"; no "is still on the board" next R03
+    edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; takes '["own", "make test"]'
+    stops undone rollback R01; doctor; says "UNFINISHED: nothing of R01 is left"; ok rollback R01; takes '["own"]'
+    ok backlog requeue R01; ok next R01; ok park later; takes '["own"]'
+    two_tasks; edit backlog.json "$third"; ok "${LAND[@]}"; ok rollback R01; ok park undone; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'; takes '["own"]'
+  done
+}
+t_close_lock() {   # close holds the lock while it looks at git: it waits for others, others wait for it, and it calls nothing that waits for itself
+  local i n rc=0 holder; closing; mkdir -p "$T/other"; : > "$T/other/hold"; (cd "$T/other" && exec sh -c ": lbo; $HOLD") & holder=$!
+  ln -s "$holder" "$LBO_HOME/.lock"; LBO_LOCK_WAIT_MS=50 "$L" close > "$T/out" 2>&1 || rc=$?; same 75 "$rc" "close while another command writes"; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  "$L" close > "$T/closed" 2>&1 & i=$!; sleep 0.3; rm -f "$LBO_HOME/.lock" "$T/other/hold"; rc=0; wait "$i" || rc=$?; same 0 "$rc" "close after it waited"; wait "$holder" || true; is "$S/backlog.json" '.items[0].status == "DONE"'
+  for i in 1 2 3 4 5; do   # with a role step for the next requirement, a waiting loop and a status line at the same moment
+    closing; echo '{"rate_limits":{"five_hour":{"used_percentage":33}}}' > "$T/in"; rm -f "$T"/rc.*
+    for n in "close" "start R03 analyst" "loop wait $(($(date +%s) + 3600))" "loop wake" "usage 20" "status"; do
+      # shellcheck disable=SC2086
+      (rc=0; "$L" $n > "$T/ran.${n%% *}" 2>&1 || rc=$?; echo "$rc $n" > "$T/rc.${n%% *}${n##* }") &
+    done
+    ("$L" statusline < "$T/in" > /dev/null 2>&1; echo "$? statusline" > "$T/rc.line") &
+    wait
+    if grep -q '^1 close' "$T/rc.closeclose"; then   # the step began first, and then close rightly refuses
+      cp "$T/ran.close" "$T/out"; says "running steps"; ok finish R03 analyst READY; ok close; ok start R03 analyst; echo "0 close" > "$T/rc.closeclose"
+    fi
+    same "" "$(cat "$T"/rc.* | grep -v '^0 ')" "commands at the same time as close"; same 7 "$(cat "$T"/rc.* | grep -c .)" "commands that ended"
+    is "$S/backlog.json" '.items[0].status == "DONE"'; is "$S/board.json" '(.tasks == []) and (.steps | length == 1)'; clean_up_left "close with others"
+  done
+}
+
+# ---- proof at landing -----------------------------------------------------------------------------
+CHECK='test -s src/a.x'; LAND_WAYS="ff squash manual"
+proving() {   # R01 has one commit in _int and its task is done; its check, $1 or $CHECK, has not run
+  fresh; mkdir -p "$T/marks"; rm -f "$T"/marks/*; put . tests/a_test.sh "$(printf 'setup 1\nassert one\nsleep 1')" tests; I=$S/wt/_int
+  jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two"}]}' > "$T/items"
+  ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; put "$I" src/a.x a a; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
+}
+way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
+lands() {   # the command in LAND succeeds, and the requirement can be closed
+  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+}
+in_int() { cd "$I"; "$@"; cd "$T/repo"; }
+printed() { sed -n "s|^    \\($L exec .*\\)|\\1|p" "$T/out"; }   # the commands that the last refusal printed
+t_proof_check() {   # refused until the listed check has passed; the refusal prints the command, and running it is enough
+  local how cmd was
+  for how in $LAND_WAYS; do
+    proving; way $how; was=$(refs); no "checks that have not passed on exactly this content" "${LAND[@]}"; says "never ran on this content"; says 'unattended: lbo.sh park "<reason>"'; same "$was" "$(refs)" "after the refusal"
+    cmd=$(printed); same "$L exec check-1 '$CHECK'" "$cmd" "the command that solves it"; bash -c "$cmd" > "$T/out" 2>&1 || fail "the printed command should pass"; lands
+  done
+  # the last run counts: a failure after a pass, and a pass after a failure
+  proving "test ! -e $T/marks/red"; way ff; ok exec check-1 "test ! -e $T/marks/red"; : > "$T/marks/red"; no "" exec check-1 "test ! -e $T/marks/red"; no "it FAILED on this content (exit 1), log: $S/logs/R01-check-1.log" land ff; says "Diagnostician"; ok gate; says "it FAILED"
+  rm "$T/marks/red"; ok exec other "test ! -e $T/marks/red"; lands
+  # another command that passes is no proof, and one that hangs is a failure
+  proving; ok exec check-1 true; no "never ran" land ff
+  proving "sleep 30"; LBO_MIN_S=1 "$L" exec --max 1 check-1 "sleep 30" > /dev/null 2>&1 || true; no "it FAILED on this content (exit 124)" land ff
+}
+t_proof_tasks() {   # an open task or a running step
+  local how
+  for how in $LAND_WAYS; do
+    proving; ok exec c "$CHECK"; way $how; edit board.json '.tasks[0].status = "BLOCKED"'; no "not finished: T1 (BLOCKED)" "${LAND[@]}"; says "lbo.sh tasks drop <id>"
+    ok tasks drop T1; ok start gate verifier; no "not finished: gate/verifier (running)" "${LAND[@]}"; ok finish gate verifier DONE; lands
+  done
+}
+t_proof_same_content() {   # what does not change the content asks for no new run: this check could pass only once
+  local once how; once="[ ! -e $T/marks/ran ] && : > $T/marks/ran"
+  for how in $LAND_WAYS; do
+    proving "$once"; way $how; ok exec check-1 "$once"
+    git -C "$I" commit -q --allow-empty -m "only a record"; put "$I" "docs/a ñ.md" text docs; put "$I" CHANGELOG.md text docs; git -C "$I" rm -q CHANGELOG.md; git -C "$I" commit -qm "docs again"
+    git -C "$I" commit -q --amend -m "another message"; git -C "$I" merge -q main > /dev/null
+    grep -q "^Passed already on exactly this content" "$("$L" brief gate verifier)" || fail "the Verifier should not run it again"; ! grep -q "^Commands to run" "$("$L" brief gate verifier)" || fail "no command is left to run"
+    lands
+  done
+  # a change that is taken back is the old content; a change in the code is not, and the refusal names the file
+  proving "$once"; ok exec check-1 "$once"; put "$I" src/b.x b b; no "different since then: src/b.x" land ff; grep -qF "check-1 '" "$("$L" brief gate verifier)" || fail "the Verifier should run it again"
+  git -C "$I" revert --no-edit HEAD > /dev/null; way ff; lands
+  # main has moved and was merged in: other content
+  proving; ok exec check-1 "$CHECK"; put . other.x o other; git -C "$I" merge -q --no-ff -m main main; no "different since then: other.x" land ff; ok exec check-1 "$CHECK"; way squash; lands
+}
+t_proof_unsaved() {   # a check tests the files as they are, committed or not
+  local w
+  proving; echo b > "$I/src/a.x"; echo n > "$I/src/new.x"; mkdir "$I/build"; echo o > "$I/build/o"; w=$(git -C "$I" status --porcelain); ok exec T1-worker "$CHECK"; same "$w" "$(git -C "$I" status --porcelain)" "the worktree after exec"
+  no "$I: src/a.x" land ff; says "$I: src/new.x"; no_says "build/"   # what was tested is not what would land
+  git -C "$I" add src; git -C "$I" commit -qm "as tested"; way ff; ok land ff; says "note: these files are not in git, but were there when its checks passed: build/"; holds src/new.x   # the Worker's run before its commit is the proof
+  is <(tail -1 "$S/logs/runs.jsonl") ".req == \"R01\" and .cmd == \"$CHECK\" and .rc == 0 and (.commit | length == 40) and (.tree | length == 40) and .unsaved == [\" M src/a.x\", \"?? build/\", \"?? src/new.x\"]"
+  # what a check leaves behind where a task may write does not hold up the next check
+  proving "echo x > src/left.x"; edit board.json ".feature.checks += [\"$CHECK\"]"; ok exec check-1 "echo x > src/left.x"; ok exec check-2 "$CHECK"; lands
+}
+t_proof_readonly_git() {   # where git cannot save the files a check tested (Codex's sandbox), the run is no proof of the commit under them
+  [ "$(id -u)" != 0 ] || return 0   # nothing refuses root
+  local f="test \"\$(cat src/a.x)\" = fixed"
+  proving "$f"; echo fixed > "$I/src/a.x"; chmod -R a-w .git/objects; ok exec check-1 "$f"; chmod -R u+w .git/objects
+  is <(tail -1 "$S/logs/runs.jsonl") '.rc == 0 and .tree == ""'; git -C "$I" checkout -q src/a.x; no "never ran on this content" land ff
+}
+t_proof_new_file() {   # a new file that is not committed lets a check pass that fails on what lands: commit it or delete it, unless a listed check made it
+  local how need="test -s src/needed.x"
+  for how in $LAND_WAYS; do
+    proving "$need"; way $how; echo x > "$I/src/needed.x"; ok exec check-1 "$need"; no "$I: src/needed.x" "${LAND[@]}"; says "Commit it or delete it"; ok gate; says "src/needed.x"
+    rm "$I/src/needed.x"; no "different since then: src/needed.x" "${LAND[@]}"; echo x > "$I/src/needed.x"
+    git -C "$I" add src; git -C "$I" commit -qm "the file"; lands; git show HEAD:src/needed.x > /dev/null 2>&1 || [ "$how" = manual ] || fail "it should have landed"
+    # made by another command, a generator, it is as good as forgotten
+    proving "$need"; way $how; ok exec generate "echo x > src/needed.x"; ok exec check-1 "$need"; no "$I: src/needed.x" "${LAND[@]}"
+  done
+  # a changed file is no different, also in the worktree of a task and in the documents; a file outside the allowed paths is only named
+  proving; ok exec check-1 "$CHECK"; echo b > "$I/src/a.x"; no "$I: src/a.x" land ff; git -C "$I" checkout -q src/a.x; mkdir "$I/docs"; echo d > "$I/docs/ñ x.md"; no "$I: docs/ñ x.md" land ff; rm -r "$I/docs"; echo o > "$I/other"; way ff; lands
+  # a check that changes a file each time it runs, and one of an earlier 0.9.0, which did not record what a check made
+  proving "date >> src/a.x"; ok exec check-1 "date >> src/a.x"; is <(tail -1 "$S/logs/runs.jsonl") '.made == ["src/a.x"]'; way ff; lands
+  proving "echo x > src/left.x"; ok exec check-1 "echo x > src/left.x"; jq -c 'del(.made)' "$S/logs/runs.jsonl" > "$T/edit"; cp "$T/edit" "$S/logs/runs.jsonl"
+  no "Commit it or delete it" land ff; rm "$I/src/left.x"; ok exec check-1 "echo x > src/left.x"; way ff; lands
+}
+t_proof_unmerged() {   # what a DONE task did is in what lands; correct work lands, however it was brought in
+  local how in w
+  parallel() {   # T1 is merged into _int, T2 has a commit on its own branch, and the check has passed
+    proving; ok tasks '[{"id":"P1","title":"p","role":"worker","writes":["src/p.x"]},{"id":"P2","title":"q","role":"worker","writes":["src/q.x"]}]'; ok wt P1; ok wt P2; w=$S/wt/P2
+    put "$S/wt/P1" src/p.x p p1; put "$w" src/q.x q q1; printf 'q\nq2\n' > "$w/src/q.x"; git -C "$w" commit -qam q2; git -C "$I" merge -q --no-ff -m m1 lbo/R01/P1; edit board.json '.tasks[].status = "DONE"'
+  }
+  for how in $LAND_WAYS; do
+    parallel; way $how; ok exec check-1 "$CHECK"; no "not in lbo/R01/integration: lbo/R01/P2" "${LAND[@]}"; no_says "lbo/R01/P1"; ok gate; says "lbo/R01/P2"
+    git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; no "different since then: src/q.x" "${LAND[@]}"; ok exec check-1 "$CHECK"; lands
+    for in in squash squash_changed pick rename cleaned dropped; do
+      parallel; way $how
+      case $in in
+        squash*) git -C "$I" merge -q --squash lbo/R01/P2 > /dev/null 2>&1; git -C "$I" commit -qm "P2 in one" ;;
+        pick) put "$I" src/z.x z z; git -C "$I" cherry-pick lbo/R01/P2~1 lbo/R01/P2 > /dev/null ;;
+        rename) git branch -m lbo/R01/P2 lbo-old/R01/P2 ;;   # what the refusal says
+        cleaned) git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; ok clean; ok wt _int; git branch -q -D lbo/R01/P1 lbo/R01/P2 ;;
+        dropped) edit board.json '(.tasks[] | select(.id == "P2")).status = "BLOCKED"'; echo unsaved > "$w/src/q.x"; ok tasks drop P2 ;;
+      esac
+      [ $in != squash_changed ] || put "$I" src/q.x other later
+      ok exec check-1 "$CHECK"; lands; [ $in != dropped ] || kept "$(git rev-parse lbo/R01/P2)" "of the dropped task"
+    done
+    # not committed in its worktree
+    parallel; way $how; git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; ok exec check-1 "$CHECK"; echo more >> "$w/src/q.x"; no "$w: src/q.x" "${LAND[@]}"; git -C "$w" checkout -q src/q.x; echo n > "$w/src/n.x"; no "$w: src/n.x" "${LAND[@]}"; rm "$w/src/n.x"; echo junk > "$w/junk"; lands
+  done
+  # everything was merged by hand and the integration branch is gone, but not this task
+  parallel; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; no "lbo/R01/P2" gate next; git merge -q --no-ff -m m2 lbo/R01/P2; ok gate next; ok close
+}
+t_proof_files() {   # only allowed files, documents, and what the person or the Decider approved
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; put "$I" "other ñ.x" o other; put "$I" docs/x.md d docs; ok exec check-1 "$CHECK"; no "OUTSIDE: other ñ.x" "${LAND[@]}"; no_says "docs/x.md"; says "R01-files"
+    ok decide --by person R01-files "may it?" "no, take it out" why; no "OUTSIDE" "${LAND[@]}"; ok decide --by person R01-files "may it?" "APPROVE" "it is needed"; ok diffcheck _int; says "approved in R01-files: other ñ.x"
+    put "$I" third.x t third; no "OUTSIDE: third.x" "${LAND[@]}"; no_says "OUTSIDE: other"
+    git -C "$I" rm -q third.x; git -C "$I" commit -qm "taken out"; lands   # the content of the check again
+  done
+  # files that came with main are not the requirement's; a board with no allowed files or no base compares nothing
+  proving; put . other.x o other; git -C "$I" merge -q --no-ff -m main main; ok exec check-1 "$CHECK"; ok diffcheck _int; way ff; lands
+  proving; ok exec check-1 "$CHECK"; edit board.json '.feature.base = "" | .feature.writes = [] | .tasks = []'; lands
+}
+t_proof_tests() {   # an assertion that was there needs a yes; a wait does not
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 2\nassert one\nsleep 9')" waits; ok exec check-1 "$CHECK"; ok testdiff all; says "none"; says "They need no yes"; says "tests/a_test.sh: sleep 1"; lands
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide R01-testdiff "ok?" "APPROVE" "replaced"; lands
+  done
+}
+t_testdiff_renamed() {   # a test that is moved and weakened at once
+  local how
+  for how in $LAND_WAYS; do
+    proving; way $how; git -C "$I" rm -q tests/a_test.sh; put "$I" tests/a_test.sh "$(seq -f 'setup %g' 30; echo 'assert one')" longer; git -C "$I" branch -f base HEAD; edit board.json ".feature.base = \"$(git rev-parse base)\""; git merge -q base
+    git -C "$I" mv tests/a_test.sh tests/b_test.sh; sed 's/assert one/true/' "$I/tests/b_test.sh" > "$T/edit"; cp "$T/edit" "$I/tests/b_test.sh"; git -C "$I" commit -qam moved
+    ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" testdiff all; no "tests/a_test.sh: assert one" "${LAND[@]}"
+  done
+}
+t_testdiff_kinds() {   # which removed lines are asked about: A in front of a line; what is not recognised at all is asked about too
+  local f n
+  kinds() {   # $1 = file; standard input = its lines, with "A " or ". " in front; all of them are removed
+    fresh; mkdir -p "$(dirname "$1")"; cat > "$T/lines"; cut -c3- "$T/lines" > "$1"; git add -A; git commit -qm tests; ok backlog import '[{"id":"R01","title":"one"}]'; ok next R01; ok wt _int
+    echo "nothing" > "$S/wt/_int/$1"; git -C "$S/wt/_int" commit -qam gone; "$L" testdiff all > "$T/out" 2>&1 || true
+    same "$(sed -n "s|^A \(.*[^ ].*\)|$1: \1|p" "$T/lines")" "$(sed '/^TEST CHANGES/,$d' "$T/out")" "the lines asked about in $1"
+  }
+  kinds "Tests/App UITests.swift" <<'EOF'
+. import XCTest
+A final class AppUITests: XCTestCase {
+.   let app = XCUIApplication()
+A   func testOpensTheAlbum() {
+.     app.launch()
+.     sleep(3)
+.     // expected to be slow
+A     XCTAssertEqual(
+A       app.cells.count,
+A       42)
+.     app.buttons["Next"].tap()
+A     #expect(app.isReady)
+.   }
+. }
+EOF
+  kinds web/a.spec.ts <<'EOF'
+. import { page } from './page'
+. const user = require('./user')
+A describe('the album', () => {
+.   beforeEach(() => { page.open() })
+.   test.setTimeout(30000)
+A   it('should open', async () => {
+.     await page.waitForTimeout(500)
+A     expect(page.title())
+A       .toEqual({
+A         name: 'one' })
+.     await page.close()
+.   })
+. })
+EOF
+  kinds tests/test_a.py <<'EOF'
+. import pytest
+. DELAY = 3
+A def test_one(client):
+.     time.sleep(DELAY)
+A     assert client.get("/") == {
+A         "a": 1,
+A     }
+.     client.close()
+EOF
+  kinds tests/run.sh <<'EOF'
+. set -eu
+. sleep 2
+A out=$(run) || exit 1
+A grep -q done log || fail "not done"
+EOF
+  kinds tests/expected.txt <<'EOF'
+A 42 photos
+A 3 albums
+EOF
+}
+t_proof_known_failing() {   # a check that failed before too can never pass: a recorded yes for this content lets it land
+  local how
+  for how in $LAND_WAYS; do
+    proving false; way $how; no "" exec check-1 false; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
+    ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
+    git -C "$I" revert --no-edit HEAD > /dev/null; lands
+  done
+}
+t_proof_stopped() {   # a landing that was stopped is repeated; one that is merged is recorded, whatever became of the proof
+  local how at
+  for how in ff squash; do
+    for at in tagged staged merged moved recorded cleaned; do
+      [ "$how $at" != "ff staged" ] || continue
+      proving; ok exec check-1 "$CHECK"; way $how; stops $at "${LAND[@]}"; case $at in merged|moved) rm "$S/logs/runs.jsonl" ;; esac; lands; is "$S/backlog.json" '.items[0].checkpoint.after != null'; same "" "$(git status --porcelain)" "the checkout"
+    done
+  done
+  proving; ok exec check-1 "$CHECK"; way squash; stops staged "${LAND[@]}"; rm "$S/logs/runs.jsonl"; no "never ran" "${LAND[@]}"; same "" "$(git status --porcelain)" "the checkout"; ok exec check-1 "$CHECK"; lands   # begun by an older version
+}
+t_proof_before() {   # work from before lbo recorded the content, and what has landed or was ended in another way
+  local how st
+  for how in $LAND_WAYS; do
+    proving; way $how; echo "{\"cwd\":\"$I\",\"name\":\"check-1\",\"i\":1,\"start\":1,\"secs\":1,\"rc\":0}" > "$S/logs/runs.jsonl"; no "never ran" "${LAND[@]}"; ok exec check-1 "$CHECK"; lands
+  done
+  for st in ROLLED_BACK REPLACED REMOVED; do proving; edit backlog.json ".items[0].status = \"$st\""; ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"$st\""; done
+  proving; git merge -q lbo/R01/integration; no "never ran" gate next; no "R01 cannot land yet" land ff; ok exec check-1 "$CHECK"; ok gate next   # merged by hand; the proof can still be given
+  proving; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; ok gate next; ok close
+  proving; edit board.json '.feature.gate = "CLOSED"'; ok close
+}
+t_proof_ways_on() {   # each refusal: do what it says, or park, and the next requirement starts
+  proving; ok clean; no "First: lbo.sh wt _int" land ff; ok wt _int; ok exec check-1 "$CHECK"; way ff; lands
+  proving; ok gate; says "missing before it can land"; says "check-1"; no "never ran" land ff; ok park "its check cannot run here"; ok next R02
+  proving; put "$I" other.x o o; no "OUTSIDE: other.x" land ff; ok tasks '[{"id":"F1","title":"take it out","role":"worker","wt":"_int","writes":["other.x"]}]'; ok start F1; rm "$I/other.x"; ok commit F1 out; ok finish F1 DONE; ok exec check-1 "$CHECK"; way ff; lands
+}
+t_proof_listed_forms() {   # checks that go through lbo by themselves
+  # shellcheck disable=SC2016
+  proving; jq --arg l "$L" '.feature.checks = ["\($l) exec -n 2 R01-two '\''test \"$(cat src/a.x)\" = a'\''", "\($l) exec three \"test -d $HOME\"", "\($l) diffcheck R01", "diffcheck R01: only src"]' "$S/board.json" > "$T/b"; cp "$T/b" "$S/board.json"
+  no "exec -n 2 R01-two" land ff; says "exec three"; no_says "diffcheck"
+  bash -c "$(jq -r '.feature.checks[0]' "$S/board.json")" > "$T/out" 2>&1 || fail "the first check should pass"; no "exec three" land ff; no_says "R01-two"
+  bash -c "$(jq -r '.feature.checks[1]' "$S/board.json")" > "$T/out" 2>&1 || fail "the second check should pass"; way ff; lands
+}
+t_proof_deferred() {   # a check that waits for the full run of a batch stops no landing, is no pass, and is recorded once with the landing
+  local how at runs
+  for how in $LAND_WAYS; do
+    proving; way $how; runs=$S/logs/runs.jsonl; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'
+    grep -A1 "^Deferred to a full run later" "$("$L" brief gate verifier)" | grep -qF "check-2 'slow suite'" || fail "the brief should say that it is deferred"
+    no "check-1" "${LAND[@]}"; no_says "slow suite"; ok exec check-1 "$CHECK"
+    case $how in manual) at=$(git rev-parse lbo/R01/integration) ;; squash) stops moved "${LAND[@]}"; at=$(git rev-parse HEAD) ;; ff) stops deferred "${LAND[@]}"; at=$(git rev-parse HEAD) ;; esac
+    lands; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
+    is <(grep '"deferred":true' "$runs") ".req == \"R01\" and .check == \"slow suite\" and .cmd == \"slow suite\" and .commit == \"$at\" and (.tree | length == 40) and (has(\"rc\") | not)"
+  done
+  proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
+  # the record is not taken for a run of it, neither passed nor failed; and one that did pass is not deferred
+  proving; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
+  proving; edit board.json '.feature.deferred = .feature.checks'; ok exec check-1 "$CHECK"; ok land ff; no_says "deferred"; same 0 "$(grep -c '"deferred"' "$S/logs/runs.jsonl")" "records"
+}
+
+# ---- relay: two runtimes, one at a time, with stand-ins for both CLIs, for sleep and for the clock ----
+# Each test has a folder $R. The clock is the file $R/clock; only `nap` and the sessions move it. $R/<runtime>.usage holds
+# "<5-hour %> <reset> <week %> <reset>", or `bad` for an answer that nobody can read; $R/<runtime>.out logs it out. Session n
+# runs the lines of $R/do.<n>; without them it ends the run. $R/ran gets a line "<runtime> <clock>" for each session.
+relays=0
+relay_up() {
+  local c; apart; relays=$((relays + 1)); R=$T/relay.$relays; mkdir -p "$R/bin" "$R/claude"
+  echo '{"permissions":{"allow":["Bash"]}}' > "$R/claude/settings.json"
+  NOW=$((($(date +%s) / 60 + 2) * 60)); echo "$NOW" > "$R/clock"; for c in jq git; do ln -s "$(command -v $c)" "$R/bin/$c"; done
+  cat > "$R/bin/claude" <<X
+#!/usr/bin/env bash
+R="$R"; L="$L"
+X
+  cat >> "$R/bin/claude" <<'X'
+me=${0##*/}; u=$(cat "$R/$me.usage" 2>/dev/null)
+case "$1 $2" in
+  "auth status"|"login status") [ ! -e "$R/$me.out" ]; exit ;;
+  "-p /usage")
+    echo claude >> "$R/asked"; [ ! -e "$R/claude.out" ] || u=bad; [ "$u" != bad ] || { echo '{"result":"Total cost: $0"}'; exit; }
+    jq -n --arg u "$u" 'def at: tonumber | gmtime | strftime("%b %d at %I:%M%p (UTC)") | sub("AM"; "am") | sub("PM"; "pm") | gsub(" 0"; " ");
+      ($u | split(" ")) as $u | {result: "You use your subscription\n\nCurrent session: \($u[0])% used · 1m of 5h · resets \($u[1] | at)\nCurrent week (all models): \($u[2])% used · day 7 of 7 · resets \($u[3] | at)\nCurrent week (Opus): 100% used\n"}'; exit ;;
+  "app-server ")
+    echo codex >> "$R/asked"; grep -q rateLimits/read || exit 1
+    echo '{"id":1,"result":{}}'; if [ "$u" = bad ] || [ -e "$R/codex.out" ]; then echo '{"id":2,"error":{"code":-32600}}'; exit; fi
+    read -r a b c d <<< "$u"; echo "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":$a,\"windowDurationMins\":300,\"resetsAt\":$b},\"secondary\":{\"usedPercent\":$c,\"windowDurationMins\":10080,\"resetsAt\":$d}}}}"; exit ;;
+esac
+echo "$me $(cat "$R/clock")" >> "$R/ran"; n=$(grep -c . "$R/ran")
+[ "$("$L" loop runtime)" = "$me" ] || echo "the board names another runtime" >> "$R/ran"
+if [ -e "$R/do.$n" ]; then . "$R/do.$n"; else "$L" loop "done" finished; fi
+X
+  cp "$R/bin/claude" "$R/bin/codex"; chmod +x "$R/bin/claude" "$R/bin/codex"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "$1" >> "%s/naps"\necho $(($(cat "%s/clock") + $1 + ${JUMP:-0})) > "%s/clock"\n' "$R" "$R" "$R" > "$R/nap"; chmod +x "$R/nap"
+  use claude 10; use codex 10
+}
+use() { echo "$2 $((NOW + ${3:-14400})) ${4:-20} $((NOW + ${5:-259200}))" > "$R/$1.usage"; }   # $1 = runtime, $2 = 5-hour %, $3 = seconds to its reset, $4 = week %, $5 = seconds to its reset
+relay() {   # the arguments of loop.sh, then the exit code that is right
+  local want=${*: -1} rc=0; checks=$((checks + 1))
+  env -u LBO_NOW PATH="$R/bin:/usr/bin:/bin:/usr/sbin:/sbin" CLAUDE_CONFIG_DIR="$R/claude" LBO_CMD='' LBO_USAGE_WAIT_S=0 LBO_CLOCK_CMD="cat $R/clock" LBO_SLEEP_CMD="$R/nap" LBO_POLL_S=1 \
+    "$SKILL/scripts/loop.sh" "${@:1:$#-1}" > "$T/out" 2>&1 || rc=$?
+  [ "$rc" = "$want" ] || fail "loop.sh should end with $want, not $rc"
+}
+ran() { same "$1" "$(cut -d' ' -f1 "$R/ran" 2>/dev/null | xargs)" "the runtimes that worked, in order ($(tr '\n' '|' < "$T/out"))"; }
+began() {   # $1 = session, $2 = seconds after the start, not much later
+  local at; at=$(($(sed -n "$1p" "$R/ran" | cut -d' ' -f2) - NOW)); checks=$((checks + 1)); [ "$at" -ge "$2" ] && [ "$at" -le $(($2 + 180)) ] || fail "session $1 began ${at}s after the start, not $2s"
+}
+clock_at() { jq -nr "$NOW + $1 | localtime | strftime(\"%a %H:%M\")"; }
+t_relay_cut_off() {   # a limit in the middle of three tasks: the other runtime goes on from what is there and repeats nothing
+  relay_up; cat > "$R/do.1" <<'X'
+w=$("$L" wt A); "$L" start A; echo half > "$w/a"
+w=$("$L" wt B); "$L" start B; echo done > "$w/b"; git -C "$w" add b; GIT_COMMITTER_DATE="@$(($(cat "$R/clock") + 1)) +0000" git -C "$w" commit -qm "B work"
+read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; exit 1
+X
+  cat > "$R/do.2" <<'X'
+"$L" recover > "$R/again"; cp "$(dirname "$("$L" wt A)")/../board.json" "$R/seen"; "$L" start A; "$L" finish A DONE 3; "$L" loop "done" finished
+X
+  edit board.json '.tasks[2].status = "DONE"'; relay claude codex 5 0; ran "claude codex"
+  says "loop: claude works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: codex works now (claude: 100% of its usage window is used)"
+  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "codex"'
+  is "$R/seen" '.tasks[0].handoff | .files == ["a"] and (.next | test("uncommitted"))'; is "$R/seen" '.tasks[1].handoff.done[0] | test("B work")'
+  same half "$(cat "$S/wt/A/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
+  is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 3'   # what Claude did stays on its account
+}
+t_relay_both_used() {   # both used up: one wait until the first reset, right by the clock also when the Mac slept
+  relay_up; use claude 100 10800; use codex 95 3600; relay claude codex 5 0; ran codex; began 1 3660
+  says "loop: waiting until $(clock_at 3600) (claude: 100% of its usage window is used; codex: 95% of its usage window is used)"
+  same 1 "$(grep -c 'waiting until' "$T/out")" "lines about the wait"; same 60 "$(sort -n "$R/naps" | tail -1)" "the longest sleep"
+  relay_up; use claude 100 10800; use codex 95 3600; JUMP=3700 relay claude codex 5 0; began 1 3760; same 1 "$(grep -c . "$R/naps")" "sleeps when the clock went on meanwhile"
+  relay_up; ledger 95; LBO_NOW=$NOW ok loop wait $((NOW + 3600)); JUMP=3700 relay claude 5 0; ran claude; began 1 3760; says "the claude usage window has reset"   # one runtime
+}
+t_relay_week() {   # a used-up week counts although the 5-hour window is free
+  relay_up; use claude 5 14400 99; relay claude codex 5 0; ran codex; says "codex works now (claude: 99% of its week is used)"
+  relay_up; use claude 5 14400 98; relay claude codex 5 0; ran claude
+  relay_up; use claude 5 14400 100 172800; use codex 5 14400 100 90000; relay claude codex 5 0; ran codex; began 1 90060; says "loop: waiting until $(clock_at 90000)"
+}
+t_relay_unreadable() {   # without a figure the ledger counts, and nothing stops
+  relay_up; echo bad > "$R/claude.usage"; echo bad > "$R/codex.usage"; relay claude codex 5 0; ran claude; says "loop: claude does not say its usage"
+  relay_up; echo bad > "$R/claude.usage"; ledger 95; relay claude codex 5 0; ran codex; says "claude: 95% of its usage window is used"
+  # shellcheck disable=SC2016
+  relay_up; echo bad > "$R/claude.usage"; echo bad > "$R/codex.usage"; echo '"$L" loop wait --rate-limit; exit 1' | tee "$R/do.1" > "$R/do.2"   # limits without a time
+  relay claude codex 5 0; ran "claude codex codex"; began 3 960
+}
+t_relay_missing() {   # one CLI not installed or logged out: the other works as if it were alone
+  relay_up; rm "${R:?}/bin/codex"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not installed"; same 1 "$(grep -c 'waiting until' "$T/out")" "waits"
+  relay_up; : > "$R/codex.out"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not logged in"
+  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed)"
+  # shellcheck disable=SC2016
+  relay_up; echo ': > "$R/claude.out"' > "$R/do.1"; relay claude codex 5 0; ran "claude codex"; says "codex works now (claude: is not logged in)"
+  relay_up; : > "$R/codex.out"; : > "$R/claude.out"; relay claude codex 5 1; ran ""; says "no runtime can work"; is "$S/board.json" '.loop.status == "HALT"'
+  rm "${R:?}/claude.out"; relay claude codex 5 0; ran claude   # the next run clears that halt
+}
+t_relay_failing() {   # a CLI that fails three times gives way; when both do, the run halts
+  local n
+  relay_up; echo 'exit 1' | tee "$R/do.1" "$R/do.2" > "$R/do.3"; relay claude codex 9 0; ran "claude claude claude codex"; says "codex works now (claude: its last 3 sessions failed)"
+  relay_up; for n in 1 2 3 4 5 6; do echo 'exit 1' > "$R/do.$n"; done; relay claude codex 9 1; ran "claude claude claude codex codex codex"; says "loop: halted"
+  relay_up; rm "${R:?}/bin/codex"; for n in 1 2 3; do echo 'exit 1' > "$R/do.$n"; done; relay claude codex 9 1; ran "claude claude claude"
+}
+t_relay_stays() {   # a runtime with room keeps the work, also when the preferred one has room again
+  relay_up; use claude 95 3600; local n
+  for n in 1 2 3; do printf '%s\n' "\"\$L\" loop note $n; echo $((NOW + n * 3000)) > \"\$R/clock\"; echo \"0 $((NOW + 18000 + n * 3000)) 20 $((NOW + 259200))\" > \"\$R/claude.usage\"" > "$R/do.$n"; done
+  echo "echo \"93 $((NOW + 14400)) 20 $((NOW + 259200))\" > \"\$R/codex.usage\"" >> "$R/do.3"
+  relay claude codex 9 0; ran "codex codex codex claude"; same 2 "$(grep -c 'works now' "$T/out")" "lines about a change"
+  # shellcheck disable=SC2016
+  relay_up; use claude 85 3600; use codex 85 7200; echo '"$L" loop wait' | tee "$R/do.1" > "$R/do.2"   # a step that fits neither is not handed to and fro
+  relay claude codex 9 0; ran "claude codex claude"; began 3 3660
+  relay_up; relay codex claude 5 0; ran codex; relay_up; relay claude 5 0; ran claude; same no "$([ -e "$R/asked" ] && echo yes || echo no)" "a loop with one runtime asked for the usage"
+}
+t_relay_keep() {   # keep_pct is the person's own share: of the window for all work, closing included, and of the week
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 61; relay claude codex 5 0; ran codex
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 59; relay claude codex 5 0; ran claude
+  relay_up; setting '.runtimes.claude.keep_pct = 30'; use claude 5 14400 69; relay claude codex 5 0; ran codex; says "69% of its week"
+  apart; setting '.runtimes.claude.keep_pct = 30'; ledger 57; later A; says "limit 60%"; says "30% is kept for the person"; ledger 56; ok start A; ok finish A DONE
+  edit board.json '.feature.gate = "VERIFY"'; ledger 69; ok start gate verifier; ok finish gate verifier DONE; ledger 70; later gate verifier; says "limit 70%"
+}
+t_relay_alone() {   # never next to a session that works on the project: not at the start, and not at a change
+  relay_up; LBO_OWNER_PID=$$ ok start A; relay codex claude 5 2; ran ""; says "another session still works"; is "$S/board.json" '.loop.runtime != "codex"'
+  ok loop relay "claude@$(($(date +%s) + 3600)):full" codex; says "wait 9"; says "codex can take over when the work that another session runs here has ended"; is "$S/board.json" '(.loop.runtime // "claude") == "claude" and .loop.status == "WAIT"'
+  no "unknown runtime" loop relay nobody; relay claude claude 2; says "two different runtimes"
+}
+
+ran=0
+for t in $(sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"); do
+  [ "${ONLY:-$t}" = "$t" ] || continue
+  ran=$((ran + 1)); was=$bad; "t_$t"; [ "$bad" != "$was" ] || echo "ok   $t"
+done
+[ "$ran" -gt 0 ] || { echo "no test named ${ONLY:-}" >&2; exit 2; }
+echo "$ran tests with $checks checks, $bad failed"; [ "$bad" -eq 0 ]

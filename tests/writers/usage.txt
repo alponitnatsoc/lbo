@@ -1,0 +1,50 @@
+$ lbo usage 40
+recorded for claude: 40% used
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","source":"user","used_pct":40}
+$ lbo usage 7.5 codex
+recorded for codex: 7.5% used
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","source":"user","used_pct":40}
+--- HOME/accounts/codex-0.reading.json
+{"at":"TIME","source":"user","used_pct":7.5}
+$ lbo usage abc
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","source":"user","used_pct":40}
+--- HOME/accounts/codex-0.reading.json
+{"at":"TIME","source":"user","used_pct":7.5}
+$ lbo usage 5 nobody
+exit 1
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","source":"user","used_pct":40}
+--- HOME/accounts/codex-0.reading.json
+{"at":"TIME","source":"user","used_pct":7.5}
+$ lbo statusline
+5h 33.5%  ctx 21%
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","ctx_pct":21,"resets_at":"TIME","used_pct":33.5}
+--- HOME/accounts/codex-0.reading.json
+{"at":"TIME","source":"user","used_pct":7.5}
+$ lbo statusline
+5h ?%  ctx 22%
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- HOME/accounts/claude-0.reading.json
+{"at":"TIME","ctx_pct":22,"resets_at":"TIME","used_pct":33.5}
+--- HOME/accounts/codex-0.reading.json
+{"at":"TIME","source":"user","used_pct":7.5}

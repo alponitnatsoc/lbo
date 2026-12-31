@@ -1,0 +1,7 @@
+# wrong usage exits 1; in 0.8.1, bash 3.2 ended with 0 after ${x:?} because of the exit trap
+< exit 0
+> exit 1
+< exit 0
+> exit 1
+< exit 0
+> exit 1

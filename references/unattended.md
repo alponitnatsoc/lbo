@@ -1,10 +1,15 @@
 # Unattended runs (`loop.autonomy` is `decide`)
 
-Read this when `loop.sh --unattended` set `loop.autonomy` to `decide`. The person is away and
+Read this when the prompt says `mode=auto` and `loop.autonomy` is `decide` (`loop.sh --unattended` sets it).
+In an interactive session ask the person, whatever `loop.autonomy` says. The person is away and
 you own the run: you settle what you can with the project's goals in mind, a hard limit parks
 the requirement, each landed requirement leaves a checkpoint, and the run goes on until nothing
 is left to start. Loop sessions have no web search, web fetch or connectors, so nothing written
 by outsiders reaches an agent; never try to reach outside content another way.
+
+The loop may run on two runtimes in turn (`loop.sh claude codex`), so the session before yours may have been the other one. The board
+is the truth: do what `recover` and the handoffs say, never repeat a `DONE` task. When nothing fits, run `lbo.sh loop wait` as
+always and stop; the loop decides who goes on. Never start the other runtime yourself.
 
 ## Who decides
 
@@ -29,7 +34,7 @@ decision, settle it in this order, and log every decision so the person can find
    park the requirement if it cannot go on without the answer, and continue with other work.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
-`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed test lines. `lbo.sh decisions` shows the person the questions waiting for them
+`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, `R18-files` and `R18-checks` when `land` names them. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
 | Decision point | What the Decider may approve |
@@ -37,6 +42,9 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 | `add`: a draft and the Analyst's questions | Accepting it with its placement, when every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
 | `TESTS`: the Test Validator's entries | `add`, `rewrite`, and `remove` of a test the proposal shows is obsolete, to keep the suite lean |
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
+| Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
+| A `DONE` task that is not merged | Leaving it out, when no acceptance criterion needs its work or it is there in another form |
+| A check that never passed (`<id>-checks`) | Only when every test that fails in it is known to have failed before this requirement |
 | A cause found in the product | A fix task now, or a request for later |
 | An item marked `NEEDS_UPDATE` | Revising it through `add` under the same rule as a draft, or leaving it for the person |
 
@@ -47,18 +55,21 @@ goal, objectives or rules), comes back as `PARK`.
 
 ## A HALT becomes a park
 
-The Fix rounds and No progress breakers, a task that ends `FAILED`, and every `PARK` decision:
-run `lbo.sh park "<reason>"`. It commits unfinished work to the requirement's own branch as WIP,
-keeps that branch and a copy of the board in `parked/`, marks the item `PARKED`, and frees the
-board. Then start the next item (`references/starting.md`); items that depend on a parked one do
-not start. Only a refused write (`BLOCKED: sandbox`) still halts the run.
+The Fix rounds, No progress and Refused command breakers, a task that ends `FAILED`, and every `PARK` decision:
+run `lbo.sh park "<reason>"`; for a refused command, the reason names it. No decision can allow a
+refused command. `park` commits unfinished work as WIP to the branch of each worktree (new files
+only inside the `writes` of its tasks), keeps those branches and a copy of the board in `parked/`, marks the item `PARKED`, and frees the
+board. It refuses a requirement that is `DONE` or has landed: finish its closing steps, or `lbo.sh rollback <id>`. When it
+cannot commit the work, it removes nothing and names the folder. Then start the next item (`references/starting.md`); items that depend on a parked one do
+not start. Only when `lbo.sh` is refused a git or state write (`BLOCKED: sandbox`), so lbo cannot
+work at all, does the run still halt.
 
 ## Closing a requirement
 
 Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
-result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, set `loop.status` to
-`RUN` while an item can still start or a request waits for `add`; otherwise `DONE`, with the
-parked items in `loop.note`.
+result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, `lbo.sh close` keeps the
+loop running while an item can still start or a request waits for `add`; otherwise it sets `DONE`
+and notes the parked items. When later nothing is left to start: `lbo.sh loop done "<why>"`.
 
 ## Waiting requests: the self-improvement loop
 
@@ -72,7 +83,7 @@ rest stays a request for the person.
 
 Never edit the skill, its scripts or its agents. When a run shows a failure, or a cost that keeps
 coming back, caused by the skill (a rule that blocks good work, a role that wastes quota, a
-missing check), add an entry to `~/.agent-orchestrator/skill-proposals.md`:
+missing check), add an entry to `skill-proposals.md` in the state folder (`$LBO_HOME`, or `~/.agent-orchestrator`):
 `## <date> <project>: <title>`, the incident (ids, log paths), its measured cost, the change,
 and how to measure its effect. No incident, no entry. The person reviews them; `lbo.sh report`
 counts them.
@@ -83,7 +94,9 @@ counts them.
 their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
 skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
 what was chosen, why, and where the detail is. The person answers a waiting question with
-`lbo.sh decide --by person <id> ...`; then set its parked item back to `PENDING`. `lbo.sh try <id>` opens the version that
+`lbo.sh decide --by person <id> ...`; then `lbo.sh backlog requeue <item>` lets its
+parked item start again. `lbo.sh try <id>` opens the version that
 requirement left in a separate folder (`--before`: the one it started from), to test before
-undoing anything. `lbo.sh rollback <id>` undoes a landed requirement locally: it reverts its
-commits, or with `--reset` moves the branch back when nothing landed after it and it was not pushed.
+undoing anything. `lbo.sh rollback <id>` undoes a landed requirement locally with one
+revert commit, or with `--reset` moves the branch back when nothing landed after it and it was not pushed.
+`--done` is only for the person: never run it unattended.

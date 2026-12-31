@@ -1,0 +1,31 @@
+$ lbo decide a q? yes why "so"
+decision a: yes
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"orchestrator","decision":"yes","id":"a","limit":"none","question":"q?","req":"R02","tip":"","why":"why \"so\""}
+$ lbo decide --by person a q no ñ w money
+decision a: no ñ
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"orchestrator","decision":"yes","id":"a","limit":"none","question":"q?","req":"R02","tip":"","why":"why \"so\""}
+{"at":"TIME","by":"person","decision":"no ñ","id":"a","limit":"money","question":"q","req":"R02","tip":"","why":"w"}
+$ lbo decide a q
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"orchestrator","decision":"yes","id":"a","limit":"none","question":"q?","req":"R02","tip":"","why":"why \"so\""}
+{"at":"TIME","by":"person","decision":"no ñ","id":"a","limit":"money","question":"q","req":"R02","tip":"","why":"w"}
+$ lbo decide b q ASK: x w 
+decision b: ASK: x
+exit 0
+--- STATE/board.json
+{"feature":{"gate":"WORK","goal":"g","id":"","land":"ff","own":{"a":[1,2]}},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept"}
+--- STATE/decisions.jsonl
+{"at":"TIME","by":"orchestrator","decision":"yes","id":"a","limit":"none","question":"q?","req":"R02","tip":"","why":"why \"so\""}
+{"at":"TIME","by":"person","decision":"no ñ","id":"a","limit":"money","question":"q","req":"R02","tip":"","why":"w"}
+{"at":"TIME","by":"orchestrator","decision":"ASK: x","id":"b","limit":"none","question":"q","req":"","tip":"","why":"w"}

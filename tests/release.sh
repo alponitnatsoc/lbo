@@ -25,8 +25,10 @@ echo "brew $1" >> "$LOG"
 case $1 in --repository) echo "$FAKE/brewtap" ;; test) [ -z "${BREW_FAIL:-}" ] ;; esac
 BREW
 printf '#!/bin/sh\necho Darwin\n' > "$T/bin/uname"
-printf '#!/bin/sh\n[ -z "${CARGO_FAIL:-}" ]\n' > "$T/bin/cargo"
-printf '#!/bin/sh\n' | tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" > "$T/r/packaging/build-core.sh"
+printf '#!/bin/sh\necho "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
+printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [ "${TEST_FAIL:-}" != "$n" ]\n' |
+  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/writers.sh" > "$T/r/tests/state.sh"
+printf '#!/bin/sh\n' > "$T/r/packaging/build-core.sh"
 printf '#!/bin/sh\necho "files $1" >> "$LOG"\n' > "$T/r/packaging/release-files.sh"
 printf '#!/bin/sh\necho "version $1" > "$2/Formula/lbo.rb"\n' > "$T/r/packaging/homebrew/bump.sh"
 cp "$top/packaging/release.sh" "$T/r/packaging/"
@@ -44,7 +46,12 @@ echo x > new; run 1.2.3 && fail "uncommitted changes should be refused"; rm new
 run 1.2.3 --check || fail "--check should pass"
 CHECKS=failure run 1.2.3 && fail "a red check on GitHub should stop it"
 CHECKS=running run 1.2.3 && fail "checks that never finish should stop it"
-CARGO_FAIL=1 run 1.2.3 && fail "a failing check on the Mac should stop it"
+CARGO_FAIL=build run 1.2.3 && fail "a build that fails on the Mac should stop it"
+grep -q '^check smoke' "$LOG" && fail "the smoke test ran before the program was built"
+for n in smoke core writers state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
+for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers state; do   # the last run got to the last check
+  grep -qx "check $n" "$LOG" || fail "the release does not run: $n"
+done
 [ -z "$(tag)" ] || fail "a tag was pushed before every check passed"
 git commit -q --allow-empty -m ahead; run 1.2.3 --check && fail "a commit that is not on main should be refused"; git reset -q --hard origin/main
 
@@ -53,7 +60,7 @@ grep -q '^brew test' "$LOG" || fail "it should have got as far as testing the fo
 [ "$(tag)" = v1.2.3 ] || fail "the tag should be there by now"
 [ "$(served)" = "version 1.2.2" ] && ! grep -q 'gh pr' "$LOG" || fail "a failing formula reached the tap"
 [ -z "$(git -C "$T/brewtap" status --porcelain)" ] || fail "Homebrew's copy of the tap was left changed"
-CARGO_FAIL=1 run 1.2.3 || fail "a second run should skip the checks and finish"
+CARGO_FAIL=build run 1.2.3 || fail "a second run should skip the checks and finish"
 [ "$(served)" = "version 1.2.3" ] || fail "the tap should serve the new version"
 run 1.2.3 || fail "a finished release should be fine to run again"
 grep -q 'gh pr' "$LOG" && fail "a finished release opened another pull request"

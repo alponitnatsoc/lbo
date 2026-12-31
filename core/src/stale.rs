@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::Failure;
 use crate::checks::{self, Check, Watchdog};
+use crate::folders::Folders;
 use crate::model::{self, Board, text};
 use crate::time::{Minutes, Seconds};
 
@@ -26,15 +27,15 @@ enum Place {
     Step,
 }
 
-pub fn run(state: &Path, config: &Path, limit: Option<&str>, out: &mut String) -> Result<ExitCode, Failure> {
-    let limit = limit_from(limit, config)?;
+pub fn run(folders: &Folders, limit: Option<&str>, out: &mut String) -> Result<ExitCode, Failure> {
+    let limit = limit_from(limit, &folders.config())?;
     let now = Seconds::now();
-    let checks = checks::running(state, now);
-    let board: Board = model::read(&state.join("board.json"))?;
+    let checks = checks::running(folders, now);
+    let board: Board = Board::read(folders)?;
     let mut stale = false;
-    for work in running_work(&board, state, now) {
+    for work in running_work(&board, folders, now) {
         if work.running >= limit {
-            stale |= report_if_stale(&work, state, &checks, now, limit, out);
+            stale |= report_if_stale(&work, folders, &checks, now, limit, out);
         }
     }
     if stale {
@@ -57,15 +58,15 @@ fn limit_from(argument: Option<&str>, config: &Path) -> Result<Minutes, Failure>
     Ok(Minutes(minutes.into()))
 }
 
-fn running_work(board: &Board, state: &Path, now: Seconds) -> Vec<Work> {
+fn running_work(board: &Board, folders: &Folders, now: Seconds) -> Vec<Work> {
     let running = |started: Option<Seconds>| now.since(started.unwrap_or(now)).whole_minutes();
     let tasks = board.tasks.iter().filter(|task| task.is_running()).map(|task| Work {
-        label: text(&task.id),
+        label: task.id.clone(),
         running: running(task.started()),
-        place: Place::Task(state.join("wt").join(task.worktree())),
+        place: Place::Task(folders.worktree(task.worktree())),
     });
-    let steps = board.steps.iter().flatten().map(|step| Work {
-        label: format!("{}/{}", text(&step.id), text(&step.role)),
+    let steps = board.steps.iter().map(|step| Work {
+        label: format!("{}/{}", step.id, step.role),
         running: running(step.started()),
         place: Place::Step,
     });
@@ -74,13 +75,13 @@ fn running_work(board: &Board, state: &Path, now: Seconds) -> Vec<Work> {
 
 fn report_if_stale(
     work: &Work,
-    state: &Path,
+    folders: &Folders,
     checks: &[Check],
     now: Seconds,
     limit: Minutes,
     out: &mut String,
 ) -> bool {
-    let shared = state.join("wt/_int");
+    let shared = folders.worktree("_int");
     let worktree = match &work.place {
         Place::Task(worktree) => worktree,
         Place::Step => &shared,
@@ -100,8 +101,9 @@ fn report_if_stale(
             format!(", no commit or file change in its worktree for {minutes}m")
         }
         Place::Step => {
-            let written = ["logs", "findings", "drafts", "reqs", "spec.md"].map(|name| state.join(name));
-            if is_active(&shared, now, limit) || written.iter().any(|path| is_active(path, now, limit)) {
+            let lane = ["logs", "findings", "spec.md"].map(|name| folders.lane.join(name));
+            let project = ["drafts", "reqs"].map(|name| folders.project.join(name));
+            if is_active(&shared, now, limit) || lane.iter().chain(&project).any(|path| is_active(path, now, limit)) {
                 return false;
             }
             format!(", no log, finding or file change for {minutes}m")

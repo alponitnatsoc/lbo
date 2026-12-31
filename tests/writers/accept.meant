@@ -1,0 +1,12 @@
+# says which of the two is wrong
+< lbo: draft STATE/drafts/R10.json is missing or has no item id and title
+> lbo: draft STATE/drafts/R10.json is missing
+# a refused accept no longer creates an empty map
+< --- STATE/map.json
+< {"goal":""}
+# a NEEDS_UPDATE item can be revised now
+< lbo: R06 is already in the backlog
+> lbo: R06 is already in the backlog (PENDING); only a NEEDS_UPDATE item can be revised
+# says which of the two is wrong
+< lbo: draft STATE/drafts/R11.json is missing or has no item id and title
+> lbo: draft STATE/drafts/R11.json must have item.id R11 and a title

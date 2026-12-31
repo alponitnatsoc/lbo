@@ -12,7 +12,7 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 
 - `lbo.sh gate` prints the current step, the commands for it, which steps are on for this item
   (from `lbo.sh roles`), and what comes next.
-- `lbo.sh gate next` moves `feature.gate` to the next step that is on. It refuses while a task
+- `lbo.sh gate next` moves the gate to the next step that is on. It refuses while a task
   is unfinished or a step is running. A fresh session resumes from the gate.
 - You never set the gate by hand and never leave a step out yourself. Only when the user says
   "skip": `lbo.sh gate skip <TESTS|REVIEW|DOCS>`. `VERIFY` and `LAND` cannot be skipped.
@@ -21,38 +21,77 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 1. **TESTS** (Test Validator, if on). See "Test Validator" below.
 2. **VERIFY.** `lbo.sh brief gate verifier`, `lbo.sh start gate verifier`, dispatch. The
    Verifier runs `feature.checks` (or, if none were given, the project's full test, build and
-   lint commands) in the `_int` worktree. Failures not listed in `feature.baseline_fail` go to
-   "A failing check" below. After a fix, re-run only the checks that failed or whose inputs the
-   fix changed, not everything.
+   lint commands) in the `_int` worktree. Tests that already failed before this requirement:
+   `lbo.sh feature baseline "<test>" ...`. Every other failure goes to "A failing check" below. After a fix, make the brief again: it lists
+   only the checks that have not passed on exactly the new content. So collect the fixes first, then verify once.
 3. **REVIEW** (each reviewer that is on, one step each). See "Security and Performance" below.
    The Architect's conformance review runs for `L` items or `"review": true`
    (`references/team.md`).
 4. **DOCS** (if on). See "Docs" below.
-5. **LAND.** First `lbo.sh testdiff all` (see "Changes to existing tests"). `feature.land` is
+5. **LAND.** `lbo.sh gate` lists what is missing before it can land (see "What landing needs"). `feature.land` is
    `manual` (default: report the integration branch and let the user merge), `ff`, or `squash`.
    For the last two, run `lbo.sh land ff` or `lbo.sh land squash "<id>: <title>"`. It merges
    locally into the user's checked-out branch, refuses if that checkout is dirty or has moved,
-   removes the feature's worktrees and branches, and never pushes.
-6. **CLOSED.** Append the tasks to `archive.jsonl`, empty `tasks`, update `calib`, and write the
-   backlog item's `result`: `{"quota_pct", "tasks", "retries", "blocked", "fix_rounds",
-   "human_stops", "sessions"}`. `human_stops` counts each time the user had to step in beyond
-   `next`. Set the item `DONE` and `loop.status` to `DONE` (unattended: `RUN` while more can start). With `manual` landing, run
-   `lbo.sh clean` only after the user confirms the merge. Then show `lbo.sh status`: it lists
+   removes the feature's worktrees and branches, and never pushes. What did not land stays and is
+   named; a worktree with unsaved files moves to `kept/` in the state folder.
+   - `cannot land yet` or `cannot leave LAND yet`: do what the message lists, then the same command again.
+   - `nothing to land`: the requirement needed no commit, or was merged by hand. LAND is done: `lbo.sh gate next`.
+   - `has commits that did not`: the rest landed. Ask the person to merge that branch; unattended, record it with
+     `lbo.sh decide` as an `ASK:` that names the branch, then `lbo.sh gate next`.
+   - `uncommitted changes`: they are the person's. Never commit, stash or discard them: ask the person;
+     unattended, `lbo.sh park "<reason>"`.
+   - `adds or changes agent files` (a project with `clean_repo`): one task as the message says, not a fix round, then land
+     again. When the requirement needs the file or it is still named: ask the person; unattended, park.
+6. **CLOSED.** `lbo.sh close '{"quota_pct": 12, "blocked": 0, "human_stops": 1, "sessions": 2}'`,
+   with the real figures; leave out one you do not know. `human_stops` counts each time the user
+   had to step in beyond `next`. It archives the tasks, counts tasks, retries and fix rounds,
+   marks the item `DONE` and sets the loop's status. An item that was rolled back or replaced meanwhile keeps that status. If it was cut off, run it again. With
+   `manual` landing, the user merges `lbo/<id>/integration`; once they confirm it, run `lbo.sh clean`. Both come before the
+   next `lbo.sh next`: it starts from the checked-out commit. Then show `lbo.sh status`: it lists
    the requests still waiting for `add`.
 
 Every role dispatch here is wrapped like a task: `lbo.sh start <id> <role>` after the brief,
 `lbo.sh finish <id> <role> <status> [actual_pct]` when it replies. Its real output goes to a
 file under `findings/`; the reply is 10 lines or fewer.
 
+## What landing needs
+
+`lbo.sh land`, and `lbo.sh gate next` when you land by hand, refuse until all of this holds. Each refusal gives the
+commands that solve it, one kind at a time. If the same thing is still missing after them: ask the person; unattended,
+`lbo.sh park "<reason>"`. Never repeat a refused landing without a change.
+
+- **Every task is `DONE`** and no step of this requirement is running.
+- **The work of every task is in the integration branch,** merged, squashed or picked. A branch that was not merged goes to the Merger. When the
+  person (unattended: the Decider) says that it is not needed, rename it as the message says; that keeps it.
+- **Nothing in the allowed paths is uncommitted** in the worktrees of its tasks. A check would pass with a forgotten file and fail without it. One task
+  commits it or deletes it. Only what a listed check itself made or changed is left out.
+- **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
+  the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
+- **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
+- **Every listed check passed on exactly this content.** `exec` records the content with each run, uncommitted changes
+  included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
+  that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
+  Runs that a version before this rule recorded do not count: run the checks once.
+- **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask, and record the yes as decision
+  `<id>-checks` with the names of the tests. It holds for that content only. A new failure is never approved this way.
+
 ## Running checks
 
 Every check, by any role, runs through `lbo.sh exec <log-name> '<command>'` from inside the
-worktree. It saves the log as `logs/<requirement>-<log-name>.log` and returns the command's own
-exit code, so a pipe or an echo after the command cannot report a failure as a pass. The result
-you record is its `EXIT` line. One run is the rule. `-n 2` (two passes in a row) is only for a
-command that failed intermittently: in the fix task made from that failure, and at `VERIFY` for
-that command. `exec` refuses `-n` in a task that is not a fix task. A requirement text that asks
-for two runs of the whole suite is met once, at `VERIFY`, not in every task.
+worktree. Called from another folder, it runs in the worktree in use (the running task's, else
+`_int`) and prints which. When several are in use, or there is none yet, it refuses: no check was
+run, which is neither a pass nor a failure. It saves the log as
+`logs/<requirement>-<log-name>.log` and returns the command's own exit code, so a pipe or an
+echo after the command cannot report a failure as a pass. The result you record is its `EXIT`
+line. One run is the rule. `-n 2` (two passes in a row) is only for a command that failed
+intermittently: in the fix task made from that failure, and at `VERIFY` for that command. `exec`
+refuses `-n` in a task that is not a fix task. A requirement text that asks for two runs of the
+whole suite is met once, at `VERIFY`, not in every task.
+
+**A listed check runs as written,** variables included: briefs print it as a complete `exec`
+command, in single quotes, and `exec` expands it. When nothing sets a plain `$NAME` in it, `exec`
+names it and runs nothing. That is not a failed check, so no Diagnostician and no fix task: treat
+it as a refused command (section 5 of `SKILL.md`), with the variable as the reason.
 
 **Every check has a kill switch.** `exec` stops the command's whole process group, with exit
 124 and `TIMEOUT` at the end of the log, when it prints nothing for `check_quiet_min` (5) or runs
@@ -78,7 +117,7 @@ could break are guarded, and tests of replaced or removed behaviour do not pile 
    the requirement each one protects. Ask which to apply. List entries whose reason begins
    `SLOW` too, and offer to save them as one request (`lbo.sh request`) to speed them up. A removal is never applied without a
    yes for that entry or for the whole list.
-3. Approved entries become one Worker task whose `writes` are the test files involved and whose
+3. Approved entries become one Worker task (`lbo.sh tasks`) whose `writes` are the test files involved and whose
    `done_when` points at the proposal file. Rejected entries are dropped. This task is not a
    fix task and does not count as a fix round.
 
@@ -88,10 +127,10 @@ This covers a failing `VERIFY` check, a `TIMEOUT` (exit 124), and a Worker's `IN
 and then passed with no change, which is a failure, not a pass).
 
 1. `lbo.sh brief <fix-task-id> diagnostician`, with the failing test names and log path in the
-   prompt. It writes `findings/diag-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
+   prompt. It writes `findings/diag-<requirement>-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
    `Defect in: product | test | both`, and `Confirm with: <command>`. Skip the Diagnostician
    only when the first error line already names the cause (a compile error, a missing file).
-2. Create the fix task with `"fix": <round>` (1 for the first fix task of the requirement, then
+2. Create the fix task with `lbo.sh tasks` (row format: `references/starting.md`) and `"fix": <round>` (1 for the first fix task of the requirement, then
    2, 3, 4), and with the finding's path and the failing command in `done_when`. Write nothing
    else about how to fix it: the approach comes from the finding, never from you. A hypothesis
    of yours or of the person goes to the Diagnostician as a question, not to a Worker as an
@@ -124,20 +163,20 @@ dispatch, `lbo.sh finish <fix-id> architect DONE`). The review goes to
   without it: it is a new requirement. Save it with `lbo.sh request "<what happens, in plain
   words, and where the finding is>"` and tell the user its id. Do not grow this requirement.
 - The fix falls outside `feature.writes`, or changes behaviour the requirement did not ask for:
-  put it to the user (auto mode: save it with `lbo.sh request`, note it in `loop.note`, `HALT`;
+  put it to the user (auto mode: save it with `lbo.sh request`, then `HALT`;
   unattended: the Decider).
 
 ## Changes to existing tests
 
-Adding tests is normal work. Removing or changing a line of a test that already existed is a
+Adding tests is normal work. Removing or changing an assertion or a test that already existed is a
 decision for the person, whoever made it and for whatever reason. After each task
-`lbo.sh testdiff` lists such lines, and `lbo.sh testdiff all` before `LAND` covers the whole
-requirement. Record the answer as decision `<feature>-testdiff`, beginning `APPROVE` when it is a
-yes: `testdiff` then lists only lines changed after it. Evidence for a Decider: the file
+`lbo.sh testdiff` lists such lines, and `land` looks at the whole requirement (`lbo.sh testdiff all`). Other changed lines (waits, setup) are
+listed apart: they need no yes, but name them in the report. In a file where lbo recognises no assertion, such as test data, every line needs one. Record the answer: `lbo.sh decide --by person <feature>-testdiff "<question>" "APPROVE" "<why>"`
+(a decision that does not begin with `APPROVE` counts as a no). `testdiff` then lists only lines changed after it. Evidence for a Decider: the file
 `lbo.sh diff` writes. A line moved inside the same file is not listed. Lines called for by an approved
 Test Validator proposal or by the requirement text are already approved. Show the rest to the
 person, each with the Worker's stated reason, and continue only on a yes; on a no, the task
-goes back with the instruction to restore them.
+goes back with the instruction to restore them (a new task if it is already `DONE`).
 
 ## Security and Performance reviewers (step REVIEW)
 
@@ -146,12 +185,12 @@ goes back with the instruction to restore them.
 2. `lbo.sh brief <feature-id> security` (or `performance`), start, dispatch. The brief already
    lists the rules from the map. Findings go to `findings/<role>-<feature>.md`; the reply is
    `CLEAR` or a count.
-3. Show the findings to the user in interactive mode. Each accepted finding becomes a task.
+3. Show the findings to the user in interactive mode. Each accepted finding becomes a task (`lbo.sh tasks`).
    Re-review only if a fix touched more than the finding named. Two rounds at most.
 
 ## Docs (step DOCS)
 
-Needs doc paths: `"docs": ["CHANGELOG.md", "docs/**"]` at the top of `backlog.json`. One Docs
+Needs doc paths: `lbo.sh backlog project '{"docs": ["CHANGELOG.md", "docs/**"]}'`. One Docs
 task in the `_int` worktree with those as `writes`; like a Worker, it commits with
 `lbo.sh commit <task> "<message>"`. With no doc paths, have it write
 `findings/notes-<feature>.md` in the state directory instead and tell the user where it is.
@@ -163,5 +202,5 @@ Anything you, a Worker, a reviewer or the Validator decides not to do inside thi
 is saved before the requirement closes: `lbo.sh request "<what, in plain words, why it was left
 out, and the finding or file to look at>"`. It prints an id; `add <id>` later turns it into a
 requirement with the usual check against the map. `lbo.sh status` lists every request that is
-still waiting. "Noted as debt" in a reply or in `loop.note` is not a record: the note is
+still waiting. "Noted as debt" in a reply or in the loop's note is not a record: the note is
 overwritten at the next step.

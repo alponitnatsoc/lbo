@@ -1,0 +1,79 @@
+# usage says until when the figure counts
+< recorded for claude: 40% used
+> recorded for claude: 40% used, counts until TIME
+> if the window resets earlier, give that time too: lbo.sh usage 40 <reset, in seconds since 1970>
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":40}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":40}
+# usage says until when the figure counts
+< recorded for codex: 7.5% used
+> recorded for codex: 7.5% used, counts until TIME
+> if the window resets earlier, give that time too: lbo.sh usage 7.5 <reset, in seconds since 1970>
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":40}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":40}
+# a figure opens the window in the ledger
+> --- HOME/accounts/codex-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":7.5}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":7.5}
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":40}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":40}
+# a figure opens the window in the ledger
+> --- HOME/accounts/codex-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":7.5}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":7.5}
+# an unknown runtime is refused with a message
+> lbo: unknown runtime 'nobody': HOME/config.json has claude, codex
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":40}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":40}
+# a figure opens the window in the ledger
+> --- HOME/accounts/codex-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":7.5}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":7.5}
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","ctx_pct":21,"resets_at":"TIME","used_pct":33.5}
+> {"at":"TIME","ctx_pct":21,"ledger_pct":0,"resets_at":"TIME","running_pct":0,"used_pct":33.5}
+# a figure opens the window in the ledger
+> --- HOME/accounts/codex-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":7.5}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":7.5}
+# a reading without a percentage is unknown
+< 5h ?%  ctx 22%
+> 5h unknown  ctx 22%
+# a figure opens the window in the ledger
+> --- HOME/accounts/claude-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","ctx_pct":22,"resets_at":"TIME","used_pct":33.5}
+> {"at":"TIME","ctx_pct":22,"ledger_pct":0,"resets_at":"TIME","running_pct":0,"used_pct":33.5}
+# a figure opens the window in the ledger
+> --- HOME/accounts/codex-0.json
+> {"t3_calls":0,"window_start":"TIME"}
+# a figure is saved with what the ledger showed then
+< {"at":"TIME","source":"user","used_pct":7.5}
+> {"at":"TIME","ledger_pct":0,"running_pct":0,"source":"user","used_pct":7.5}

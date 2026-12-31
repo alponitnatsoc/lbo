@@ -3,16 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::Value;
 
 use crate::Failure;
-use crate::model::{self, Backlog, Decision, Item, text};
+use crate::folders::Folders;
+use crate::model::{self, Backlog, Decision, Item, ItemStatus, shown, text};
 
-pub fn run(state: &Path, home: &Path, out: &mut String) -> Result<ExitCode, Failure> {
-    let path = state.join("backlog.json");
+pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
+    let path = folders.backlog();
     if !path.is_file() {
         return Err(Failure::new(1, "no backlog yet"));
     }
@@ -20,12 +20,12 @@ pub fn run(state: &Path, home: &Path, out: &mut String) -> Result<ExitCode, Fail
     let backlog: Backlog = model::read(&path)?;
     show_items(&backlog, out);
 
-    let decisions = state.join("decisions.jsonl");
+    let decisions = folders.decisions();
     if decisions.is_file() {
         show_decisions(&model::read_lines(&decisions)?, out);
     }
 
-    let proposals = home.join("skill-proposals.md");
+    let proposals = folders.home.join("skill-proposals.md");
     let Ok(content) = fs::read(&proposals) else {
         // The shell version ends with exit code 1 when there are no proposals; kept so both behave the same.
         return Ok(ExitCode::from(1));
@@ -44,34 +44,34 @@ fn show_row(cells: &[&str; 9], out: &mut String) {
 }
 
 fn show_items(backlog: &Backlog, out: &mut String) {
-    let with_status = |status: &'static str| backlog.items.iter().filter(move |item| item.status == status);
-    for item in with_status("DONE") {
+    let with_status = |status: ItemStatus| backlog.items.iter().filter(move |item| item.status.as_ref() == Some(&status));
+    for item in with_status(ItemStatus::Done) {
         show_finished(item, out);
     }
-    for item in with_status("PARKED") {
-        let reason = item.parked.get("reason").map_or("null".to_string(), text);
-        let _ = writeln!(out, "parked   {}: {reason}", text(&item.id));
+    for item in with_status(ItemStatus::Parked) {
+        let reason = shown(&item.parked.as_ref().and_then(|parked| parked.reason.as_ref()));
+        let _ = writeln!(out, "parked   {}: {reason}", item.id);
     }
-    for item in with_status("ROLLED_BACK") {
-        let _ = writeln!(out, "rolled back  {}", text(&item.id));
+    for item in with_status(ItemStatus::RolledBack) {
+        let _ = writeln!(out, "rolled back  {}", item.id);
     }
     let checkpoints: Vec<String> =
-        with_status("DONE").filter(|item| !item.checkpoint.is_null()).map(|item| text(&item.id)).collect();
+        with_status(ItemStatus::Done).filter(|item| item.checkpoint.is_some()).map(|item| item.id.clone()).collect();
     if !checkpoints.is_empty() {
         let _ = writeln!(out, "checkpoints (lbo.sh rollback <id>): {}", checkpoints.join(" "));
     }
 }
 
 fn show_finished(item: &Item, out: &mut String) {
-    let method = if item.method.is_null() { "skill".to_string() } else { text(&item.method) };
-    let result = |name: &str| match item.result.get(name) {
+    let method = item.method.as_deref().unwrap_or("skill");
+    let result = |name: &str| match item.result.as_ref().and_then(|result| result.get(name)) {
         None | Some(Value::Null) => "-".to_string(),
         Some(value) => text(value),
     };
     show_row(
         &[
-            &text(&item.id),
-            &method,
+            &item.id,
+            method,
             &result("quota_pct"),
             &result("tasks"),
             &result("retries"),
@@ -85,11 +85,11 @@ fn show_finished(item: &Item, out: &mut String) {
 }
 
 fn show_decisions(decisions: &[Decision], out: &mut String) {
-    let taken = decisions.iter().filter(|decision| decision.by != "person").count();
-    let limited = decisions.iter().filter(|decision| decision.limit != "none").count();
+    let taken = decisions.iter().filter(|decision| decision.by.as_deref() != Some("person")).count();
+    let limited = decisions.iter().filter(|decision| decision.limit.as_deref() != Some("none")).count();
     // A question waits until a later record with the same id answers it, so only the last record of each id counts.
-    let latest: BTreeMap<String, &Decision> =
-        decisions.iter().map(|decision| (decision.id.to_string(), decision)).collect();
+    let latest: BTreeMap<&Option<String>, &Decision> =
+        decisions.iter().map(|decision| (&decision.id, decision)).collect();
     let waiting = latest.values().filter(|decision| decision.waits_for_person()).count();
     let _ = writeln!(
         out,

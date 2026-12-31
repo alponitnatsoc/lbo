@@ -1,0 +1,3 @@
+# a missing draft is called missing
+< lbo: STATE/drafts/map.json is not a map (needs objectives and features arrays)
+> lbo: draft STATE/drafts/map.json is missing

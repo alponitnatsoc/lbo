@@ -1,12 +1,13 @@
 //! Checks that `lbo.sh exec` is running now, from the logs/<name>.log.run record each one keeps.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::folders::Folders;
 use crate::model;
+use crate::process::is_gone;
 use crate::time::{Minutes, Seconds};
 
 #[derive(Deserialize)]
@@ -39,8 +40,8 @@ pub struct Check {
 }
 
 /// The running checks, in the order of their names. The record of a check that has ended is deleted.
-pub fn running(state: &Path, now: Seconds) -> Vec<Check> {
-    let Ok(entries) = fs::read_dir(state.join("logs")) else { return Vec::new() };
+pub fn running(folders: &Folders, now: Seconds) -> Vec<Check> {
+    let Ok(entries) = fs::read_dir(folders.lane.join("logs")) else { return Vec::new() };
     let mut paths: Vec<PathBuf> =
         entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "run")).collect();
     paths.sort();
@@ -48,9 +49,9 @@ pub fn running(state: &Path, now: Seconds) -> Vec<Check> {
     for path in paths {
         // An unreadable record may be one that is being written at this moment: leave it alone.
         let Ok(record) = model::read::<Record>(&path) else { continue };
-        let watchdog = if is_alive(record.pid) {
+        let watchdog = if !is_gone(&record.pid.to_string()) {
             Watchdog::Alive
-        } else if is_alive(record.pg) {
+        } else if !is_gone(&record.pg.to_string()) {
             Watchdog::Gone
         } else {
             let _ = fs::remove_file(&path); // another command may have deleted it first
@@ -68,10 +69,4 @@ pub fn running(state: &Path, now: Seconds) -> Vec<Check> {
         });
     }
     checks
-}
-
-/// Uses the `kill` command, because asking the system directly needs `unsafe` code or another package.
-fn is_alive(pid: u32) -> bool {
-    let answer = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status();
-    answer.is_ok_and(|status| status.success())
 }
