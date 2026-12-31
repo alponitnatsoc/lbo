@@ -206,8 +206,24 @@ hand_over() {  # after 3 failed sessions the other one takes over; fails when th
   keep failed "$RUNTIME" "$(($(now) + 900)) its last 3 sessions failed"; fails=0 stale=0
 }
 
+# ---- what the person should see, whether they are there or not -----------------------------------
+SHOWN=$S/logs/questions-shown   # how many lines of the decision log have been looked at
+ask() {  # prints questions that a session has asked since the last look; `watch` calls it while the session goes on
+  local log=$S/decisions.jsonl was
+  [ -s "$log" ] || return 0
+  was=$(cat "$SHOWN" 2>/dev/null) || was=0
+  jq -nr --argjson was "${was:-0}" --arg l "$HERE/lbo.sh" '[inputs] | . as $all | .[$was:] | group_by(.id)[] | last | select(.decision | test("^(ASK|PARK)"))
+    | "loop: A QUESTION FOR YOU, \(.id): \(.question)\n  -> \(.decision)\n  why: \(.why)\n  The run goes on with other work. Your answer, now or later, from another terminal in this repository; a yes begins with APPROVE:\n  \($l) decide --by person \(.id) \"<question>\" \"<answer>\" \"<why>\""' "$log" 2>/dev/null
+  jq -n '[inputs] | length' "$log" > "$SHOWN" 2>/dev/null
+}
+left_behind() {  # however the run ends: checks that it deferred and that have not passed, and questions still open
+  local out
+  out=$("$HERE/lbo.sh" deferred 2>/dev/null); case $out in ''|"nothing is deferred"*) ;; *) echo "loop: $out" ;; esac
+  out=$("$HERE/lbo.sh" decisions open 2>/dev/null); case $out in ''|"no decisions"*) ;; *) echo "loop: $out" ;; esac
+}
+
 run_once() (   # subshell, so exec replaces it and not the loop
-  LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); export LBO_OWNER_PID; clock   # a sandbox may not let the session's commands find it
+  LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); export LBO_OWNER_PID LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
   case $RUNTIME in
     claude)
@@ -223,7 +239,7 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
   local t=0 why sp=
   trap 'kill "$sp" 2>/dev/null; exit 0' TERM
   while kill -0 "$1" 2>/dev/null; do
-    sleep "$POLL" & sp=$!; wait "$sp"; t=$((t + POLL))
+    sleep "$POLL" & sp=$!; wait "$sp"; t=$((t + POLL)); ask
     if [ "$t" -ge "$TIMEOUT" ]; then why="time limit of ${TIMEOUT}s reached"
     else why=$("$HERE/lbo.sh" stale 2>/dev/null | grep '^STALE' | head -1); fi
     [ -n "$why" ] || continue
@@ -278,6 +294,8 @@ if is_relay; then
   fi
 fi
 setl begin "$RUNTIME" "$AUTONOMY" || exit 2   # also clears a halt this wrapper set in an earlier run
+trap left_behind EXIT
+"$HERE/lbo.sh" decisions open 2>/dev/null | grep -v '^no decisions' | sed '1s/^/loop: /'; jq -n '[inputs] | length' "$S/decisions.jsonl" > "$SHOWN" 2>/dev/null
 fails=0 stale=0 i=0
 while [ "$i" -lt "$MAX" ]; do
   case $(getb '.loop.status') in
@@ -289,7 +307,7 @@ while [ "$i" -lt "$MAX" ]; do
   run_once & pid=$!
   watch "$pid" & wd=$!
   wait "$pid"; rc=$?
-  kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+  kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; ask
   if [ "$rc" -ne 0 ]; then fails=$((fails + 1)); else fails=0; keep failed claude ""; keep failed codex ""; fi
   if [ "$before" = "$(sum)" ]; then stale=$((stale + 1)); else stale=0; fi
   if [ "$fails" -ge 3 ] && hand_over; then continue; fi
