@@ -1117,15 +1117,17 @@ EOF
     ;;
   testdiff)
     # Lines removed from or changed in tests that already existed: in the last commit on the integration branch
-    # (default), on a task branch (<task>), or across the whole requirement (all). Added tests are not listed.
+    # (default, or _int), on a task branch (<task>), or across the whole requirement (all). Added tests are not listed.
     # Lines already in place when decision <feature>-testdiff said APPROVE are not asked about again.
     s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     int=lbo/$fid/integration
     case ${1:-} in
-      "") range="$int~1..$int" ;;
+      ""|_int) range="$int~1..$int" ;;   # a serial task commits on the integration branch itself
       all) range="$(jq -r '.feature.base' "$b")...$int" ;;
       *) range="$int...lbo/$fid/$1" ;;
     esac
+    # git's error would look like "no test was changed"
+    git -C "$r" rev-parse -q --verify "${range##*..}^{commit}" >/dev/null || die "no branch ${range##*..}; usage: lbo.sh testdiff [<task>|_int|all]"
     changed() { git -C "$r" diff -U0 --diff-filter=MD "$1" | awk '
       function key(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
       /^diff --git/ { f = $NF; sub(/^b\//, "", f); l = tolower(f)

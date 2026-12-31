@@ -66,6 +66,8 @@ state loads as it is, and no file moves.
 - In a sandbox that hides other processes, such as Codex's, lbo took a running command or session for an ended one. `recover`
   could then clear a lock that was in use and put a running task back to `READY`, and `watch` deleted the record of a running
   check. What lbo may not ask about now counts as running.
+- **`testdiff _int`, the check for weakened tests after each serial task, always answered "none".** It looked for a branch that
+  does not exist. `testdiff all`, before landing, did find them. A task without a branch is now refused too, instead of "none".
 - `lbo-loop codex` could not make a worktree or commit, because Codex's sandbox keeps `.git` read-only. It now gives the
   session the repository's git folder. That includes `.git/hooks` and `.git/config`; see `docs/unattended.md`.
 - Two loops waiting on one account: the second to wake waited again and then cleared what the first had recorded in the quota

@@ -462,6 +462,12 @@ t_loop_script() {   # the real loop.sh, with a stand-in for the session
   checks=$((checks + 1)); LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
   same decide "$(cat "$T/ran" 2>/dev/null)" "autonomy in the session that loop.sh starts after DONE"
 }
+t_testdiff_int() {   # serial work is checked with `testdiff _int`: until 0.9.0 it always answered "none"
+  parked; ok next R01; ok wt _int; local i=$S/wt/_int
+  put "$i" tests/main_test.py 2 weaken; no "main_test.py: 1" testdiff _int; no "main_test.py: 1" testdiff
+  put "$i" src/a.x b code; ok testdiff _int; says "none"
+  no "no branch lbo/R01/T9" testdiff T9
+}
 t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without it no session can commit
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"
   # shellcheck disable=SC2016
