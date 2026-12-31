@@ -423,9 +423,11 @@ content() {   # $1 = a folder: the git tree of what a check there tests: the com
   while IFS= read -r -d '' f; do ! in_paths "$f" "$pats" || new+=("$f"); done < <(git -C "$top" ls-files -z --others --exclude-standard)
   if [ "${#new[@]}" -eq 0 ] && [ -z "$(git -C "$top" --no-optional-locks status --porcelain --untracked-files=no)" ]; then git -C "$top" rev-parse -q --verify 'HEAD^{tree}' || true; return 0; fi
   i=$s/logs/.index.$$; cp "$(git -C "$top" rev-parse --path-format=absolute --git-path index)" "$i" 2>/dev/null || true   # never the real index
-  GIT_INDEX_FILE=$i git -C "$top" add -u 2>/dev/null || true
-  [ "${#new[@]}" -eq 0 ] || printf '%s\0' "${new[@]}" | GIT_INDEX_FILE=$i git -C "$top" --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul 2>/dev/null || true
-  GIT_INDEX_FILE=$i git -C "$top" write-tree 2>/dev/null || true
+  # When git cannot save the files (a sandbox keeps .git read-only), the index still has the old content: print nothing then.
+  if GIT_INDEX_FILE=$i git -C "$top" add -u 2>/dev/null && { [ "${#new[@]}" -eq 0 ] ||
+    printf '%s\0' "${new[@]}" | GIT_INDEX_FILE=$i git -C "$top" --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul 2>/dev/null; }; then
+    GIT_INDEX_FILE=$i git -C "$top" write-tree 2>/dev/null || true
+  fi
   rm -f "$i"
 }
 same_content() {   # $1 = tree a check ran on, $2 = the commit there, $3 = tree to land: do only documents differ? Sets $differs

@@ -1333,6 +1333,12 @@ t_proof_unsaved() {   # a check tests the files as they are, committed or not
   # what a check leaves behind where a task may write does not hold up the next check
   proving "echo x > src/left.x"; edit board.json ".feature.checks += [\"$CHECK\"]"; ok exec check-1 "echo x > src/left.x"; ok exec check-2 "$CHECK"; lands
 }
+t_proof_readonly_git() {   # where git cannot save the files a check tested (Codex's sandbox), the run is no proof of the commit under them
+  [ "$(id -u)" != 0 ] || return 0   # nothing refuses root
+  local f="test \"\$(cat src/a.x)\" = fixed"
+  proving "$f"; echo fixed > "$I/src/a.x"; chmod -R a-w .git/objects; ok exec check-1 "$f"; chmod -R u+w .git/objects
+  is <(tail -1 "$S/logs/runs.jsonl") '.rc == 0 and .tree == ""'; git -C "$I" checkout -q src/a.x; no "never ran on this content" land ff
+}
 t_proof_files() {   # only allowed files, documents, and what the person or the Decider approved
   local how
   for how in $LAND_WAYS; do
