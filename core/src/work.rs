@@ -11,7 +11,7 @@ use crate::checks::{self, Watchdog};
 use crate::decisions;
 use crate::folders::{Folders, is_plain_name};
 use crate::ledger::{Config, Ledger, Runtime};
-use crate::model::{self, Board, Step, Task, TaskStatus, amount, name, number};
+use crate::model::{self, Board, Gate, Step, Task, TaskStatus, amount, name, number};
 use crate::paths;
 use crate::store::{Change, Store};
 use crate::time::{Minutes, Seconds};
@@ -270,6 +270,9 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     if books.board.active().is_none() {
         return Err(Failure::new(1, "no active requirement; start one first: lbo.sh next"));
     }
+    if books.board.feature.gate == Some(Gate::Closed) {
+        return Err(Failure::new(1, "the requirement is closed; close it (lbo.sh close), then lbo.sh next"));
+    }
     let cap = books.config.task_cap_pct.unwrap_or(15.0);
     let ids: Vec<String> = given.iter().map(|task| task.id.clone()).collect();
     for mut task in given {
@@ -299,8 +302,17 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
 fn check_row(task: &Task, board: &Board, given: &[String]) -> Result<(), Failure> {
     let id = &task.id;
     let refuse = |why: String| Err(Failure::new(1, format!("task {id}: {why}; nothing was saved")));
-    if !is_plain_name(id) || id == "_int" {
+    if !is_plain_name(id) || id.eq_ignore_ascii_case("_int") {
         return refuse("an id is letters, digits, '.', '_' and '-', because it names a branch and a folder".to_string());
+    }
+    if id.eq_ignore_ascii_case("integration") || id.contains("..") || id.ends_with(['.']) || id.ends_with(".lock") {
+        return refuse("git cannot use it for a branch: not 'integration', no '..', no end of '.' or '.lock'".to_string());
+    }
+    if given.iter().chain(board.tasks.iter().map(|old| &old.id)).any(|other| other != id && other.eq_ignore_ascii_case(id)) {
+        return refuse("it differs only in capitals from another id, and a Mac gives both one folder".to_string());
+    }
+    if let Some(path) = task.writes.iter().find(|path| paths::expands(path)) {
+        return refuse(format!("{path} has a brace list that a shell expands: write one path per entry, or use * and ?"));
     }
     if given.iter().filter(|other| *other == id).count() > 1 {
         return refuse("it is there twice".to_string());

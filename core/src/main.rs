@@ -58,6 +58,9 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         return Ok(ExitCode::SUCCESS);
     }
     let args = Args::parse(given)?;
+    if command == "overlap" {
+        return overlap(&args, out);
+    }
     let folders = &args.folders()?;
     match command.as_str() {
         "status" => return status::run(folders, out),
@@ -85,6 +88,20 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         "reading" => driver::reading(folders, &args, out)?,
         _ => return Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `lbo-core overlap -- '{"files":[...],"sets":[[...],...]}'`: for each set, the `[entry, file]` pairs that may share a file.
+fn overlap(args: &Args, out: &mut String) -> Result<ExitCode, Failure> {
+    #[derive(serde::Deserialize)]
+    struct Question {
+        files: Vec<String>,
+        sets: Vec<Vec<String>>,
+    }
+    let [given] = args.words.as_slice() else { return Err(Failure::new(2, "usage: lbo-core overlap -- <JSON>")) };
+    let question: Question = args::json_input(given)?;
+    out.push_str(&serde_json::to_string(&paths::pairs(&question.files, &question.sets)).unwrap_or_default());
+    out.push('\n');
     Ok(ExitCode::SUCCESS)
 }
 

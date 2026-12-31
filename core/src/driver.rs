@@ -87,11 +87,18 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
     let measured = || -> Result<Option<Seconds>, Failure> {
         Ok(Reading::read(folders, &runtime)?.and_then(|reading| amount(&reading.resets_at)).map(Seconds).filter(is_ahead))
     };
+    if let Some(moment) = given.filter(|moment| !is_ahead(moment) || moment.since(now).0 > 8.0 * 86400.0) {
+        let why = format!("{} is not a time within the next 8 days; it is in seconds since 1970 (date +%s)", moment.0);
+        return Err(Failure::new(1, why));
+    }
     let moment = match given.or(ledger.resume_at().filter(is_ahead)) {
         Some(moment) => Some(moment),
         None => measured()?.or(ledger.window_end().filter(is_ahead)),
     };
     let used = ledger.used();
+    if limited {
+        ledger.set_used(used.max(100.0)); // a real limit means the window is full; the same limit is not counted twice
+    }
     if limited && used > 0.0 && used < 100.0 {
         calibration::rescale(&mut board, used);
         let _ = writeln!(out, "the ledger still showed {used}% used: estimates are raised to match");

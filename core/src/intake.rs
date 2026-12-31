@@ -129,6 +129,15 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
             return refuse(format!("cannot place {id} before {before}: {before} is {status} (it must still be pending)"));
         }
     }
+    let changed = |effect: &&Effect| matches!(effect.action, Action::Update | Action::Replace | Action::Remove);
+    if let Some(effect) = draft.effects.iter().filter(changed).find(|effect| backlog.item(&effect.id).is_some_and(|item| item.status == Some(ItemStatus::Active))) {
+        let advice = if effect.action == Action::Update {
+            format!("park {} first, or draft this again after it is closed: an update does not reopen a finished requirement", effect.id)
+        } else {
+            format!("accept the draft after {} is closed or parked", effect.id)
+        };
+        return refuse(format!("{} is being built and the draft would {} it; {advice}", effect.id, effect.action.name()));
+    }
     let ended: Vec<&Effect> = draft.effects.iter().filter(|effect| effect.action.ends_a_requirement()).collect();
     if !ended.is_empty() && !confirmed {
         for effect in ended {
