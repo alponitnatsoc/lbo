@@ -29,7 +29,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `loop runtime` refuses another runtime while work runs, because that work was then counted on the wrong account.
 - `lbo dash` shows the percentage that `start` uses.
 - `impact` finds overlapping paths (`src/a` with `src/**`) by the same rule as `start`, and shows them as `src/** ~ src/a`; before,
-  it compared them as plain text. It now needs the Rust program. `--files` needs a file.
+  it compared them as plain text. It now needs the Rust program, and takes a large backlog or a list of
+  thousands of files. `--files` needs a file.
 
 ### Fixed
 

@@ -1067,12 +1067,13 @@ EOT
     if [ "${1:-}" = --files ]; then shift; [ -n "$*" ] || die "usage: lbo.sh impact --files <file>..."; files=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
     else d=$s/drafts/${1:?usage: lbo.sh impact <draft-id> | --files <file>...}.json; [ -f "$d" ] || die "no draft $d"; files=$(jq -c '.item.writes // []' "$d"); fi
     # Which paths overlap is decided by the Rust program, by the rule `start` uses; a path that differs shows as `theirs ~ ours`.
-    r=$(root); hit=$(jq -c --argjson f "$files" '{files: $f, sets: [(.items // [])[] | (.writes // [])]}' "$bl" | core overlap -- -) || exit $?
+    # The files are not an argument of jq: Linux takes no single argument over 128 KB.
+    r=$(root); hit=$(jq -c --slurpfile f <(printf '%s' "$files") '{files: $f[0], sets: [(.items // [])[] | (.writes // [])]}' "$bl" | core overlap -- -) || exit $?
     echo "requirements sharing files:"
     jq -r --slurpfile h <(printf '%s' "$hit") '(.items // []) | to_entries[] | . as $e | ($h[0][$e.key] | map(if .[0] == .[1] then .[0] else "\(.[0]) ~ \(.[1])" end) | unique) as $c
         | select(($c | length) > 0) | "  \($e.value.id) (\($e.value.status)) \($e.value.title): \($c | join(", "))"' "$bl"
     if [ -f "$s/map.json" ]; then
-      hit=$(jq -c --argjson f "$files" '{files: $f, sets: [(.features // [])[] | (.modules // [])]}' "$s/map.json" | core overlap -- -) || exit $?
+      hit=$(jq -c --slurpfile f <(printf '%s' "$files") '{files: $f[0], sets: [(.features // [])[] | (.modules // [])]}' "$s/map.json" | core overlap -- -) || exit $?
       echo "features on those files:"
       jq -r --slurpfile h <(printf '%s' "$hit") '(.features // []) | to_entries[] | select(($h[0][.key] | length) > 0) | .value
           | "  \(.id) \(.name) (\(.status)) reqs: \((.reqs // []) | join(","))"' "$s/map.json"

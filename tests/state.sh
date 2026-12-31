@@ -1221,10 +1221,14 @@ t_close_lock() {   # close holds the lock while it looks at git: it waits for ot
     closing; echo '{"rate_limits":{"five_hour":{"used_percentage":33}}}' > "$T/in"; rm -f "$T"/rc.*
     for n in "close" "start R03 analyst" "loop wait $(($(date +%s) + 3600))" "loop wake" "usage 20" "status"; do
       # shellcheck disable=SC2086
-      (rc=0; "$L" $n > /dev/null 2>&1 || rc=$?; echo "$rc $n" > "$T/rc.${n%% *}${n##* }") &
+      (rc=0; "$L" $n > "$T/ran.${n%% *}" 2>&1 || rc=$?; echo "$rc $n" > "$T/rc.${n%% *}${n##* }") &
     done
     ("$L" statusline < "$T/in" > /dev/null 2>&1; echo "$? statusline" > "$T/rc.line") &
-    wait; same "" "$(cat "$T"/rc.* | grep -v '^0 ')" "commands at the same time as close"; same 7 "$(cat "$T"/rc.* | grep -c .)" "commands that ended"
+    wait
+    if grep -q '^1 close' "$T/rc.closeclose"; then   # the step began first, and then close rightly refuses
+      cp "$T/ran.close" "$T/out"; says "running steps"; ok finish R03 analyst READY; ok close; ok start R03 analyst; echo "0 close" > "$T/rc.closeclose"
+    fi
+    same "" "$(cat "$T"/rc.* | grep -v '^0 ')" "commands at the same time as close"; same 7 "$(cat "$T"/rc.* | grep -c .)" "commands that ended"
     is "$S/backlog.json" '.items[0].status == "DONE"'; is "$S/board.json" '(.tasks == []) and (.steps | length == 1)'; clean_up_left "close with others"
   done
 }
