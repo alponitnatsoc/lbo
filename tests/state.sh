@@ -1933,6 +1933,8 @@ t_after_the_loop() {   # when lbo-loop has ended, also by kill -9, the next sess
     wait $pid 2> /dev/null || true; ok decide --by person X-1 q APPROVE w < /dev/null; ok backlog import '[{"id":"R08","title":"x"}]' < /dev/null
     [ $end = -9 ] || is "$S/board.json" '.loop | .mode == "interactive" and .autonomy == "halt"'
     ok loop mode auto < /dev/null; is "$S/board.json" '.loop.autonomy == "halt"'
+    # After kill -9 the turn goes on and holds the lock until its session ends. It still writes in $S, which is removed next.
+    perl -MFcntl=:flock -e 'alarm 30; open my $lock, ">>", $ARGV[0] or die $!; flock($lock, LOCK_EX) or die $!' "$S/logs/loop-driver.lock" || fail "the turn still holds the lock"
   done
 }
 t_yes_to_a_line() {   # the person's yes belongs to the text of the line, wherever the line goes
