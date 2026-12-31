@@ -82,6 +82,11 @@ state loads as it is, and no file moves.
 - **A Worker could not make a file executable in an unattended run.** In the same run `chmod +x` was refused, and a test script that git
   had as not executable could not be fixed. `lbo.sh commit <task> "<message>" --executable <file> ...` does it, in the commit and in
   the worktree, only for regular files inside the task's Allowed Write Paths.
+- **The Analyst wrote checks that could not run or proved little.** In a real run one needed an executable stand-in for `xcrun` that no role
+  may make, and its requirement was parked; the same check also passed on "Permission denied". Another requirement landed on syntax and
+  text checks alone. The Analyst's contract now says that a check prepares what it needs inside its own command, that an expected
+  failure is recognised by its exit code and message, that a change in behaviour has a check that runs it, and that a finished
+  requirement whose files or commands the change edits, calls or runs is `reverify`.
 - **That refused `chmod` halted the whole run**, although the next requirement could start. Only a refused write to git or to
   lbo's state halts now. For any other refused command the agent uses a way its contract allows or reports it, never another form of
   it; when the task needs it, lbo asks the person, and an unattended run parks the requirement with the command as the reason.
