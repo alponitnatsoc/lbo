@@ -62,7 +62,7 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 
 - **Every task is `DONE`** and no step of this requirement is running.
 - **The work of every task is in the integration branch,** merged, squashed or picked. A branch that was not merged goes to the Merger. When the
-  person (unattended: the Decider) says that it is not needed, rename it as the message says; that keeps it.
+  person (unattended: the Decider) says that it is not needed: `lbo.sh set-aside <task>`, which keeps it.
 - **Nothing in the allowed paths is uncommitted** in the worktrees of its tasks. A check would pass with a forgotten file and fail without it. One task
   commits it or deletes it. Only what a listed check itself made or changed is left out.
 - **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record

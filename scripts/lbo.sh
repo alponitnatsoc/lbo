@@ -52,6 +52,7 @@
 #                             after; --done only records that the person undid it
 #   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
 #   lbo.sh try --done           remove that folder
+#   lbo.sh set-aside <task>     keep the branch of a DONE task whose work is not needed under lbo-old/, so that it stops no landing
 #   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
 #   lbo.sh decide [--by who] <id> "<question>" "<decision | ASK: question>" "<why>" [limit]   log a decision and why
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
@@ -162,7 +163,7 @@ HELP_GROUPS="Get started:setup check doctor init
 Every day:status dash watch report decisions projects
 Requirements and map:request impact accept next backlog coverage roles map-seed map-set
 Code graph:graph g graph-int
-Finish and undo:gate land close try rollback clean
+Finish and undo:gate land close try rollback set-aside clean
 Unattended runs:park decide
 Used by the agents:ref path wt brief tasks feature start finish handoff loop recover stale exec diffcheck commit testdiff diff
 Usage quota:usage statusline
@@ -276,6 +277,8 @@ stop_at() { [ "${LBO_STOP_AT:-}" != "$1" ] || kill -9 $$; }   # for tests/state.
 holds() { git -C "$r" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # commit $1 is in $2
 tree_of() { git -C "$r" rev-parse -q --verify "$1^{tree}"; }
 branch_in() { git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null || true; }   # the branch of a folder; empty when it is on none
+wt_of() { jq -r --arg id "$1" '[.tasks[] | select(.id == $id) | .wt // .id][0] // $id' "$b"; }   # the worktree of a task; a name that is no task is one itself
+branch_of() { if [ "$1" = _int ]; then echo "lbo/$fid/integration"; else echo "lbo/$fid/$1"; fi; }   # $1 = a worktree: a later task can work in it too, on its branch
 only_staged() { ! dirty | grep -qv '^[MADRT]  '; }
 put_away() {   # $1 = a worktree: remove it when nothing in it can be lost
   local h; h=$(git -C "$1" rev-parse -q --verify HEAD 2>/dev/null) || return 1
@@ -463,7 +466,7 @@ left_out() {   # $1 = commit that would land: what the requirement's tasks have 
   done <<<"$(jq -r '[.tasks[] | .wt // .id | select(. != "_int")] | unique[]' "$b")"
   [ -z "$out" ] || echo "  tasks that are DONE, but whose work is not in $int:$out
   Merge it: the Merger (lbo.sh ref team), then the checks again. Only when the person (unattended: the Decider) says that it is not needed, or is
-  there in another form: git branch -m <branch> lbo-old/<branch without lbo/>, which keeps it"
+  there in another form: lbo.sh set-aside <task>, which keeps the branch under lbo-old/"
 }
 same_content() {   # $1 = tree a check ran on, $2 = the commit there, $3 = tree to land: do only documents differ? Sets $differs
   local st f docs all; differs=""; [ "$1" != "$3" ] || return 0
@@ -1222,7 +1225,7 @@ EOT
       base=$(jq -r '.feature.base // empty' "$s/board.json")
       git -C "$r" branch "$int" "${base:-HEAD}" >/dev/null
     fi
-    if [ "$id" = _int ]; then br=$int; else br=lbo/$fid/$id; fi
+    br=$(branch_of "$id")
     git -C "$r" rev-parse -q --verify "refs/heads/$br" >/dev/null || git -C "$r" branch "$br" "$int" >/dev/null
     if [ -d "$s/wt/$id" ]; then
       on=$(branch_in "$s/wt/$id")
@@ -1312,7 +1315,7 @@ EOT
     fid=$(jq -r '.feature.id' "$b"); f=$s/briefs/$id-$role.md; mkdir -p "$s/briefs" "$s/logs"
     wtn=$(jq -r '.wt // empty' <<<"$rowj")
     case $role in
-      worker) wt=$s/wt/${wtn:-$id}; br=lbo/$fid/$id; [ "${wtn:-}" = _int ] && br=lbo/$fid/integration ;;
+      worker) wt=$s/wt/${wtn:-$id}; br=$(branch_of "${wtn:-$id}") ;;
       architect) wt="(none: read $r read-only, write only $s/spec.md)"; br="(none)" ;;
       analyst) wt="(none: read $r read-only, write only the draft and requirement paths below)"; br="(none)" ;;
       decider) wt="(none: read only; write only the decision file below)"; br="(none)" ;;
@@ -1580,7 +1583,7 @@ EOF
     case ${1:-} in
       ""|_int) range="$int~1..$int" ;;   # a serial task commits on the integration branch itself
       all) ! git -C "$r" rev-parse -q --verify "$int^{commit}" >/dev/null || from=$(start_of "$int"); range="$from...$int" ;;
-      *) range="$int...lbo/$fid/$1" ;;
+      *) range="$int...$(branch_of "$(wt_of "$1")")" ;;
     esac
     # git's error would look like "no test was changed"
     git -C "$r" rev-parse -q --verify "${range##*..}^{commit}" >/dev/null || die "no branch ${range##*..}; usage: lbo.sh testdiff [<task>|_int|all]"
@@ -1703,8 +1706,9 @@ EOT
       done
       set +e; { wait "$pg"; } 2>/dev/null; rc=$?; set -e; pg=""; secs=$(( $(date +%s) - start ))
       if [ -n "$why" ]; then rc=124; echo "lbo exec: TIMEOUT, stopped after $(mins "$secs"): $why" >> "$log"; fi
-      rm -f "$rf"; rf=""; did=$(loose "$here" | grep -vxF -- "$was" || true)
-      jq -cn --arg made "$did" --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
+      rm -f "$rf"; rf=""; did=$(loose "$here" | grep -vxFf <(printf '%s\n' "$was") || true)
+      # The list can have thousands of files: too long for an argument.
+      jq -cn --rawfile made <(printf %s "$did") --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
         --arg req "$fid" --arg cmd "$cmd" --arg log "$log" --arg at "$at" --arg tree "$tree" --argjson unsaved "$unsaved" \
         '{cwd: $c, name: $name, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
       if [ "$rc" -eq 0 ]; then jq --arg k "$key" --argjson v "$secs" '.[$k] = $v' "$hist" > "$hist.tmp.$$" && mv "$hist.tmp.$$" "$hist"; fi
@@ -1798,16 +1802,16 @@ EOT
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     # requirements list their own id for "the whole requirement"
     if [ "$id" = "$fid" ] && jq -e --arg id "$id" 'all(.tasks[]; .id != $id)' "$b" >/dev/null; then id=_int; fi
-    bad=0; n=0; yes=""; from=lbo/$fid/integration; to=lbo/$fid/$id
-    [ -d "$s/wt/$id" ] && [ -n "$(git -C "$s/wt/$id" status --porcelain)" ] && echo "WARNING: uncommitted changes in $s/wt/$id"
+    bad=0; n=0; yes=""; from=lbo/$fid/integration; wtn=$(wt_of "$id"); to=$(branch_of "$wtn")
+    [ -d "$s/wt/$wtn" ] && [ -n "$(git -C "$s/wt/$wtn" status --porcelain)" ] && echo "WARNING: uncommitted changes in $s/wt/$wtn"
     if [ "$id" = _int ]; then   # whole requirement: everything on integration since the base
       to=$from; [ -n "$(jq -r '.feature.base // empty' "$b")" ] || die "$fid has no base commit on the board; nothing was checked"
       from=$(start_of "$to"); pats=$(writes_of; docs_paths)
     else
-      if jq -e --arg id "$id" 'any(.tasks[]; .id == $id and .wt == "_int")' "$b" >/dev/null; then
+      if [ "$wtn" = _int ]; then
         die "$id is a serial task: it has no branch of its own, its work is on $from. Use: lbo.sh diffcheck _int"
       fi
-      pats=$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .writes[]' "$b")
+      pats=$(jq -r --arg w "$wtn" '.tasks[] | select((.wt // .id) == $w) | (.writes // [])[]' "$b")   # every task that worked on this branch
     fi
     # git's error would look like "no file was changed"
     for x in "$from" "$to"; do
@@ -1833,7 +1837,7 @@ EOT
     row=$(jq -c --arg id "$id" '.tasks[] | select(.id == $id)' "$b"); [ -n "$row" ] || die "no task $id on the board"
     [ "$(jq -r .status <<<"$row")" = IN_PROGRESS ] || die "$id is not IN_PROGRESS; only a running task can commit"
     fid=$(jq -r '.feature.id' "$b"); wtn=$(jq -r --arg id "$id" '.wt // $id' <<<"$row"); w=$s/wt/$wtn
-    br=lbo/$fid/$id; [ "$wtn" = _int ] && br=lbo/$fid/integration
+    br=$(branch_of "$wtn")
     [ -d "$w" ] || die "$id has no worktree"
     [ "$(git -C "$w" symbolic-ref -q --short HEAD)" = "$br" ] || die "the worktree is not on $br; nothing was committed"
     pats=$(jq -r '(.writes // [])[]' <<<"$row"); files=(); out=(); exe=(); real=$(cd "$w" && pwd -P)
@@ -1853,7 +1857,7 @@ EOT
     all=(${files[@]+"${files[@]}"} ${exe[@]+"${exe[@]}"}); n=0
     if [ "${#all[@]}" -gt 0 ]; then
       # start from an empty index, so nothing staged earlier slips in
-      { git -C "$w" reset -q && git -C "$w" --literal-pathspecs add -A -- "${all[@]}"; } || die "git refused the commit"
+      { git -C "$w" reset -q && printf '%s\0' "${all[@]}" | git -C "$w" --literal-pathspecs add -A --pathspec-from-file=- --pathspec-file-nul; } || die "git refused the commit"
       if [ "${#exe[@]}" -gt 0 ]; then   # in git first: when it refuses a file, the worktree keeps its mode
         { git -C "$w" update-index --chmod=+x -- "${exe[@]}" && (cd "$w" && chmod +x "${exe[@]/#/./}"); } || die "could not make the files executable; nothing was committed"
       fi
@@ -2026,7 +2030,7 @@ EOT
     # and new files where the tasks of that worktree may write.
     for w in "$s"/wt/*; do
       [ -e "$w/.git" ] || continue
-      case $(branch_in "$w") in lbo/*) ;; *) die "$w is not on a branch of lbo, so its work could be lost; nothing was removed. Switch it back to its branch, then park again" ;; esac
+      case $(branch_in "$w") in lbo/*|lbo-old/*) ;; *) die "$w is not on a branch of lbo, so its work could be lost; nothing was removed. Switch it back to its branch, then park again" ;; esac
     done
     for w in "$s"/wt/*; do
       [ -e "$w/.git" ] || continue
@@ -2037,7 +2041,7 @@ EOT
       done < <(git -C "$w" ls-files -z --others --exclude-standard)
       dirty=$(git -C "$w" status --porcelain --untracked-files=no) || die "git cannot read $w; nothing was removed"
       if [ "${#files[@]}" -gt 0 ] || [ -n "$dirty" ]; then
-        { git -C "$w" add -u && { [ "${#files[@]}" -eq 0 ] || git -C "$w" --literal-pathspecs add -- "${files[@]}"; } &&
+        { git -C "$w" add -u && { [ "${#files[@]}" -eq 0 ] || printf '%s\0' "${files[@]}" | git -C "$w" --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul; } &&
           git -C "$w" commit -q -m "WIP $name (parked): $reason"; } || die "git refused to commit the unfinished work in $w; nothing was removed. Commit it by hand, then park again"
         [ "$wtn" = _int ] || echo "kept on $br: the unfinished work of $wtn"
       fi
@@ -2045,6 +2049,18 @@ EOT
     done
     "$0" clean >/dev/null
     core park -- "$reason"
+    ;;
+  set-aside)
+    # The way out when `land` names a task whose work is not needed: its branch stays, where neither `land` nor `wt` looks.
+    id=${1:?usage: lbo.sh set-aside <task>}; s=$(state); r=$(root); b=$s/board.json
+    fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
+    wtn=$(wt_of "$id"); br=$(branch_of "$wtn"); n=1
+    [ "$wtn" != _int ] || die "$id is a serial task: it has no branch of its own; its work is on $br"
+    git -C "$r" rev-parse -q --verify "refs/heads/$br^{commit}" >/dev/null || die "no branch $br"
+    jq -e --arg w "$wtn" 'all(.tasks[]; (.wt // .id) != $w or .status != "IN_PROGRESS")' "$b" >/dev/null || die "a task is running in the worktree $wtn; finish it first"
+    while git -C "$r" rev-parse -q --verify "refs/heads/lbo-old/$fid/$n/$wtn" >/dev/null; do n=$((n + 1)); done
+    git -C "$r" branch -m "$br" "lbo-old/$fid/$n/$wtn" || die "git could not rename $br to lbo-old/$fid/$n/$wtn"
+    echo "kept: lbo-old/$fid/$n/$wtn; $fid lands without it"
     ;;
   projects)
     ensure_home

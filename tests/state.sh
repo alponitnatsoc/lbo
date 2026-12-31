@@ -1365,6 +1365,34 @@ t_proof_new_file() {   # a new file that is not committed lets a check pass that
   proving "echo x > src/left.x"; ok exec check-1 "echo x > src/left.x"; jq -c 'del(.made)' "$S/logs/runs.jsonl" > "$T/edit"; cp "$T/edit" "$S/logs/runs.jsonl"
   no "Commit it or delete it" land ff; rm "$I/src/left.x"; ok exec check-1 "echo x > src/left.x"; way ff; lands
 }
+t_proof_leftovers() {   # each way out that the refusals print works: a later task in the worktree of an earlier one, and a task that is set aside
+  local w f; aside() { ok tasks '[{"id":"P1","title":"p","role":"worker","writes":["src/p.x"]}]'; ok wt P1; w=$S/wt/P1; put "$w" src/p.x p p1; edit board.json '.tasks[].status = "DONE"'; }
+  # a file that a finished task forgot: a task with that folder's name as "wt" commits it there, on that branch
+  proving; aside; echo n > "$w/src/n.x"; ok exec check-1 "$CHECK"; no "$w: src/n.x" land ff
+  ok tasks '[{"id":"C1","title":"c","role":"worker","wt":"P1","writes":["src/n.x"]}]'; ok brief C1; f=$(tail -1 "$T/out")
+  grep -qF "Worktree: $w" "$f" && grep -qF "Commit to branch: lbo/R01/P1 " "$f" || fail "the brief should name the worktree and its branch"
+  ok start C1; ok commit C1 "the forgotten file"; says "on lbo/R01/P1"; ok diffcheck C1; says "OK: 2 files"; ok testdiff C1; ok finish C1 DONE; no "not in lbo/R01/integration: lbo/R01/P1" land ff
+  put "$w" other.x o outside; no "OUTSIDE: other.x" diffcheck C1; git -C "$w" reset -q --hard HEAD~1
+  git -C "$I" merge -q --no-ff -m m2 lbo/R01/P1; ok exec check-1 "$CHECK"; way ff; lands; git show HEAD:src/n.x > /dev/null || fail "the file should have landed"
+  # not needed: set aside, and the rest lands. A running or a serial task is not set aside
+  proving; aside; w=$(git rev-parse lbo/R01/P1); ok exec check-1 "$CHECK"; no "lbo.sh set-aside <task>" land ff; no "serial task" set-aside T1; no "no branch lbo/R01/X9" set-aside X9
+  edit board.json '.tasks[].status = "IN_PROGRESS"'; no "a task is running" set-aside P1; edit board.json '.tasks[].status = "DONE"'
+  ok set-aside P1; says "lbo-old/R01/1/P1"; way ff; lands; same "$w" "$(git rev-parse lbo-old/R01/1/P1)" "the work that was set aside"
+  # set aside, by the command or by hand, and then the requirement is parked: its unsaved work is kept there too
+  for f in "$L set-aside P1" "git branch -m lbo/R01/P1 lbo-old/R01/1/P1"; do
+    proving; aside; $f > /dev/null; echo more >> "$w/src/p.x"; ok park "it cannot land"; same more "$(git show lbo-old/R01/1/P1:src/p.x | tail -1)" "the unsaved work"
+    ok backlog requeue R01; ok next R01; ok wt P1; put "$S/wt/P1" src/p.x again again; ok set-aside P1; git rev-parse -q --verify lbo-old/R01/2/P1 > /dev/null || fail "the second one needs a name of its own"
+  done
+}
+t_many_files() {   # thousands of new files, more than one argument can hold: a check that makes them is recorded, and they can be committed and parked
+  local make; make="i=0; while [ \$i -lt 9000 ]; do : > src/$(printf '%0150d' 0)\$i; i=\$((i + 1)); done"
+  proving "$make"; ok exec check-1 "$make"; says "RUN 1/1 EXIT 0"; is <(tail -1 "$S/logs/runs.jsonl") '.rc == 0 and (.made | length == 9000)'
+  edit board.json '.tasks[0].writes = ["src/**"]'; ok park "many files"; same 9001 "$(git ls-tree --name-only lbo/R01/integration src/ | grep -c .)" "files that park kept"
+  ok backlog requeue R01; ok next R01; ok wt _int; git -C "$I" rm -rq src; ok tasks '[{"id":"T9","title":"a","role":"worker","wt":"_int","writes":["src/**"]}]'; ok start T9; ok commit T9 "without them"; says "committed 9001 files"
+}
+t_many_files_commit() {
+  proving; (cd "$I" && for i in $(seq 1 9000); do : > "src/$(printf '%0150d' 0)$i"; done); edit board.json '.tasks[0] |= (.status = "READY" | .writes = ["src/**"])'; ok start T1; ok commit T1 "all of them"; says "committed 9000 files"
+}
 t_proof_unmerged() {   # what a DONE task did is in what lands; correct work lands, however it was brought in
   local how in w
   parallel() {   # T1 is merged into _int, T2 has a commit on its own branch, and the check has passed

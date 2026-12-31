@@ -2,6 +2,25 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - not released
+
+Small faults from the review of 0.9.0.
+
+### Added
+
+- `set-aside <task>` keeps the branch of a finished parallel task whose work is not needed under `lbo-old/`, so that the rest can
+  land. Before, `land` named a plain git command for it, which a headless session may not be allowed to run, and the run ended in parking.
+
+### Fixed
+
+- A forgotten file in the worktree of a finished parallel task could not be committed as the refusal of `land` said: `commit` and
+  `brief` expected the branch of the new task's own id. Now a task whose `"wt"` is the folder of another task commits to the branch of
+  that folder, and `diffcheck` and `testdiff` look at that branch; `diffcheck` allows the files of every task that worked there.
+- `park` refused after a task's branch was renamed to `lbo-old/...`, so an unattended run could not go on. The unsaved work in that
+  worktree is now kept on the renamed branch.
+- A check that made thousands of new files ended with "Argument list too long" and was not recorded, so it could never count. `exec`,
+  `commit` and `park` now take any number of files.
+
 ## [0.9.0] - 2026-12-31
 
 Three big steps. The Rust program now makes every change to the state files, and is required for it. A requirement lands only
