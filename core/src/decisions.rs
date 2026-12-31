@@ -119,7 +119,11 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
             item.missing.retain(|missing| missing.id != *id);
             if item.missing.is_empty() {
                 item.status = Some(ItemStatus::Done);
-                let _ = writeln!(settled, "{} is DONE: nothing is missing any more", item.id);
+                let id = item.id.clone();
+                let _ = writeln!(settled, "{id} is DONE: nothing is missing any more");
+                if let Some(other) = backlog.complete_predecessor(&id) {
+                    let _ = writeln!(settled, "{other} is DONE now: {id} completes it");
+                }
             } else {
                 let _ = writeln!(settled, "{} stays PARTIAL: {} more missing", item.id, item.missing.len());
             }

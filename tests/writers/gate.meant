@@ -11,3 +11,6 @@
 > {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
 < {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
 > {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+# verification is an executable step
+<   do: lbo.sh brief gate verifier; lbo.sh start gate verifier; dispatch lbo-verifier; lbo.sh finish gate verifier <status>
+>   do: lbo.sh verify

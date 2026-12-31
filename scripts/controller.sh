@@ -22,16 +22,27 @@ check_checkout() {
 }
 
 verify_plan() {
-  local dir tip tree row plan index=0 branch="lbo/$fid/integration"
+  local dir tip tree row plan extra="" index=0 branch="lbo/$fid/integration"
   [ -n "$fid" ] || die "no active requirement"
   jq -e 'all(.tasks[]; .status == "DONE") and ((.steps // []) | length == 0)' "$b" >/dev/null ||
     die "finish running tasks and steps before verification"
-  dir=$("$L" wt _int)
+  dir=$s/wt/_int
+  if [ "$(branch_in "$dir")" != "$branch" ]; then dir=$("$L" wt _int); fi
   tip=$(git -C "$dir" rev-parse HEAD)
+  if jq -e '.feature.gate == "LAND" and (.feature.land // "manual") == "manual"' "$b" >/dev/null; then
+    tip=$(landing_tip)
+    if [ "$(tree_of "$tip")" != "$(tree_of "$branch")" ]; then
+      extra=$(mktemp -d "$s/build-verify.XXXXXX")
+      git -C "$r" -c core.hooksPath=/dev/null worktree add -q --detach "$extra" "$tip"
+      dir=$extra; branch=""
+      echo "Verifying manual landing $tip in $dir"
+    else
+      tip=$(git -C "$dir" rev-parse HEAD)
+    fi
+  fi
   tree=$(tree_of "$tip")
   plan=$(needed_checks)
   check_checkout "$dir" "$tip" "$branch"
-  if [ -n "$(writes_of)" ]; then "$L" diffcheck _int; fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     index=$((index + 1))
@@ -42,13 +53,14 @@ verify_plan() {
     check_checkout "$dir" "$tip" "$branch"
     passed "$row" "$tree" || die "check $index has no matching evidence for integration: $why"
   done <<<"$plan"
+  [ -z "$extra" ] || git -C "$r" worktree remove --force "$extra"
   echo "Verification complete for $fid at $tip"
 }
 
 # Only the deferral journal can authorize a command. Every eligible landing
 # must be in HEAD, including the actual squash commit if LBO made one.
 batch_plan() {
-  local head=$1 file=$s/logs/runs.jsonl row req at check tree witnesses
+  local head=$1 mode=${2:-run} file=$s/logs/runs.jsonl row req at check tree witnesses
   [ -s "$file" ] || return 0
   witnesses=$(jq -cnR '[inputs | fromjson? | select(has("deferred"))]
     | group_by([.req, .commit, .check]) | map(last | select(.deferred == true))' "$file")
@@ -57,8 +69,12 @@ batch_plan() {
     req=$(jq -r .req <<<"$row")
     at=$(jq -r .commit <<<"$row")
     check=$(jq -r .check <<<"$row")
-    holds "$at" "$head" || continue
+    if ! holds "$at" "$head" && [ "$(tree_of "$at" || true)" != "$(tree_of "$head")" ]; then continue; fi
     jq -e --arg id "$req" 'any(.items[]; .id == $id and (.status == "DONE" or .status == "PARTIAL"))' "$s/backlog.json" >/dev/null || continue
+    if [ "$mode" = reconcile ]; then
+      jq -e --arg id "$req" --arg check "$check" --arg at "$at" '
+        any(.items[]; .id == $id and .status == "PARTIAL" and any(.missing[]?; .deferred == {check: $check, landing: $at}))' "$s/backlog.json" >/dev/null || continue
+    fi
     tree=$(tree_of "$at") || continue
     jq -e --arg tree "$tree" '.tree == $tree' <<<"$row" >/dev/null ||
       die "batch refused: invalid landing tree for $req and $check"
@@ -70,14 +86,38 @@ batch_plan() {
   done < <(jq -c '.[]' <<<"$witnesses")
 }
 
-verify_batch() {
-  local head tree dir="" plan check row index=0 covered rc wanted
-  [ -f "$s/backlog.json" ] || die "no backlog"
+batch_reconcile() {   # caller holds the state lock; use only completed runs on this exact tree
+  local head tree plan row check covered
+  head=$(git -C "$r" rev-parse HEAD)
+  tree=$(tree_of "$head")
+  plan=$(batch_plan "$head" reconcile) || return $?
+  [ -n "$plan" ] || return 0
+  while IFS= read -r check; do
+    row=$(jq -c '{feature: {checks: [.]}}' <<<"$check" | check_lines)
+    [ -n "$row" ] && passed "$row" "$tree" "$head" tree || continue
+    covered=$(batch_covered "$row" "$plan")
+    core backlog -- record-batch "$covered"
+  done < <(jq -s 'map(.check) | unique[]' <<<"$plan")
+}
+
+batch_covered() {
+  jq -cs --argjson c "$1" 'map(select(.check == $c.check and (.cmd == $c.cmd or (.cmd == null and $c.wrapped and .repeat == null)))) | group_by(.req)
+    | map({key: .[0].req, value: map({landing: .commit, check})}) | from_entries' <<<"$2"
+}
+
+batch_ready() {
   jq -e 'all(.items[]; .status != "ACTIVE")' "$s/backlog.json" >/dev/null ||
     die "close active work before batch verification"
   jq -e 'all((.steps // [])[]; .id != "full")' "$b" >/dev/null ||
     die "a full verifier is already running"
+  [ "$(git -C "$r" rev-parse HEAD)" = "$1" ] || die "HEAD changed during batch; retry on the current branch"
+}
+
+verify_batch() {
+  local head tree dir="" plan check row index=0 covered rc wanted
+  [ -f "$s/backlog.json" ] || die "no backlog"
   head=$(git -C "$r" rev-parse HEAD)
+  batch_ready "$head"
   tree=$(tree_of "$head")
   wanted=$(waiting_checks | jq -cs 'map(.check)')
   plan=$(batch_plan "$head") || return $?
@@ -95,8 +135,8 @@ verify_batch() {
     jq -se --argjson c "$row" 'all(.[] | select(.check == $c.check);
       .cmd == $c.cmd or (.cmd == null and $c.wrapped and .repeat == null))' <<<"$plan" >/dev/null ||
       die "batch refused: recorded command differs from $check"
-    covered=$(jq -cs --argjson c "$row" 'map(select(.check == $c.check)) | group_by(.req)
-      | map({key: .[0].req, value: map({landing: .commit, check})}) | from_entries' <<<"$plan")
+    covered=$(batch_covered "$row" "$plan")
+    batch_ready "$head"
     if ! passed "$row" "$tree" "$head"; then
       if [ -z "$dir" ]; then
         dir=$(mktemp -d "$s/build-batch.XXXXXX")
@@ -113,7 +153,7 @@ verify_batch() {
     fi
     (
       lock
-      [ "$(git -C "$r" rev-parse HEAD)" = "$head" ] || die "HEAD changed during batch; retry on the current branch"
+      batch_ready "$head"
       passed "$row" "$tree" "$head" || die "the batch has no matching evidence: $why"
       core backlog -- record-batch "$covered"
     )
@@ -198,7 +238,10 @@ controller() {
         case $mode in
           ff) "$L" land ff ;;
           squash) "$L" land squash "$fid: $(jq -r '.feature.goal // "completed work"' "$b")" ;;
-          *) if ! holds "lbo/$fid/integration" HEAD; then "$L" gate; return; fi ;;
+          *)
+            if [ "$(landing_tip)" != "$(git -C "$r" rev-parse HEAD)" ]; then "$L" gate; return; fi
+            if [ "$(tree_of "lbo/$fid/integration" || true)" != "$(tree_of HEAD)" ]; then verify_plan; fi ;;
+
         esac ;;
       CLOSED) "$L" close; return ;;
       *) "$L" gate; return ;;

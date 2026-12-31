@@ -1306,7 +1306,7 @@ proving() {   # R01 has one commit in _int and its task is done; its check, $1 o
 }
 way() { case $1 in manual) LAND=(gate next) ;; *) land_as "$1" ;; esac; }
 lands() {   # the command in LAND succeeds, and the requirement can be closed
-  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"${1:-DONE}\""
 }
 in_int() { cd "$I"; "$@"; cd "$T/repo"; }
 printed() { sed -n "s|^    \\($L exec .*\\)|\\1|p" "$T/out"; }   # the commands that the last refusal printed
@@ -1582,7 +1582,7 @@ t_proof_deferred() {   # a check that waits for the full run of a batch stops no
     grep -A1 "^Deferred to a full run later" "$("$L" brief gate verifier)" | grep -qF "check-2 'slow suite'" || fail "the brief should say that it is deferred"
     no "check-1" "${LAND[@]}"; no_says "slow suite"; ok exec check-1 "$CHECK"
     case $how in manual) at=$(git rev-parse lbo/R01/integration) ;; squash) stops moved "${LAND[@]}"; at=$(git rev-parse HEAD) ;; ff) stops deferred "${LAND[@]}"; at=$(git rev-parse HEAD) ;; esac
-    lands; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
+    lands PARTIAL; same 1 "$(grep -c '"deferred":true' "$runs")" "records"
     is <(grep '"deferred":true' "$runs") ".req == \"R01\" and .check == \"slow suite\" and .cmd == \"slow suite\" and .commit == \"$at\" and (.tree | length == 40) and (has(\"rc\") | not)"
   done
   proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
@@ -1716,7 +1716,7 @@ SLOW='test ! -e slow-fault && echo slow suite'
 no_alone() { local -x LBO_LOOP_SESSION=1; no "$@"; }   # in a session that lbo-loop started
 ok_alone() { local -x LBO_LOOP_SESSION=1; ok "$@"; }
 risky() { proving; ok feature check "$SLOW"; ok backlog set R01 '{"data_risk":"none"}'; }   # R01 with a second, slow check that may wait
-landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands; }   # R01 has landed without it
+landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands PARTIAL; }   # R01 has landed without it
 listed() {   # $1 = yes or no, $2 = text: do status and report have it, in the Rust and in the shell version?
   local x c has
   for x in "$LBO_CORE" ""; do for c in status report; do
@@ -1766,6 +1766,10 @@ t_deferred_by_later() {   # the same check passing in a later requirement counts
 t_deferred_ends() {   # undone with its landing, or dropped by the person, and by nobody else
   local how; for how in "" --reset; do landed_early ff; ok rollback R01 $how; listed no "$SLOW"; done
   landed_early ff; no_alone "only the person can drop" deferred drop 1 gone; no "no deferred check 2" deferred drop 2 gone; no "no deferred check x" deferred drop x gone
+  no "still decides acceptance" deferred drop 1 "the script is gone"
+  is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and (.missing[0].deferred != null)'
+  # An older item that was already DONE still has the explicit drop option.
+  edit backlog.json '.items[0] |= (.status = "DONE" | del(.missing))'
   ok deferred drop 1 "the script is gone"; listed no "$SLOW"; is <(tail -1 "$S/decisions.jsonl") '.by == "person" and .why == "the script is gone"'
 }
 t_deferred_run_end() {   # an unattended run does not end before the full run, and says what did not pass

@@ -360,14 +360,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         let _ = writeln!(left, "  It has landed, but does not count as finished: what depends on {id} waits. When the person sees that a line holds: \
                                 lbo.sh decide --by person <its id> \"<question>\" \"APPROVE\" \"<why>\". What has to be built: a new requirement with \"completes\": \"{id}\"");
     } else if is_active {
-        // It has done what an earlier one lacked. `missing` stays there: a rollback of this one needs it.
-        let completes = backlog.item(&id).and_then(|item| item.completes.clone());
-        let other = completes.and_then(|other| backlog.item_mut(&other)).filter(|other| other.status == Some(ItemStatus::Partial)
-            && other.missing.iter().all(|line| line.deferred.is_none()));
-        if let Some(other) = other {
-            other.status = Some(ItemStatus::Done);
-            other.completed_by = Some(id.clone());
-            let _ = writeln!(left, "  {} is DONE now: {id} completes it", other.id);
+        if let Some(other) = backlog.complete_predecessor(&id) {
+            let _ = writeln!(left, "  {other} is DONE now: {id} completes it");
         }
     }
     let count = board.tasks.len();
@@ -409,9 +403,9 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
     let of_lines = format!("{}-line-", item.id);
     let is_confirmed = |line: &model::AcceptLine| {
         let criterion = json!(line);
-        let about = |said: &&Decision| said.id.as_deref().is_some_and(|id| id.starts_with(&of_lines)) && said.other.get("line").and_then(Value::as_str) == Some(line.text.as_str());
-        decisions.iter().rev().find(about).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began
-            && yes.other.get("criterion").is_none_or(|known| known == &criterion))
+        let about = |said: &&Decision| said.id.as_deref().is_some_and(|id| id.starts_with(&of_lines)) && said.other.get("line").and_then(Value::as_str) == Some(line.text.as_str())
+            && said.other.get("criterion").is_none_or(|known| known == &criterion);
+        decisions.iter().rev().find(about).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began)
     };
     let mut missing = Vec::new();
     for (at, line) in item.accept_lines().into_iter().enumerate() {

@@ -396,6 +396,18 @@ impl Backlog {
         self.items.iter_mut().find(|item| item.id == id)
     }
 
+    /// Retain the predecessor's gaps for rollback. Its own deferred proof still has to pass.
+    pub fn complete_predecessor(&mut self, id: &str) -> Option<String> {
+        let target = self.item(id)?.completes.clone()?;
+        let target = self.item_mut(&target)?;
+        if target.status != Some(ItemStatus::Partial) || target.missing.iter().any(|line| line.deferred.is_some()) {
+            return None;
+        }
+        target.status = Some(ItemStatus::Done);
+        target.completed_by = Some(id.to_string());
+        Some(target.id.clone())
+    }
+
     /// The deps of an item that are not DONE, each with its status.
     pub fn missing_deps(&self, item: &Item) -> Vec<String> {
         let status = |id: &String| self.item(id).map_or("not in the backlog".to_string(), |dep| shown(&dep.status.as_ref().map(name)));

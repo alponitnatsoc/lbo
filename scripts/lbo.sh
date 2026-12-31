@@ -555,12 +555,17 @@ runs_of() {   # $1 = a line of needed_checks: every run of it, the last one firs
   [ -s "$s/logs/runs.jsonl" ] || return 0
   # A log name is only a label. A failure of the exact command counts even when it was run fewer
   # times. Only one complete invocation can prove -n, on the same commit and content throughout.
-  jq -rnR --argjson c "$1" --arg want "${2:-}" '
+  jq -rnR --argjson c "$1" --arg want "${2:-}" --arg root "${r:-$(root)}" --arg state "$s" '
     def legacy_single: . as $r | .i == 1 and (.log | endswith("/" + (if $r.req == "" then "" else $r.req + "-" end) + $r.name + ".log"))
       and (.cmd | test("[;\\n]") | not); # older exec allowed an echo after a failure
+    def at_root:
+      if has("prefix") then .prefix == ""
+      else (.cwd // "") as $cwd | $cwd == $root or $cwd == ($state + "/full")
+        or ($cwd | startswith($state + "/wt/") and (ltrimstr($state + "/wt/") | contains("/") | not))
+      end;
     def records:
       inputs | fromjson? | select($c.cmd != null and .cmd == $c.cmd and (.rc | type) == "number"
-        and (.tree // "") != "" and (.commit // "") != "" and (.log // "") != "");
+        and (.tree // "") != "" and (.commit // "") != "" and (.log // "") != "" and at_root);
     def evidence:
       foreach records as $r ({series: {}};
         .result = null
@@ -584,7 +589,7 @@ passed() {   # $1 = line of needed_checks, $2 = tree. With $3 require this exact
   while IFS=$'\t' read -r rc at log tree; do
     [ -n "$tree" ] || continue
     if [ -n "${3:-}" ]; then
-      [ "$tree" = "$2" ] && { [ "$rc" != 0 ] || [ "$at" = "$3" ]; } || continue
+      [ "$tree" = "$2" ] && { [ "$rc" != 0 ] || [ "$at" = "$3" ] || [ "${4:-}" = tree ]; } || continue
     elif ! same_content "$tree" "$at" "$2"; then
       [ -n "$since" ] || { since=$differs; why="its last run was on other content; different since then:$since"; }
       continue
@@ -597,12 +602,23 @@ passed() {   # $1 = line of needed_checks, $2 = tree. With $3 require this exact
 baseline_approved() {   # one named check that failed on the reviewed content
   local row=$1 tip=$2 yes at
   [ -n "$failed" ] && [ -s "$s/decisions.jsonl" ] || return 1
-  yes=$(jq -cs --arg id "$fid-checks" --argjson row "$row" '[.[] | select(.id == $id and (.check == $row.check or .check == null))] | last
+  yes=$(jq -rs --arg id "$fid-checks" --argjson row "$row" '[.[] | select(.id == $id and (.check == $row.check or .check == null))] | last
     | select(.check == $row.check and .limit == "none" and (.decision | test("^([a-z][.):] *)?APPROVED?\\b"; "i"))
       and (($row.data | not) or .by == "person")) | .tip // empty' "$s/decisions.jsonl")
   [ -n "$yes" ] || return 1
   at=$(tree_of "$yes") || return 1
   same_content "$at" "$yes" "$(tree_of "$tip")"
+}
+landing_tip() {   # manual merges prove what is checked out, including the merge resolution
+  local int=lbo/$fid/integration head tip
+  head=$(git -C "$r" rev-parse HEAD) || return
+  tip=$(git -C "$r" rev-parse -q --verify "$int^{commit}") || { echo "$head"; return; }
+  if [ "$(jq -r '.feature.land // "manual"' "$b")" = manual ] &&
+    { holds "$tip" "$head" || [ "$(tree_of "$tip")" = "$(tree_of "$head")" ]; }; then
+    echo "$head"
+  else
+    echo "$tip"
+  fi
 }
 unproven() {   # what is missing before $fid may land, with the way on; nothing when it may. One kind at a time: solving one can change the content
   local int=lbo/$fid/integration tip tree now out c base="" list="" red="" only="" w=$s/wt/_int
@@ -625,7 +641,7 @@ unproven() {   # what is missing before $fid may land, with the way on; nothing 
   On a no: one task (\"wt\": \"_int\") that restores them"; return
     fi
   fi
-  tree=$(tree_of "$tip")
+  tip=${proof_tip:-$tip}; tree=$(tree_of "$tip")
   while IFS= read -r c; do
     [ -n "$c" ] && { [ -z "$only" ] || jq -e .data <<<"$c" >/dev/null; } || continue
     if passed "$c" "$tree" || waits "$c" || baseline_approved "$c" "$tip"; then continue; fi
@@ -717,6 +733,12 @@ deferred_at() {   # deferred command identities for this exact landing
   jq -cnR --arg req "$1" --arg at "$2" '[inputs | fromjson? | select(has("deferred") and .req == $req and .commit == $at)]
     | group_by(.check) | map(last | select(.deferred == true) | .check)' "$file"
 }
+reconcile_checks() {
+  [ -s "$s/backlog.json" ] && grep -q '"deferred": {' "$s/backlog.json" || return 0
+  # shellcheck source=/dev/null
+  . "$SKILL_DIR/scripts/controller.sh"
+  batch_reconcile
+}
 met_lines() {   # acceptance requires its own passing check or person
   local n proof tree out=""; tree=$(tree_of "$1") || return 0
   while IFS=$'\t' read -r n proof; do
@@ -767,7 +789,7 @@ exec_folder() {   # $1 = state dir, $2 = requirement on the board: where `exec` 
       echo "$1/full"; return ;; esac
   fi
   [ -n "$2" ] || return 0
-  wt=$(cd "$1/wt" && pwd -P); case $(pwd -P)/ in "$wt"/*|"${wt%/wt}/full"/*) return 0 ;; esac   # full: what has landed, for the full run of a batch
+  wt=$(cd "$1/wt" && pwd -P); case $(pwd -P)/ in "$wt"/*|"${wt%/wt}/full"/*|"${wt%/wt}"/build-batch.*/*|"${wt%/wt}"/build-verify.*/*) return 0 ;; esac   # full: what has landed, for the full run of a batch
   # closed: the board still names it until the next one starts
   if jq -e '.feature.gate == "CLOSED" and (.tasks | length) == 0' "$b" >/dev/null; then return 0; fi
   # A running task works in its worktree; a running step in _int, as its brief says, unless its role has no worktree.
@@ -1161,6 +1183,7 @@ case $cmd in
 esac
 case $cmd in
   land|park|rollback|next|wt|clean) lock ;;
+  deferred) [ "${1:-}" != drop ] || lock ;;
   gate) [ $# -eq 0 ] || lock ;;
   recover) [ "${1:-}" = --check ] || lock ;;
 esac
@@ -1430,25 +1453,26 @@ EOT
     echo "$s/wt/$id"
     ;;
   roles)
-    # Effective optional roles for a backlog item: item setting > project setting > config > default.
+    # Item settings override the project's choices and local role defaults.
     id=${1:-}; s=$(state); bl=$(backlog_file "$s")
-    size=$(jq -r --arg id "$id" '(.items[] | select(.id == $id) | .size) // "M"' "$bl" | head -1); size=${size:-M}
-    echo "item: ${id:-none}  size: $size  tags: $(jq -r --arg id "$id" '[(.items[] | select(.id == $id) | .tags // [])[]] | join(",")' "$bl")"
-    for role in analyst architect validator diagnostician security performance docs; do
-      run=$(jq -r --arg r "$role" --arg id "$id" --arg d "$(role_field "$role" run)" '
-        (([.items[] | select(.id == $id) | .roles // {}][0] // {})[$r]) as $i | ((.roles // {})[$r]) as $p
-        | if $i == true then "always" elif $i == false then "off" elif $i != null then $i
-          elif $p == true then "always" elif $p == false then "off" elif $p != null then $p else $d end' "$bl" | head -1)
-      tagged=$(jq -r --arg r "$role" --arg id "$id" '[(.items[] | select(.id == $id) | .tags // [])[]] | index($r) != null' "$bl")
-      case $run in
-        always) on=yes ;; off) on=no ;; on_fail) on="on failure" ;;
-        medium) [ "$size" = S ] && on=no || on=yes ;;
-        large)  [ "$size" = L ] && on=yes || on=no ;;
-        tagged) [ "$tagged" = true ] && on=yes || on=no ;;
-        *) on=no ;;
-      esac
-      printf '%-14s %-10s %s/%s  (rule: %s)\n' "$role" "$on" "$(role_field "$role" tier)" "$(role_field "$role" effort)" "$run"
-    done
+    jq -nr --arg id "$id" --slurpfile cfg "$CFG" --slurpfile backlog "$bl" --rawfile defaults <(
+      for role in analyst architect validator diagnostician security performance docs; do
+        printf '%s %s\n' "$role" "$(role_default "$role")"
+      done
+    ) '
+      def rule: if . == true then "always" elif . == false then "off" else . end;
+      $backlog[0] as $project | ([$project.items[] | select(.id == $id)][0] // {}) as $item
+      | ($item.size // "M") as $size | ($item.tags // []) as $tags
+      | ("item: \(if $id == "" then "none" else $id end)  size: \($size)  tags: \($tags | join(","))"),
+        (($defaults | split("\n")[] | select(length > 0) | split(" ")) as [$role,$tier,$effort,$turns,$default]
+          | ($cfg[0].roles[$role] // {}) as $role_cfg
+          | (($item.roles[$role] | rule) // ($project.roles[$role] | rule) // $role_cfg.run // $default) as $run
+          | (if $run == "on_fail" then "on failure"
+             elif $run == "always" or ($run == "medium" and $size != "S") or ($run == "large" and $size == "L")
+                or ($run == "tagged" and ($tags | index($role)) != null) then "yes" else "no" end) as $on
+          | [($role + " " * (14 - ($role | length))), ($on + " " * (10 - ($on | length))),
+             "\($role_cfg.tier // $tier)/\($role_cfg.effort // $effort)  (rule: \($run))"] | join(" ")
+        )'
     ;;
   map-seed)
     # Start a project map from the backlog: one feature per requirement, links from deps.
@@ -1626,8 +1650,15 @@ EOT
     s=$(state); r=$(root); need_core; core start --tiers "$(tiers)" --owner "$(owner_proc)" -- "$@"
     ;;
   finish)
-    # Record the outcome of a task or role step when its agent replies (or when the agent is found to be gone).
-    s=$(state); r=$(root); need_core; core finish --tiers "$(tiers)" -- "$@"
+    # The older full verifier entry point can settle exactly the checks it proved.
+    s=$(state); r=$(root); b=$s/board.json; need_core
+    if [ "$*" = "full verifier DONE" ] || { [ "${1:-}" = full ] && [ "${2:-}" = verifier ] && [ "${3:-}" = DONE ]; }; then
+      lock
+      core finish --tiers "$(tiers)" -- "$@"
+      reconcile_checks
+    else
+      core finish --tiers "$(tiers)" -- "$@"
+    fi
     ;;
   next)
     # Check, then git, then the state: when this is stopped in between, the item is still PENDING and `next` can be repeated.
@@ -1648,7 +1679,7 @@ EOT
     at=$(jq -r --arg id "$fid" '.items[]? | select(.id == $id) | .checkpoint.after // empty' "$s/backlog.json" 2>/dev/null || true)
     # landed by hand: `gate next` noted what it proved
     [ -n "$at" ] || at=$(jq -r '.feature.proved // empty' "$b"); [ -n "$at" ] || at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || echo HEAD)
-    at=$(git -C "$r" rev-parse "$at^{commit}")
+    at=$(git -C "$r" rev-parse -q --verify "$at^{commit}" || git -C "$r" rev-parse HEAD)
     left_checks; core close --met "$(met_lines "$at")" --deferred "$(deferred_at "$fid" "$at")" --landing "$at" ${opts[@]+"${opts[@]}"} -- "$@"; show_waiting
     ;;
   handoff|feature|backlog)
@@ -1721,6 +1752,9 @@ EOT
         ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed. $way_out"
         case $n in ''|0*|*[!0-9]*) c="" ;; *) c=$(jq -cs --argjson n "$n" '.[$n - 1].check // empty' <<<"$w") ;; esac   # as JSON
         [ -n "$c" ] || die "no deferred check $n; see: lbo.sh deferred"
+        if jq -e --argjson check "$c" 'any(.items[]; .status == "PARTIAL" and any(.missing[]?; .deferred.check == $check))' "$s/backlog.json" >/dev/null; then
+          die "this check still decides acceptance for a PARTIAL item; verify it with lbo.sh batch or undo its landing"
+        fi
         core decide --by person -- full-drop "Leave out the deferred check $c?" "APPROVE" "$why"
         no_longer_deferred ".check == $c" "dropped by the person: $why"; exit ;;
       *) die "usage: lbo.sh deferred [drop <n> \"<why>\"]" ;;
@@ -1907,7 +1941,7 @@ EOF
     name=$(printf %s "$name" | tr -c 'A-Za-z0-9._-' '_'); [ -z "$fid" ] || name=${name#"$fid"-}
     # The change is in a worktree: a check called from another folder, such as the main checkout, would test other code.
     dir=$(exec_folder "$s" "$fid"); [ -z "$dir" ] || { echo "exec: running in $dir, not in $(pwd -P)"; cd "$dir"; }
-    cmd=$*; key=$(printf %s "$cmd" | cksum | cut -d' ' -f1); here=$(pwd -P); m=${LBO_MIN_S:-60}   # seconds per "minute" (tests shorten it)
+    cmd=$*; key=$(printf %s "$cmd" | cksum | cut -d' ' -f1); here=$(pwd -P); prefix=$(git rev-parse --show-prefix 2>/dev/null || true); m=${LBO_MIN_S:-60}   # seconds per "minute" (tests shorten it)
     hist=$s/logs/durations.json; runs=$s/logs/runs.jsonl; mkdir -p "$s/logs"; [ -f "$hist" ] || echo '{}' > "$hist"
     usual=$(jq -r --arg k "$key" '.[$k] // empty' "$hist")
     [ -n "$quiet" ] || quiet=$(jq -r '.check_quiet_min // 5' "$CFG")
@@ -1962,8 +1996,8 @@ EOT
       # The list can have thousands of files: too long for an argument.
       jq -cn --rawfile made <(printf %s "$did") --arg c "$here" --arg name "$name" --argjson i "$i" --argjson start "$start" --argjson secs "$secs" --argjson rc "$rc" \
         --arg req "$fid" --arg cmd "$cmd" --arg log "$log" --arg at "$at" --arg tree "$tree" --argjson unsaved "$unsaved" \
-        --arg invocation "$invocation" --argjson repeat "$n" \
-        '{cwd: $c, name: $name, invocation: $invocation, repeat: $repeat, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
+        --arg invocation "$invocation" --argjson repeat "$n" --arg prefix "$prefix" \
+        '{cwd: $c, prefix: $prefix, name: $name, invocation: $invocation, repeat: $repeat, i: $i, start: $start, secs: $secs, rc: $rc, req: $req, cmd: $cmd, commit: $at, tree: $tree, unsaved: $unsaved, log: $log} + if $made == "" then {} else {made: ($made | split("\n"))} end' >> "$runs"
       if [ "$rc" -eq 0 ]; then jq --arg k "$key" --argjson v "$secs" '.[$k] = $v' "$hist" > "$hist.tmp.$$" && mv "$hist.tmp.$$" "$hist"; fi
       echo "RUN $i/$n EXIT $rc  $(mins "$secs")  log: $log"
       [ "$rc" -eq 0 ] || break; i=$((i + 1))
@@ -2023,7 +2057,7 @@ EOT
         DOCS)   echo "  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)" ;;
         LAND)   echo "  do: what is listed as missing, if anything; then land mode '$(jq -r '.feature.land // "manual"' "$b")':"
                 echo "      manual: report lbo/$fid/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash \"$fid: <title>\""
-                x=""; ! must_prove || x=$(unproven); [ -z "$x" ] || printf '  missing before it can land:\n%s\n' "$x" ;;
+                x=""; ! must_prove || x=$(proof_tip=$(landing_tip) unproven); [ -z "$x" ] || printf '  missing before it can land:\n%s\n' "$x" ;;
         CLOSED) [ "$(jq -r '.tasks | length' "$b")" -gt 0 ] || { echo "  closed: nothing left to do here; lbo.sh status shows what is next"; return 0; }
                 echo "  do: lbo.sh close '{\"quota_pct\": <n>, \"blocked\": <n>, \"human_stops\": <n>, \"sessions\": <n>}'   (archives the tasks, marks the item DONE)"
                 echo "      then show lbo.sh status, which lists requests waiting for add"
@@ -2038,15 +2072,15 @@ EOT
           recipe "$cur"; [ -z "$next" ] || echo "  when $cur is done: lbo.sh gate next   (moves to $next)" ;;
       next)
         [ -n "$next" ] || die "the requirement is already CLOSED"
+        at=""
         if [ "$cur" = LAND ]; then
           finish_landing_first "$fid"
-          if must_prove; then   # `manual` landing, or `land` had nothing to do; without a branch there is nothing to prove
-            prove "$fid cannot leave LAND"
-            at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)   # merged, and its branch deleted
+          at=$(landing_tip)
+          if must_prove; then
+            proof_tip=$at prove "$fid cannot leave LAND"
             record_deferred "$at"; ! git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration" >/dev/null || proof_note "$at"
           fi
         fi
-        at=""; [ "$cur" != LAND ] || at=$(git -C "$r" rev-parse -q --verify "refs/heads/lbo/$fid/integration^{commit}" || git -C "$r" rev-parse HEAD)
         core gate --proved "$at" -- to "$next"; recipe "$next"
         ;;
       skip)
@@ -2144,7 +2178,7 @@ EOT
     if [ -n "$after" ]; then after_landing "$fid" "$after"; all_landed; echo "$fid has landed already, at $after; go on with: lbo.sh gate next"; exit 0; fi
     landing "$fid" || rc=$?
     case $rc in
-      0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; after_landing "$fid" "$after"
+      0) tip=$(landed_tip "$fid"); tag "$after"; record_deferred "$after"; core landed --before "$before" --after "$after" --branch "$on" --mode "$how" -- "$fid"; reconcile_checks; after_landing "$fid" "$after"
          echo "finished an interrupted landing: $fid is on $on at $after (not pushed); undo with: lbo.sh rollback $fid"; all_landed; exit 0 ;;
       2) die "a landing of $fid on $on was interrupted, and $on has moved since. Look at: git show $after
   If that is $fid (a hook may have changed it), it has landed: go on with lbo.sh gate next. There is no checkpoint, so rollback will not work.
@@ -2192,6 +2226,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     stop_at moved
     record_deferred "$after"; stop_at deferred
     core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
+    reconcile_checks
     after_landing "$fid" "$after"; stop_at cleaned
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
     proof_note "$after"; agent_note

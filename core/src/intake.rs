@@ -629,6 +629,7 @@ fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>
     let store = Store::open(folders)?;
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     let mut changed = false;
+    let mut completed = Vec::new();
     for item in backlog.items.iter_mut().filter(|item| item.status == Some(ItemStatus::Partial)) {
         let Some(covered) = covered.get(&item.id) else { continue };
         let before = item.missing.len();
@@ -637,9 +638,15 @@ fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>
         changed = true;
         if item.missing.is_empty() {
             item.status = Some(ItemStatus::Done);
+            completed.push(item.id.clone());
             let _ = writeln!(out, "{} is DONE: all deferred checks passed", item.id);
         } else {
             let _ = writeln!(out, "{} stays PARTIAL: {} other criteria or checks remain", item.id, item.missing.len());
+        }
+    }
+    for id in completed {
+        if let Some(other) = backlog.complete_predecessor(&id) {
+            let _ = writeln!(out, "{other} is DONE now: {id} completes it");
         }
     }
     if changed { store.save(Change::default().json(folders.backlog(), &backlog)?)?; }

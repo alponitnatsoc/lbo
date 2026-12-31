@@ -73,4 +73,27 @@ if "$L" flow > "$T/conflict" 2>&1; then echo "FAIL: conflicting work landed"; ex
 grep -q 'merge lbo/D/Q into integration manually' "$T/conflict"
 test "$(git -C "$S/wt/_int" show HEAD:src)" = p
 test "$(git show HEAD:src)" = two
-echo "ok   controller, deferred acceptance, dependency safety and conflict recovery"
+"$L" park "conflict retained"
+"$L" backlog project '{"land":"manual"}'
+"$L" backlog import '[{"id":"E","title":"manual landing","writes":["src","sub/**"],"checks":["grep -q good src"]}]'
+"$L" next E
+"$L" tasks '[{"id":"T","title":"manual checks","wt":"_int","writes":["src","sub/**"]}]'
+"$L" flow
+mkdir -p "$S/wt/_int/sub"
+printf 'good\n' > "$S/wt/_int/src"; cp "$S/wt/_int/src" "$S/wt/_int/sub/src"
+"$L" commit T "good change"; "$L" finish T DONE; "$L" flow
+git merge -q --no-ff --no-commit lbo/E/integration
+printf 'bad\n' > src
+git add src; git commit -qm 'manual resolution'
+git worktree add -q --detach "$S/build-verify.fixture" HEAD
+(cd "$S/build-verify.fixture/sub" && "$L" exec misleading 'grep -q good src')
+git worktree remove "$S/build-verify.fixture"
+if "$L" gate next > "$T/stale-proof" 2>&1; then
+  echo "FAIL: stale or subdirectory proof cleared a manual landing"; exit 1
+fi
+grep -q 'checks that have not passed' "$T/stale-proof"
+if "$L" verify; then echo "FAIL: verified old integration instead of manual merge"; exit 1; fi
+printf 'good\n' > src; git add src; git commit -qm 'fix manual resolution'
+"$L" flow
+jq -e '.items[] | select(.id=="E") | .status=="DONE"' "$S/backlog.json" >/dev/null
+echo "ok   controller, deferred acceptance, dependency safety, conflict recovery and manual proof"
