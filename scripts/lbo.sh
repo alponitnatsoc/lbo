@@ -36,11 +36,13 @@
 #   lbo.sh recover [--check]    put work whose session ended (or went silent) back: PAUSED if it left commits, else READY
 #   lbo.sh stale [minutes]      running tasks and steps with no commit, file change or check past the limit
 #   lbo.sh watch                one line per running check: elapsed vs usual, last output, tests passed and failed
-#   lbo.sh diffcheck <task>     check the task branch only changed its Allowed Write Paths
+#   lbo.sh diffcheck <task|_int>   check that a parallel task's branch only changed its Allowed Write Paths
+#                               _int: for serial tasks and the whole requirement; an unknown branch is an error
 #   lbo.sh commit <task> "<message>"   commit a running task's work on its branch: only files inside its Allowed Write Paths
 #   lbo.sh testdiff [task|all]  lines removed or changed in existing tests (last commit, a task, or all)
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
+#                               called from outside the requirement's worktrees, it runs in the one in use or refuses
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
 #   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE
 #   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint
@@ -259,6 +261,30 @@ live_runs() {
       '[$st, .name, ($now - .start), (.usual // ""), .max, ($now - $m), .cwd, .log, .pg] | map(tostring) | join("\u001f")' "$rf"
     [ "$st" != GONE ] || rm -f "$rf"
   done
+}
+
+exec_folder() {   # $1 = state dir, $2 = requirement on the board: where `exec` must run instead of here; empty = here
+  local b=$1/board.json wt used n list="" sub
+  [ -n "$2" ] || return 0
+  wt=$(cd "$1/wt" && pwd -P); case $(pwd -P)/ in "$wt"/*) return 0 ;; esac
+  # closed: the board still names it until the next one starts
+  if jq -e '.feature.gate == "CLOSED" and (.tasks | length) == 0' "$b" >/dev/null; then return 0; fi
+  # A running task works in its worktree; a running step in _int, as its brief says, unless its role has no worktree.
+  used=$(jq -r '[(.tasks[] | select(.status == "IN_PROGRESS") | .wt // .id),
+    ((.steps // [])[] | select(.role as $x | ["architect", "analyst", "decider"] | index($x) | not) | "_int")]
+    | unique | if length == 0 then "_int" else .[] end' "$b") || exit 1
+  if [ "$(printf '%s\n' "$used" | wc -l)" -gt 1 ]; then
+    while IFS= read -r n; do list="$list
+  $wt/$n"; done <<<"$used"
+    die "no check was run: work is running in several worktrees, and $(pwd -P) is not one of them. Call exec from inside the right one:$list"
+  fi
+  if [ ! -e "$wt/$used/.git" ]; then
+    # `land` removes the worktrees, and then the checkout has the change
+    if jq -e --arg id "$2" 'any(.items[]?; .id == $id and .checkpoint != null)' "$(backlog_file "$1")" >/dev/null; then return 0; fi
+    die "no check was run: $2 has no worktree $used yet, and $(pwd -P) does not have its change. Create it first: lbo.sh wt $used"
+  fi
+  sub=$(git rev-parse --show-prefix 2>/dev/null) || sub=""; sub=${sub%/}
+  if [ -n "$sub" ] && [ -d "$wt/$used/$sub" ]; then echo "$wt/$used/$sub"; else echo "$wt/$used"; fi
 }
 
 place() {   # $1 = file: create it from standard input unless it is there; never half-written, never over another's
@@ -954,13 +980,15 @@ EOF
         echo "Task row: $row"
       fi
       echo "Graph lookups (cheaper than grep or reading files): $SKILL_DIR/scripts/lbo.sh g def NAME | callers NAME | importers FILE | outline FILE | tests NAME | affected NAME"
-      echo "Diffcheck command: $SKILL_DIR/scripts/lbo.sh diffcheck <task-id|_int>   (run from $r)"
+      dc=_int; case $role in merger) dc="<task-id>" ;; worker) [ "$wtn" = _int ] || dc=$id ;; esac
+      echo "Diffcheck command: $SKILL_DIR/scripts/lbo.sh diffcheck $dc   (run from $r)"
       echo "Call commands by the exact paths in this brief: never through ~ or a variable. A headless run can approve nothing else, git included."
       case $role in worker|docs) if [ -n "$row" ]; then
         echo "Commit command (only the Allowed Write Paths, on the branch above): $SKILL_DIR/scripts/lbo.sh commit $id '<message>'"
         echo "Work already committed in this requirement: $SKILL_DIR/scripts/lbo.sh diff writes it to a file and prints the path"
       fi ;; esac
       echo "Exec command (run every check with it, from inside the worktree): $SKILL_DIR/scripts/lbo.sh exec <log-name> '<command>'"
+      echo "  Called from another folder, it runs in the worktree in use and says so, or it refuses: then no check was run, which is neither PASS nor FAIL."
       echo "  It saves the full log and prints EXIT with the command's real exit code. One run is the rule."
       case $role in
         verifier) echo "  Use -n 2 (two passes in a row) only where the requirement text asks for two runs, or for a command that failed intermittently in this requirement." ;;
@@ -1171,6 +1199,8 @@ EOF
     for x in "$n" "${max:-1}" "${quiet:-1}"; do case $x in ''|0|*[!0-9]*) die "$u" ;; esac; done
     s=$(state); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); i=1; rc=0
     name=$(printf %s "$name" | tr -c 'A-Za-z0-9._-' '_'); [ -z "$fid" ] || name=${name#"$fid"-}
+    # The change is in a worktree: a check called from another folder, such as the main checkout, would test other code.
+    dir=$(exec_folder "$s" "$fid"); [ -z "$dir" ] || { echo "exec: running in $dir, not in $(pwd -P)"; cd "$dir"; }
     cmd=$*; key=$(printf %s "$cmd" | cksum | cut -d' ' -f1); here=$(pwd -P); m=${LBO_MIN_S:-60}   # seconds per "minute" (tests shorten it)
     hist=$s/logs/durations.json; runs=$s/logs/runs.jsonl; mkdir -p "$s/logs"; [ -f "$hist" ] || echo '{}' > "$hist"
     usual=$(jq -r --arg k "$key" '.[$k] // empty' "$hist")
@@ -1299,21 +1329,30 @@ EOT
     ;;
   diffcheck)
     id=${1:?usage: lbo.sh diffcheck <task|_int>}; s=$(state); r=$(root); b=$s/board.json
-    fid=$(jq -r '.feature.id' "$b"); bad=0; n=0
+    fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
+    bad=0; n=0; from=lbo/$fid/integration; to=lbo/$fid/$id
     [ -d "$s/wt/$id" ] && [ -n "$(git -C "$s/wt/$id" status --porcelain)" ] && echo "WARNING: uncommitted changes in $s/wt/$id"
     if [ "$id" = _int ]; then   # whole requirement: everything on integration since the base
-      range="$(jq -r '.feature.base' "$b")...lbo/$fid/integration"
+      to=$from; from=$(jq -r '.feature.base // empty' "$b"); [ -n "$from" ] || die "$fid has no base commit on the board; nothing was checked"
       pats=$(jq -r 'if ((.feature.writes // []) | length) > 0 then .feature.writes[] else .tasks[].writes[] end' "$b")
     else
-      range="lbo/$fid/integration...lbo/$fid/$id"
+      if jq -e --arg id "$id" 'any(.tasks[]; .id == $id and .wt == "_int")' "$b" >/dev/null; then
+        die "$id is a serial task: it has no branch of its own, its work is on $from. Use: lbo.sh diffcheck _int"
+      fi
       pats=$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .writes[]' "$b")
     fi
+    # git's error would look like "no file was changed"
+    for x in "$from" "$to"; do
+      git -C "$r" rev-parse -q --verify "$x^{commit}" >/dev/null ||
+        die "no branch or commit $x; usage: lbo.sh diffcheck <task|_int>   (_int: serial tasks and the whole requirement)"
+    done
+    changed=$(git -C "$r" diff --name-only "$from...$to") || die "git could not compare $from with $to; nothing was checked"
     while IFS= read -r file; do
       [ -n "$file" ] || continue; n=$((n + 1)); ok=0
       in_paths "$file" "$pats" && ok=1
       [ "$ok" -eq 1 ] || { echo "OUTSIDE: $file"; bad=1; }
     done <<EOF
-$(git -C "$r" diff --name-only "$range")
+$changed
 EOF
     [ "$bad" -eq 0 ] && echo "OK: $n files, all inside Allowed Write Paths" || exit 1
     ;;

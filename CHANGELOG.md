@@ -68,6 +68,16 @@ state loads as it is, and no file moves.
   check. What lbo may not ask about now counts as running.
 - **`testdiff _int`, the check for weakened tests after each serial task, always answered "none".** It looked for a branch that
   does not exist. `testdiff all`, before landing, did find them. A task without a branch is now refused too, instead of "none".
+- **`exec` ran a check in whatever folder it was called from.** In a real run three gate Verifiers called it from the main checkout,
+  which does not have the change: one check passed on the old code, and one false failure parked a good requirement. While a
+  requirement is active, `exec` called from outside its worktrees now runs in the worktree in use (the running task's, else `_int`)
+  and prints which. With several in use, or none yet, it refuses and runs nothing.
+- **`diffcheck` answered `OK: 0 files` for a branch that does not exist.** In the same run `diffcheck R22`, with the requirement's
+  id, passed that way after a git error. An unknown branch or base, or a comparison git cannot make, is now an error, and for a
+  serial task the message names `diffcheck _int`. Briefs now give each role the exact form to use.
+- **A check longer than 10 minutes could not finish in `lbo-loop claude`**, because `claude -p` stops background work 10 minutes after
+  its last turn. In the same run the interface tests, about 11 minutes, were cut off and the next session began `VERIFY` again. The
+  loop now sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to the session's own time limit, unless you have set it.
 - `lbo-loop codex` could not make a worktree or commit, because Codex's sandbox keeps `.git` read-only. It now gives the
   session the repository's git folder. That includes `.git/hooks` and `.git/config`; see `docs/unattended.md`.
 - Two loops waiting on one account: the second to wake waited again and then cleared what the first had recorded in the quota

@@ -16,6 +16,10 @@ its task shows no activity for `stale_minutes`, or when it passes `iteration_tim
 check that hangs inside it is stopped sooner by `exec` itself. The
 next session recovers the task.
 
+Claude Code by itself stops background work 10 minutes after a session's last turn, which would cut off a longer test run.
+The driver raises that to the session's own limit, `iteration_timeout_min`. To choose another value, set
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (milliseconds) before you start it.
+
 Several loops can share one account, each in its own project. When the window has reset, the first to wake starts the
 new one; the others go on without waiting again and keep what the first has recorded since.
 

@@ -468,6 +468,58 @@ t_testdiff_int() {   # serial work is checked with `testdiff _int`: until 0.9.0 
   put "$i" src/a.x b code; ok testdiff _int; says "none"
   no "no branch lbo/R01/T9" testdiff T9
 }
+t_exec_folder() {   # a check tests the change: called in the main checkout, `exec` goes to the worktree or refuses
+  local w runs main; fresh; main=$(pwd -P); mkdir sub; : > sub/x; git add sub; git commit -qm sub; w=$S/wt; runs=$S/logs/runs.jsonl
+  ran_in() { same "$1" "$(cat "$S/logs/R01-$2.log" 2>/dev/null)" "folder of the check $2"; same "$1" "$(tail -1 "$runs" | jq -r .cwd)" "folder recorded for $2"; }
+  ok exec none 'pwd -P'; same "$main" "$(cat "$S/logs/none.log")" "folder with no requirement"; rm "$runs"
+  ok backlog import "$ITEMS"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","writes":["src/a.x"]},{"id":"T2","title":"b","role":"worker","writes":["src/b.x"]},{"id":"S1","title":"c","role":"worker","writes":["src/c.x"],"wt":"_int"}]'
+  no "no worktree _int yet" exec early 'pwd -P'; ok start T1; no "lbo.sh wt T1" exec early 'pwd -P'; gone_from "$runs"; gone_from "$S/logs/R01-early.log"
+  ok finish T1 PAUSED; ok wt _int; ok wt T1; ok wt T2
+  # at the gate; the record that watch and stale read has the same folder
+  ok start gate verifier; ok exec gate "pwd -P; sleep 1; jq -r .cwd '$S/logs/R01-gate.log.run' >&2"; says "running in $w/_int, not in $main"; same "$w/_int $w/_int" "$(xargs < "$S/logs/R01-gate.log")" "folder at the gate, and in the running record"
+  no "" exec gate-fails false; cd sub; ok exec sub 'pwd -P'; ran_in "$w/_int/sub" sub; cd ..; mkdir -p new; cd new; ok exec new 'pwd -P'; ran_in "$w/_int" new; cd ..
+  # one running task: its worktree, and its check limit counts; with a step in _int as well, there are two
+  ok start T1; no "$w/_int" exec both 'pwd -P'; ok finish gate verifier DONE; ok start R02 analyst; ok exec one 'pwd -P'; ran_in "$w/T1" one
+  edit ../../config.json '.check_runs_max = 1'; no "check run limit reached for T1" exec again 'pwd -P'; edit ../../config.json 'del(.check_runs_max)'
+  # two: refused from outside, unchanged from inside, also in the worktree of neither
+  ok start T2; no "$w/T2" exec two 'pwd -P'; says "$w/T1"; gone_from "$S/logs/R01-two.log"
+  for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
+  ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
+  # landed: the worktrees are gone and the checkout has the change; closed: there is no active requirement
+  put "$w/_int" src/a.x a change; ok land ff; ok exec landed 'pwd -P; cat src/a.x >&2'; same "$main a" "$(xargs < "$S/logs/R01-landed.log")" "folder after landing"
+  edit board.json '.feature.gate = "CLOSED"'; ok finish R02 analyst DONE; ok close; edit backlog.json 'del(.items[].checkpoint)'; ok exec closed 'pwd -P'; ran_in "$main" closed
+}
+t_diffcheck_unknown() {   # a comparison that git cannot make is an error, not "OK: 0 files"
+  two_tasks; put "$S/wt/T1" src/a.x more t1; ok diffcheck T1; says "OK: 1 files"; ok diffcheck _int; says "OK: 2 files"
+  no "no branch or commit lbo/R01/R01;" diffcheck R01; no "no branch or commit lbo/R01/T9;" diffcheck T9
+  edit board.json '.tasks[0].wt = "_int"'; no "Use: lbo.sh diffcheck _int" diffcheck T1; says "serial task"
+  edit board.json '.feature.base = "0123456789012345678901234567890123456789"'; no "no branch or commit 0123" diffcheck _int
+  edit board.json '.feature.base = ""'; no "no base commit" diffcheck _int
+  git -C "$S/wt/T2" checkout -q --orphan apart; git -C "$S/wt/T2" commit -qm apart; git branch -f lbo/R01/T3 apart; no "git could not compare" diffcheck T3
+  working; no "no branch or commit lbo/R01/integration;" diffcheck _int; fresh; no "no active feature" diffcheck _int
+}
+t_diffcheck_brief() {   # a brief gives the form that works for its role and task
+  working; edit board.json '.tasks[1].wt = "_int"'; local x
+  for x in "T1 worker:T1" "T2 worker:_int" "gate verifier:_int" "gate merger:<task-id>"; do
+    # shellcheck disable=SC2086
+    checks=$((checks + 1)); grep -q "^Diffcheck command: .* diffcheck ${x#*:}   (run from" "$("$L" brief ${x%:*})" || fail "the brief of ${x%:*} should say diffcheck ${x#*:}"
+  done
+}
+t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
+  fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "%s/wait"\n"%s" loop done finished\n' "$T" "$L" | tee "$T/bin/claude" > "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+  session() {   # $1 = runtime, the rest = variables for loop.sh; what the session saw is in $T/wait
+    local runtime=$1; shift; rm -f "$T/wait"; ok loop run again
+    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
+    cat "$T/wait" 2>/dev/null
+  }
+  mkdir -p "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
+  same 5400000 "$(session claude)" "the wait with the default limit"
+  same 7000000 "$(session claude LBO_TIMEOUT_S=7000)" "the wait with another limit"
+  same 9 "$(session claude CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=9)" "the wait the person set"
+  same unset "$(session codex)" "the wait in a Codex session"
+}
 t_loop_codex_git() {   # Codex keeps .git read-only unless it is named: without it no session can commit
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"
   # shellcheck disable=SC2016

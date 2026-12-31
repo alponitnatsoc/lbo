@@ -42,8 +42,8 @@ question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
   last by the Merger. Workers request changes to them in their reply instead of making them.
 - Each parallel task gets its own worktree and branch: `lbo.sh wt <id>` (no `"wt": "_int"` in the
   row). Do not use the runtime's built-in worktree isolation, which puts worktrees in the repo.
-- `lbo.sh diffcheck <id>` fails if the task branch changed anything outside its `writes`. A
-  failing task is not merged.
+- `lbo.sh diffcheck <id>` fails if the task branch changed anything outside its `writes`, or does
+  not exist. A failing task is not merged.
 - Dispatch up to `max_parallel` tasks whose estimates together fit the quota headroom, each
   after its own `lbo.sh start <id>`. A task `start` refuses overlaps a running one: run it later.
 

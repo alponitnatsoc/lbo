@@ -75,7 +75,11 @@ on_wait() {  # sleep until the usage window resets, then go on; another loop on 
 run_once() (   # subshell, so exec replaces it and not the loop
   [ -n "${LBO_CMD:-}" ] && exec $LBO_CMD "$PROMPT"
   case $RUNTIME in
-    claude) exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
+    claude)
+      # `claude -p` stops what still runs in the background 10 minutes after its last turn, so a longer check never
+      # finished. A session that hangs is stopped by `watch` below, at the same limit or when `stale` reports it.
+      export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-$((TIMEOUT * 1000))}"
+      exec claude -p "$PROMPT" --add-dir "$LBO_HOME" $CLAUDE_FLAGS "${CLAUDE_CLOSED[@]}" ;;
     codex) exec codex exec --add-dir "$LBO_HOME" --add-dir "$GIT_DIR_SHARED" $CODEX_FLAGS "${CODEX_CLOSED[@]}" "$PROMPT" ;;
   esac
 )

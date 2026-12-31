@@ -49,7 +49,7 @@ flowchart TD
     CL -.->|"unattended: next requirement"| B
 ```
 
-<!-- docs-checked: 989314309 -->
+<!-- docs-checked: 1924455406 -->
 
 Not every box runs, and dotted lines are the exceptions. The Test Validator, Diagnostician, reviewers and Docs are optional roles:
 the size and tags of the requirement decide which ones run, and you can switch any of them.
@@ -64,7 +64,8 @@ A small item is one Worker task and the Verifier.
 The closing steps run in a fixed order that the script keeps (`lbo.sh gate`), so none is passed
 by silently. Every check runs through `lbo.sh exec`, which records the command's real exit
 code and stops a check that goes quiet for 5 minutes or runs past twice its usual time, so a
-hung test costs minutes instead of an hour. Three rules protect the tests themselves: a check
+hung test costs minutes instead of an hour. It runs the check in the worktree that has the change, not
+in your checkout. Three rules protect the tests themselves: a check
 that fails and then passes unchanged counts as a failure; an existing test line is removed or changed only with your yes; and when
 a diagnosis places the cause in the product, the product is fixed or the decision comes to
 you, never just the test. The project's rules are in every Worker's and Diagnostician's brief,

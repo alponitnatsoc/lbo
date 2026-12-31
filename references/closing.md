@@ -48,8 +48,10 @@ file under `findings/`; the reply is 10 lines or fewer.
 ## Running checks
 
 Every check, by any role, runs through `lbo.sh exec <log-name> '<command>'` from inside the
-worktree. It saves the log as `logs/<requirement>-<log-name>.log` and returns the command's own
-exit code, so a pipe or an echo after the command cannot report a failure as a pass. The result
+worktree. Called from another folder, it runs in the worktree in use (the running task's, else
+`_int`) and prints which. When several are in use, or there is none yet, it refuses: no check was
+run, which is neither a pass nor a failure. It saves the log as
+`logs/<requirement>-<log-name>.log` and returns the command's own exit code, so a pipe or an echo after the command cannot report a failure as a pass. The result
 you record is its `EXIT` line. One run is the rule. `-n 2` (two passes in a row) is only for a
 command that failed intermittently: in the fix task made from that failure, and at `VERIFY` for
 that command. `exec` refuses `-n` in a task that is not a fix task. A requirement text that asks

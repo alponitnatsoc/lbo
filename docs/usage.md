@@ -52,9 +52,9 @@ The agent runs these for you; all of them also work by hand. Commands that chang
 | `recover` | Put work whose session ended or went silent back on the board: `PAUSED` with its commits to verify, or `READY`; runs at every start-up (`--check` only reports) |
 | `start`, `finish`, `stale` | Mark a task or role step running; record its outcome (refuses `DONE` while its check still runs) and correct the estimates when it is given the quota used; list running work with no activity |
 | `handoff <task> <JSON>` | Store what a stopped agent left for the next one |
-| `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now |
+| `exec`, `watch` | Run a check, save its log, return its real exit code, and stop it when it goes quiet or runs too long; show the checks running now. While a requirement is active, `exec` called outside its worktrees, for instance in your checkout, runs in the worktree in use and says so; it refuses when there is none yet or several are in use |
 | `commit` | Commit a running task's work on its branch, only the files it is allowed to change; agents use it instead of `git` |
-| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files; list changed lines in existing tests; write the requirement's diff for a reviewer |
+| `diffcheck`, `testdiff`, `diff` | Reject changes outside the allowed files (`diffcheck <task>` for a parallel task, `diffcheck _int` for serial tasks and the whole requirement; an unknown branch is an error); list changed lines in existing tests; write the requirement's diff for a reviewer |
 | `gate` | The closing step a requirement is on and the commands for it |
 | `close [JSON]` | Close the active requirement at `CLOSED`: archive its tasks, record the result (count of tasks, retries and fix rounds, plus the figures given), mark it `DONE` |
 | `land`, `clean` | Merge a finished requirement locally (never pushes) and tag a checkpoint `lbo/<id>`; remove its worktrees |

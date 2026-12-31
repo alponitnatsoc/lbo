@@ -119,7 +119,7 @@ Other keys in the same file:
 | `check_quiet_min` | 5 | `lbo.sh exec` stops a check that prints nothing for this long (exit 124, `TIMEOUT`) |
 | `check_max_min` | 30 | `lbo.sh exec` stops a check that runs longer than this; once a command has passed, the limit is twice its last passing time (at least 5) |
 | `check_runs_max` | 6 | Check runs allowed per task; `exec` refuses more and the Worker hands off |
-| `iteration_timeout_min` | 90 | `loop.sh` stops a headless session that runs longer than this |
+| `iteration_timeout_min` | 90 | `loop.sh` stops a headless session that runs longer than this; a Claude Code session also waits this long for a check in the background |
 | `models`, `turns`, `roles` | see the template | Model per tier, turn limits, and when each optional role runs |
 
 Run `lbo setup` again after changing model names or roles. How finished work lands
