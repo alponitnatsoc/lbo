@@ -194,8 +194,12 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     let now = Seconds::now();
     let mut books = Books::read(folders, now)?;
     refuse_running_checks(folders, &books.board, id, role, &status, now)?;
+    let label = role.map_or(id.to_string(), |role| format!("{id}/{role}"));
+    // the ledger has the estimate; replace it with the measured figure when there is one. Work that ran across a reset
+    // opens the next window, also without a figure
+    let correction = quota::correction(&books.board, &label, &books.ledger, actual, now);
     let mut decision = None;
-    let est = match role {
+    match role {
         Some(role) => {
             let board = &mut books.board;
             let place = board.steps.iter().position(|step| step.id == id && step.role == role).ok_or_else(|| {
@@ -204,18 +208,15 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
             if role == "decider" && status == TaskStatus::Done {
                 decision = Some(decisions::from_decider(folders, board, id, now, out)?);
             }
-            let step = board.steps.remove(place);
+            board.steps.remove(place);
             if role == "architect" && status == TaskStatus::Done && let Some(task) = board.task_mut(id) {
                 task.arch_review = Some(true);
             }
-            amount(&step.est_pct).unwrap_or(0.0)
         }
         None => finish_task(&mut books.board, id, &status, actual, args)?,
-    };
-    // the ledger has the estimate; replace it with the measured figure when there is one. Work that ran across a reset
-    // opens the next window, also without a figure
-    let mut change = if actual.is_some() || books.ledger.is_carried_over() {
-        books.ledger.add(actual.map_or(0.0, |actual| actual - est), 0, now);
+    }
+    let mut change = if let Some(percent) = correction {
+        books.ledger.add(percent, 0, now);
         books.change(folders)?
     } else {
         Change::default().json(folders.board(), &books.board)?
@@ -224,12 +225,11 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         change = change.append(folders.decisions(), &[decision])?;
     }
     store.save(change)?;
-    let label = role.map_or(id.to_string(), |role| format!("{id}/{role}"));
     let _ = writeln!(out, "{label} {}", name(&status));
     Ok(())
 }
 
-fn finish_task(board: &mut Board, id: &str, status: &TaskStatus, actual: Option<f64>, args: &Args) -> Result<f64, Failure> {
+fn finish_task(board: &mut Board, id: &str, status: &TaskStatus, actual: Option<f64>, args: &Args) -> Result<(), Failure> {
     let task = board.task_mut(id).ok_or_else(|| Failure::new(1, format!("no task {id} on the board")))?;
     if !task.is_running() {
         return Err(Failure::new(1, format!("{id} is {}, not IN_PROGRESS; a task must be started (lbo.sh start {id}) before it is dispatched", name(&task.status))));
@@ -246,7 +246,7 @@ fn finish_task(board: &mut Board, id: &str, status: &TaskStatus, actual: Option<
     if actual.is_some() || *status != TaskStatus::Ready {
         calibration::record(board, id, tier, files, est, actual);
     }
-    Ok(est)
+    Ok(())
 }
 
 /// A check still running where this work happens means its agent has not really finished: refuse DONE, warn otherwise.

@@ -1,10 +1,13 @@
 //! Whether one more agent may run: the free part of the usage window, and the number of agents at once. Nothing here
 //! changes a file.
 
+use std::path::{Path, PathBuf};
+
 use crate::Failure;
 use crate::folders::Folders;
 use crate::ledger::{Config, Ledger, Reading, Runtime, WINDOW};
 use crate::model::{self, Backlog, Board, Gate, amount};
+use crate::process::is_gone;
 use crate::store::BUSY;
 use crate::time::{Minutes, Seconds};
 
@@ -17,18 +20,51 @@ const IF_ENDED: &str = "If its agent has replied or is gone: lbo.sh finish <id> 
 struct Running {
     label: String,
     est: f64,
+    started: Option<Seconds>,
+    owner: Option<String>,
+}
+
+impl Running {
+    /// Whether it may still use the account. A row stays on the board when its session is killed or its repository deleted, and
+    /// must not take room from every later window. It stops counting when the session has ended, or began longer ago than a
+    /// window lasts. `at` is the moment asked about.
+    fn is_live(&self, at: Seconds) -> bool {
+        let is_recent = self.started.is_some_and(|started| at.since(started) < Seconds(WINDOW));
+        is_recent && !self.owner.as_deref().and_then(|owner| owner.split('|').next()).is_some_and(is_gone)
+    }
 }
 
 fn running(board: &Board) -> Vec<Running> {
     let tasks = board.tasks.iter().filter(|task| task.is_running()).map(|task| Running {
         label: task.id.clone(),
         est: amount(&task.est_pct).unwrap_or(0.0),
+        started: task.started(),
+        owner: task.owner.clone(),
     });
     let steps = board.steps.iter().map(|step| Running {
         label: format!("{}/{}", step.id, step.role),
         est: amount(&step.est_pct).unwrap_or(0.0),
+        started: step.started(),
+        owner: step.owner.clone(),
     });
     tasks.chain(steps).collect()
+}
+
+/// How the measured figure of work that ends now changes the ledger; None when it does not belong to the window that is open.
+/// Live work is in the ledger with its estimate, which the figure replaces. Of other work a figure of the person may have what
+/// it used already, so nothing is taken off for it.
+pub fn correction(board: &Board, label: &str, ledger: &Ledger, actual: Option<f64>, now: Seconds) -> Option<f64> {
+    let work = running(board).into_iter().find(|work| work.label == label)?;
+    if work.is_live(now) {
+        return actual.map(|actual| actual - work.est).or(ledger.is_carried_over().then_some(0.0));
+    }
+    let more = actual.map(|actual| (actual - work.est).max(0.0));
+    let was_carried_over = work.is_live(carried_from(ledger.last_reset(), now));
+    let Some(end) = ledger.window_end() else {
+        return was_carried_over.then(|| more.unwrap_or(0.0));
+    };
+    let is_of_this_window = work.started.is_some_and(|started| started.0 >= end.0 - WINDOW);
+    if is_of_this_window || was_carried_over { more } else { actual }
 }
 
 fn labels(running: &[Running]) -> String {
@@ -72,12 +108,39 @@ pub fn is_closing_step(folders: &Folders, board: &Board, id: &str, role: &str) -
     Ok(!is_other_item)
 }
 
-/// The estimates of all running work on this runtime, in every project. A board that cannot be read is left out: its own
-/// commands report it.
-pub fn running_pct(folders: &Folders, runtime: &Runtime) -> f64 {
-    let boards = folders.every_board().into_iter().filter_map(|file| model::read::<Board>(&file).ok());
-    let on_runtime = boards.filter(|board| board.run.runtime.as_deref().unwrap_or("claude") == runtime.name());
-    on_runtime.flat_map(|board| running(&board)).map(|work| work.est).sum()
+/// The estimates of the work that a window begins with which follows this reset: it ran when the last one ended, and nothing
+/// says how much of it came after. One that began two windows ago can have no part in a window that is open now.
+pub fn carried_pct(folders: &Folders, runtime: &Runtime, reset: Seconds, now: Seconds) -> f64 {
+    running_pct(folders, runtime, carried_from(Some(reset), now))
+}
+
+fn carried_from(reset: Option<Seconds>, now: Seconds) -> Seconds {
+    Seconds(reset.map_or(f64::MIN, |reset| reset.0).max(now.0 - WINDOW))
+}
+
+/// The live work on this runtime, with the board it is on, in every project. A board that cannot be read is left out: its
+/// own commands report it.
+fn live_work(folders: &Folders, runtime: &Runtime, at: Seconds) -> Vec<(PathBuf, Vec<Running>)> {
+    let boards = folders.every_board().into_iter().filter_map(|file| model::read::<Board>(&file).ok().map(|board| (file, board)));
+    let on_runtime = boards.filter(|(_, board)| board.run.runtime.as_deref().unwrap_or("claude") == runtime.name());
+    let live = on_runtime.map(|(file, board)| (file, running(&board).into_iter().filter(|work| work.is_live(at)).collect::<Vec<_>>()));
+    live.filter(|(_, work)| !work.is_empty()).collect()
+}
+
+/// The sum of its estimates.
+pub fn running_pct(folders: &Folders, runtime: &Runtime, now: Seconds) -> f64 {
+    live_work(folders, runtime, now).iter().flat_map(|(_, work)| work).map(|work| work.est).sum()
+}
+
+/// `<project>: <its work>` for each other project, for the message.
+fn in_other_projects(folders: &Folders, runtime: &Runtime, now: Seconds) -> String {
+    let own = folders.board();
+    let others = live_work(folders, runtime, now).into_iter().filter(|(file, _)| *file != own);
+    let names = others.map(|(file, work)| {
+        let project = file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+        format!("{project}: {}", labels(&work))
+    });
+    names.collect::<Vec<_>>().join("; ")
 }
 
 /// What is used of the window that is open now, in percent, and how lbo knows. The rules are at `Ledger`.
@@ -91,7 +154,7 @@ pub struct Used {
 impl Used {
     pub fn read(folders: &Folders, runtime: &Runtime, ledger: &Ledger, now: Seconds) -> Result<Used, Failure> {
         let reading = Reading::read(folders, runtime)?;
-        let by_figure = reading.and_then(|reading| Used::by_figure(&reading, ledger, running_pct(folders, runtime), now));
+        let by_figure = reading.and_then(|reading| Used::by_figure(&reading, ledger, running_pct(folders, runtime, now), now));
         Ok(by_figure.unwrap_or_else(|| Used {
             pct: rounded(ledger.used()),
             source: "ledger of estimates, running work included".to_string(),
@@ -135,6 +198,7 @@ pub struct Quota {
     used: Used,
     /// What runs on this board, for the message.
     running: Vec<Running>,
+    elsewhere: String,
     reserve: f64,
     /// The person's own share. Nothing may use it, closing work included.
     keep: f64,
@@ -143,7 +207,13 @@ pub struct Quota {
 impl Quota {
     pub fn read(folders: &Folders, board: &Board, config: &Config, runtime: &Runtime, ledger: &Ledger, now: Seconds) -> Result<Quota, Failure> {
         let used = Used::read(folders, runtime, ledger, now)?;
-        Ok(Quota { used, running: running(board), reserve: config.reserve_pct.unwrap_or(10.0), keep: runtime.plan.keep_pct.unwrap_or(0.0) })
+        Ok(Quota {
+            used,
+            running: running(board),
+            elsewhere: in_other_projects(folders, runtime, now),
+            reserve: config.reserve_pct.unwrap_or(10.0),
+            keep: runtime.plan.keep_pct.unwrap_or(0.0),
+        })
     }
 
     pub fn used(&self) -> &Used {
@@ -170,12 +240,13 @@ impl Quota {
         }
         let Used { pct, source, .. } = &self.used;
         let hint = if self.running.is_empty() { String::new() } else { format!(" Running here: {}. {IF_ENDED}.", labels(&self.running)) };
+        let elsewhere = if self.elsewhere.is_empty() { String::new() } else { format!(" Running in other projects: {}.", self.elsewhere) };
         let reserve = if is_closing { "the reserve included".to_string() } else { format!("{}% is the reserve", self.reserve) };
         let reserve = if self.keep > 0.0 { format!("{reserve}, {}% is kept for the person", self.keep) } else { reserve };
         Err(Failure::new(
             BUSY,
             format!(
-                "{label} was not started: it needs {est}% and {free}% is free. Used: {pct}% ({source}); limit {limit}% ({reserve}).{hint} If the real figure is lower: lbo.sh usage <pct> [reset] (only a figure the person read from /usage or /status). Else a smaller slice, or lbo.sh loop wait"
+                "{label} was not started: it needs {est}% and {free}% is free. Used: {pct}% ({source}); limit {limit}% ({reserve}).{hint}{elsewhere} If the real figure is lower: lbo.sh usage <pct> [reset] (only a figure the person read from /usage or /status). Else a smaller slice, or lbo.sh loop wait"
             ),
         ))
     }

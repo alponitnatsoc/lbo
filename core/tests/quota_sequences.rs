@@ -41,6 +41,14 @@ struct Work {
     counts: f64,
     used: f64,
     runs: bool,
+    started: i64,
+}
+
+impl Work {
+    /// An agent works for a window at most. After that lbo takes its row for one that was left behind.
+    fn is_live(&self, now: i64) -> bool {
+        self.runs && now - self.started < WINDOW
+    }
 }
 
 /// How sure lbo can be of the window that is really open.
@@ -136,8 +144,9 @@ fn sequence(seed: u64) {
         };
         for account in &mut accounts {
             let mut uses: Vec<(i64, usize, f64)> = Vec::new();
-            for (n, work) in account.work.iter().enumerate().filter(|(_, work)| work.runs) {
-                uses.push((then + random.below(lbo.now - then + 1), n, (work.counts - work.used) * random.tenths(10)));
+            for (n, work) in account.work.iter().enumerate().filter(|(_, work)| work.is_live(then)) {
+                let last = lbo.now.min(work.started + WINDOW - 1);
+                uses.push((then + random.below(last - then + 1), n, (work.counts - work.used) * random.tenths(10)));
             }
             uses.sort_by_key(|(moment, ..)| *moment);
             for (n, percent) in uses.iter().map(|(_, n, percent)| (*n, *percent)) {
@@ -165,7 +174,7 @@ fn sequence(seed: u64) {
                     assert!(counted + est <= 90.0 + ROUNDING, "{}\nstarted with {counted}% used", lbo.log.join("\n"));
                     next_task[project] += 1;
                     account.consume(0.0, now);
-                    account.work.push(Work { project, id, counts: est, used: 0.0, runs: true });
+                    account.work.push(Work { project, id, counts: est, used: 0.0, runs: true, started: now });
                 } else {
                     let why = String::from_utf8_lossy(&started.stderr);
                     let is_right = started.status.code() == Some(75) && counted + est > 90.0 - ROUNDING;
@@ -186,15 +195,23 @@ fn sequence(seed: u64) {
                 if !account.work.iter().any(|work| work.runs && work.project == project) {
                     continue;
                 }
-                // An agent that reports back has used the account since the last reset.
-                account.consume(0.0, now);
+                // An agent that reports back has used the account since the last reset, unless it ended long ago.
+                if account.work.iter().find(|work| work.runs && work.project == project).is_some_and(|work| work.is_live(now)) {
+                    account.consume(0.0, now);
+                }
                 let Some(work) = account.work.iter_mut().find(|work| work.runs && work.project == project) else { continue };
+                let was_live = work.is_live(now);
+                // Nobody told lbo whether an agent that ended long ago opened the window or the last one was still open.
+                if !was_live && account.state == State::Sure {
+                    account.state = State::Lost;
+                }
                 work.runs = false;
                 let (id, cost) = (work.id.clone(), format!("{:.3}", work.used));
                 match random.below(3) {
                     0 => lbo.must(project, "finish", &[], &[&id, "DONE"]), // counts as estimated
                     _ => {
-                        work.counts = work.used;
+                        // of a row that was left behind lbo does not know whether its estimate is in the ledger still
+                        work.counts = if was_live { work.used } else { work.counts + work.used };
                         lbo.must(project, "finish", &[], &[&id, "DONE", &cost])
                     }
                 };

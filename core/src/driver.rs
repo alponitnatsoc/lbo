@@ -114,7 +114,7 @@ fn wait(folders: &Folders, store: &Store, mut board: Board, given: Option<Second
         // A real limit is a measurement too: the window is full, whatever an earlier figure said.
         let mut reading = last;
         measure(&mut reading, Some(100.0), moment.map(|moment| moment.0), Some(RATE_LIMIT), now);
-        note_ledger(&mut reading, &ledger, quota::running_pct(folders, &runtime));
+        note_ledger(&mut reading, &ledger, quota::running_pct(folders, &runtime, now));
         change = change.json(folders.reading(&runtime), &reading)?;
     }
     store.save(change)?;
@@ -301,8 +301,8 @@ pub fn reading(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         match Ledger::read(folders, &runtime, now) {
             Err(_) if keep => {} // the status line shows its figures anyway
             ledger => {
-                let (mut ledger, running) = (ledger?, quota::running_pct(folders, &runtime));
-                ledger.learn(&reading, running, now);
+                let (mut ledger, running) = (ledger?, quota::running_pct(folders, &runtime, now));
+                ledger.learn(&reading, &|reset| quota::carried_pct(folders, &runtime, reset, now), now);
                 note_ledger(&mut reading, &ledger, running);
                 change = change.json(folders.ledger(&runtime), &ledger)?;
             }

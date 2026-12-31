@@ -102,18 +102,18 @@ impl Ledger {
     /// The ledger as it counts now: a window that is over is closed.
     pub fn read(folders: &Folders, runtime: &Runtime, now: Seconds) -> Result<Ledger, Failure> {
         let mut ledger: Ledger = model::read_if_there(&folders.ledger(runtime))?.unwrap_or_default();
-        let running = quota::running_pct(folders, runtime);
-        ledger.close_if_over(running, now);
+        let running = |reset: Seconds| quota::carried_pct(folders, runtime, reset, now);
+        ledger.close_if_over(&running, now);
         // A reading of 0.9.0 is not in the ledger yet. `usage` replaces a damaged one, so it must not stop here; `start`
         // reports it.
         if let Ok(Some(reading)) = Reading::read(folders, runtime) && reading.ledger_pct.is_none() {
-            ledger.learn(&reading, running, now);
+            ledger.learn(&reading, &running, now);
         }
         Ok(ledger)
     }
 
     /// Takes from a figure what it says about the window: that there is one, and when it resets.
-    pub fn learn(&mut self, reading: &Reading, running: f64, now: Seconds) {
+    pub fn learn(&mut self, reading: &Reading, running: &dyn Fn(Seconds) -> f64, now: Seconds) {
         let Some(at) = reading.measured_at().filter(|at| *at <= now && !self.was_reset_since(*at)) else { return };
         let start = amount(&self.window_start);
         match reading.reset() {
@@ -164,6 +164,10 @@ impl Ledger {
         self.window_start.is_none() && self.used() > 0.0
     }
 
+    pub fn last_reset(&self) -> Option<Seconds> {
+        amount(&self.last_reset).map(Seconds)
+    }
+
     /// Whether a reset known here has passed since this moment.
     pub fn was_reset_since(&self, moment: Seconds) -> bool {
         amount(&self.last_reset).is_some_and(|reset| moment.0 < reset)
@@ -199,7 +203,7 @@ impl Ledger {
     }
 
     /// Closes the window 5 hours after it began, or at the recorded reset. What was recorded after that reset stays.
-    fn close_if_over(&mut self, running: f64, now: Seconds) {
+    fn close_if_over(&mut self, running: &dyn Fn(Seconds) -> f64, now: Seconds) {
         let start = amount(&self.window_start);
         let passed = self.resume_at().filter(|moment| *moment <= now);
         let ended = passed.filter(|reset| start.is_none_or(|start| start < reset.0)).or(self.window_end().filter(|end| *end <= now));
@@ -212,13 +216,13 @@ impl Ledger {
         }
     }
 
-    fn close(&mut self, reset: Seconds, running: f64, now: Seconds) {
+    fn close(&mut self, reset: Seconds, running: &dyn Fn(Seconds) -> f64, now: Seconds) {
         if self.waits_for_window(now) {
             self.resume_at = None;
         }
         self.note_reset(reset);
         self.window_start = None;
-        self.ledger_pct = Some(number(running));
+        self.ledger_pct = Some(number(running(reset)));
         self.t3_calls = 0;
         self.has_just_ended = true;
     }
