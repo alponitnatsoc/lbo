@@ -188,7 +188,7 @@ help_text() {
   done <<EOF
 $HELP_GROUPS
 EOF
-  printf '\n%sUnattended driver%s\n  %slbo-loop%s claude|codex [iterations] [--unattended]   one fresh session per step, until the backlog is done\n' "$B" "$Z" "$G" "$Z"
+  printf '\n%sUnattended driver%s\n  %slbo-loop%s claude|codex [iterations] [--unattended]   one fresh session per step, until the backlog is done\n  %slbo-loop%s claude codex ...   two subscriptions in turn: when one is used up, the other goes on\n' "$B" "$Z" "$G" "$Z" "$G" "$Z"
   printf '\n%slbo help <command>%s for its arguments.  Docs: https://github.com/alponitnatsoc/lbo\n' "$C" "$Z"
 }
 

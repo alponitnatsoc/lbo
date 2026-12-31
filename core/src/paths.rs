@@ -47,7 +47,7 @@ fn fixed_part(pattern: &str) -> (String, bool) {
 }
 
 /// Where a command names this checkout, as it is written there. What counts is the folder a path leads to, so a link,
-/// `/private` or `~` makes no difference, and `Luma-old` or `Luma old` is not `Luma`. Not reported: `.claude/` and
+/// `/private` or `~` makes no difference, and `App-old` or `App old` is not `App`. Not reported: `.claude/` and
 /// `.agents/` in it, where a project may keep the skill; another worktree or repository below it; and lbo itself, called
 /// by its path. A path made by the command while it runs, or a relative one, is not seen.
 pub fn names_checkout<'a>(command: &'a str, checkout: &Path) -> Option<&'a str> {

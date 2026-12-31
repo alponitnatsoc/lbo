@@ -2,7 +2,8 @@
 
 [Back to the README](../README.md)
 
-> Not yet verified against live sessions: the driver and its watchdog, `--unattended` runs, and the relay. Start small.
+> The driver and `--unattended` have done only short live runs, of two requirements each. The relay, and stopping a hung session, are not
+> yet verified against live sessions. Start small.
 
 From a terminal inside the repository:
 
@@ -43,7 +44,7 @@ One of them works; the other takes over when it has no room left. There are neve
   As long as it has room it stays, also when the preferred one has room again. So the order counts at the start and
   when the other has to stop.
 - **Work that a limit cut off** goes back on the board first, as `lbo recover` does. The other runtime verifies what was committed,
-  goes on from uncommitted changes in the worktree, and does not repeat what is `DONE`.
+  goes on from uncommitted changes in the worktree, and repeats neither what is `DONE` nor a check that passed on the same content.
 - **When both are used up** it waits for the first reset, of a window or of a week, and goes on. It does not end by itself, even
   when that is days away. The log says until when; stop it with Ctrl-C if you do not want that.
 - **The usage** is read before each session from the CLIs themselves (`claude -p "/usage"`, `codex app-server`), which costs no tokens.
@@ -98,6 +99,8 @@ lbo-loop claude 200 --unattended
   is kept on its branches), and the run moves to the next one that does not depend on it.
 - **A refused command parks the requirement too,** when its task cannot be finished without it; `lbo.sh report` names the
   command. Agents never try it in another form. Only a refused write to git or to lbo's own state halts the run.
+- **Only proven work lands:** a requirement whose checks, tasks or changed files are [not proven](how-it-works.md) is not landed.
+  When that cannot be solved, it is parked.
 - **A checkpoint per requirement:** each lands as one commit (`squash` or `ff` landing is
   required) tagged `lbo/<id>`. Test an older version with
   `lbo.sh try <id>`, in its own folder; `lbo.sh rollback <id>` undoes one locally.

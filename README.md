@@ -21,10 +21,10 @@ tested code. It works in small steps, each with a fresh agent, and plans them ar
 
 | Problem with long agent sessions | What lbo does |
 |---|---|
-| They burn the 5-hour window, and tasks die when it runs out | Estimates each task, starts it only if it fits, and waits for the reset |
+| They burn the 5-hour window, and tasks die when it runs out | Estimates each task, starts it only if it fits, and waits for the reset or goes on with your other subscription |
 | The context fills up and the agent re-reads the codebase | Gives each step a fresh agent and a short brief |
 | A request quietly breaks something that already works | Checks it against a map of your product, and you confirm before anything is built |
-| "Done" is only the agent's word | A separate agent runs your tests, and a script records the real result |
+| "Done" is only the agent's word | A separate agent runs your tests, and a script records the real result. Nothing lands until every check has passed on exactly that content |
 | Agents weaken tests, or edit the same files | A script rejects changes outside a task's files, and lists changed tests for your approval |
 | A test hangs, or a session dies halfway | Stops the check, puts the work back and goes on |
 | It cannot run without you | An unattended mode decides within hard limits and sets aside what needs you |
@@ -70,7 +70,7 @@ flowchart LR
     D --> E["Tests run by<br/>a separate agent"]
     E -->|fails| F["Cause found,<br/>then fixed"]
     F --> E
-    E -->|passes| G["Reviewed, then landed<br/>in your repository"]
+    E -->|passes| G["Reviewed, then landed<br/>in your repository,<br/>only when proven"]
 ```
 
 Small changes use two agents. Larger ones add an architect, a test validator, and security or performance reviews, only when
@@ -78,8 +78,8 @@ the requirement needs them.
 
 ## Limits today
 
-- Used so far on one real project, interactively in Claude Code. **Not yet verified in live sessions:** unattended runs, Codex, and
-  parallel tasks.
+- Used so far on one real project: interactively in Claude Code, and in short unattended runs on copies of it, with Claude Code and with
+  Codex. **Not yet verified in live sessions:** two subscriptions in turn, proof at landing, and parallel tasks.
 - One requirement at a time per project.
 - Claude Code on a Team plan or an API key gives no automatic usage reading: enter it yourself
   ([how](docs/usage.md#usage-readings)), or lbo works from estimates.

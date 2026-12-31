@@ -124,7 +124,7 @@ Five things are never yours to decide, on any path:
 2. Read the quota (section 4).
 3. Run `lbo.sh recover`, in every mode: running work whose session ended, or that went silent
    past `iteration_timeout_min`, goes back on the board (`PAUSED` with a handoff when it left
-   commits: verify and finish it, never redo it). If agents are running in the background, run
+   work: verify and finish it, never redo it). If agents are running in the background, run
    `lbo.sh stale` (Stale breaker, section 5).
    While you wait for an agent, never read its logs: `lbo.sh watch` gives one line per running
    check. Look at most every 5 minutes, or wait on it with a monitor.
