@@ -134,7 +134,7 @@ fn start_task(folders: &Folders, books: &mut Books, id: &str, owner: Option<Stri
     if !open.is_empty() {
         return Err(Failure::new(1, format!("{id} waits on unfinished tasks: {}", open.join(" "))));
     }
-    let same_worktree = |other: &Task| other.wt.as_deref() == Some("_int") && task.wt.as_deref() == Some("_int");
+    let same_worktree = |other: &Task| other.worktree() == task.worktree();
     let clash: Vec<&str> = board
         .tasks
         .iter()
@@ -324,6 +324,8 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
             None => books.board.tasks.push(task),
         }
     }
+    model::check_dependencies(books.board.tasks.iter().filter(|task| task.status != TaskStatus::Done)
+        .map(|task| (task.id.as_str(), task.deps.as_slice())))?;
     store.save(Change::default().json(folders.board(), &books.board)?)
 }
 

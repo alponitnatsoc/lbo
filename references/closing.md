@@ -1,8 +1,7 @@
 # Closing a requirement: the steps, failing checks, fix tasks, test changes
 
 Read this when all tasks are `DONE`, when a check fails, or when a Worker replies
-`INTERMITTENT`. In an unattended run every yes asked of the user here comes from the Decider,
-and a `HALT` becomes a park (`references/unattended.md`). `lbo.sh gate` tells you which step you are on and prints its commands; this
+`INTERMITTENT`. In an unattended run delegate routine repairs within scope. Keep approval for sensitive changes and person-only criteria with the user. A `HALT` becomes a park (`references/unattended.md`). `lbo.sh gate` tells you which step you are on and prints its commands; this
 file is the detail behind them.
 
 ## The closing steps
@@ -16,14 +15,13 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
   is unfinished or a step is running. A fresh session resumes from the gate.
 - You never set the gate by hand and never leave a step out yourself. Only when the user says
   "skip": `lbo.sh gate skip <TESTS|REVIEW|DOCS>`. `VERIFY` and `LAND` cannot be skipped.
-- In interactive mode stop after each step and report.
+- Continue without pauses between routine steps. Honor explicit step-by-step requests.
 
 1. **TESTS** (Test Validator, if on). See "Test Validator" below.
-2. **VERIFY.** `lbo.sh brief gate verifier`, `lbo.sh start gate verifier`, dispatch. The
-   Verifier runs `feature.checks` (or, if none were given, the project's full test, build and
-   lint commands) in the `_int` worktree. Tests that already failed before this requirement:
-   `lbo.sh feature baseline "<test>" ...`. Every other failure goes to "A failing check" below. After a fix, make the brief again: it lists
-   only the checks that have not passed on exactly the new content. So collect the fixes first, then verify once.
+2. **VERIFY.** Run `lbo.sh verify` in the project. It reuses valid evidence and stops on
+   the first failure. Fix the cause, then resume. For a legacy wrapped command use the exact
+   printed invocation. If no checks exist, define one before starting or report incomplete work.
+   Use `lbo.sh feature baseline` only for failures independently demonstrated on the base.
 3. **REVIEW** (each reviewer that is on, one step each). See "Security and Performance" below.
    The Architect's conformance review runs for `L` items or `"review": true`
    (`references/team.md`).
@@ -45,7 +43,7 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 6. **CLOSED.** `lbo.sh close '{"quota_pct": 12, "blocked": 0, "human_stops": 1, "sessions": 2}'`,
    with the real figures; leave out one you do not know. `human_stops` counts each time the user
    had to step in beyond `next`. It archives the tasks, counts tasks, retries and fix rounds,
-   marks the item `DONE`, or `PARTIAL` when an acceptance line is not proven (`references/requirements.md`), and sets the loop's status. `gate` lists the
+   marks the item `DONE`, or `PARTIAL` when an acceptance line or deferred check is outstanding (`references/requirements.md`), and sets the loop's status. `gate` lists the
    lines that only the person can confirm: ask before you close (unattended: leave them open). An item that was rolled back or replaced meanwhile keeps that status. If it was cut off, run it again. With
    `manual` landing, the user merges `lbo/<id>/integration`; once they confirm it, run `lbo.sh clean`. Both come before the
    next `lbo.sh next`: it starts from the checked-out commit. Then show `lbo.sh status`: it lists
@@ -74,7 +72,7 @@ commands that solve it, one kind at a time. If the same thing is still missing a
   that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
   Runs that a version before this rule recorded do not count: run the checks once.
 - **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask, and record the yes as decision
-  `<id>-checks` with the names of the tests. It holds for that content only. A new failure is never approved this way.
+  `lbo.sh decide --by person --check "<exact command>" <id>-checks "<question>" APPROVE "<baseline evidence>"`. It applies to the named check on the reviewed content. Acceptance still requires its own passing evidence.
 
 ## Tests by risk
 
@@ -94,7 +92,7 @@ a narrower test, which can then be named as a proof. A data risk you find while 
 
 The graph alone never picks the tests: an empty `tests` or `affected` result proves nothing. Search the tests for the names too.
 
-**The full run.** `lbo.sh deferred` lists what landings left for later and prints the commands; `status`, `report` and `next` show it too, until each check has
+**Batch verification.** Run `lbo.sh batch` after closing, or when a dependency waits. It runs each listed command once in a detached worktree at HEAD and reconciles the proven checks with their landings. A failed check keeps its log and worktree. Unrelated acceptance lines stay open. `lbo.sh deferred` lists what landings left for later and prints the commands; `status`, `report` and `next` show it too, until each check has
 run and passed on the project's branch with those landings in it. Run it once for all of them when enough has piled up, when something could really be broken, or when nothing
 else is left to start. A git release alone is no reason. The same check passing in a later requirement counts when that one lands. One that fails is
 a fault: save it with `lbo.sh request`, and `add` it as a bug that came up in testing, with that check among its checks. Only the person can drop one
@@ -106,8 +104,7 @@ Every check, by any role, runs through `lbo.sh exec <log-name> '<command>'` from
 worktree. Called from another folder, it runs in the worktree in use (the running task's, else
 `_int`) and prints which. When several are in use, or there is none yet, it refuses: no check was
 run, which is neither a pass nor a failure. It saves the log as
-`logs/<requirement>-<log-name>.log` and returns the command's own exit code, so a pipe or an
-echo after the command cannot report a failure as a pass. The result you record is its `EXIT`
+`logs/<requirement>-<log-name>.log` and returns the command's own exit code, with pipeline failure propagation. Check the exact expected error and exit code for negative tests. The result you record is its `EXIT`
 line. One run is the rule. `-n 2` (two passes in a row) is only for a command that failed
 intermittently: in the fix task made from that failure, and at `VERIFY` for that command. `exec`
 refuses `-n` in a task that is not a fix task. A requirement text that asks for two runs of the
@@ -153,8 +150,7 @@ and then passed with no change, which is a failure, not a pass).
 
 1. `lbo.sh brief <fix-task-id> diagnostician`, with the failing test names and log path in the
    prompt. It writes `findings/diag-<requirement>-<id>.md`, which begins with `Status: CONFIRMED | HYPOTHESIS`,
-   `Defect in: product | test | both`, and `Confirm with: <command>`. Skip the Diagnostician
-   only when the first error line already names the cause (a compile error, a missing file).
+   `Defect in: product | test | both`, and `Confirm with: <command>`. Use the original Worker first when the cause is clear (a compile error, a missing file).
 2. Create the fix task with `lbo.sh tasks` (row format: `references/starting.md`) and `"fix": <round>` (1 for the first fix task of the requirement, then
    2, 3, 4), and with the finding's path and the failing command in `done_when`. Write nothing
    else about how to fix it: the approach comes from the finding, never from you. A hypothesis

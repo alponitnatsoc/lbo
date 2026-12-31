@@ -10,7 +10,7 @@ GitHub builds the Linux files. The macOS files are built on a Mac, because GitHu
 release is never replaced.
 
 **One approval, one command.** "Release X" from the owner covers all of this. The version, changelog and README are merged to
-`main` first; then, on a Mac, in a clean checkout of the newest `main`:
+`main` first. Use a clean checkout of the newest `main` on a Mac with GitHub CLI, Cargo, Homebrew, jq and Perl.
 
 ```bash
 packaging/release.sh <version> --check   # can it start? changes nothing
@@ -20,11 +20,11 @@ packaging/release.sh <version>
 It stops at the first failure and says why. Run it again to go on: it skips what is done. In order:
 
 1. Runs the required macOS check, `tests/all.sh`, unless it has passed in this clone on exactly this content, with the same system and
-   tools, in the last 7 days. Then it needs green Linux checks: those of the merged pull request when they looked at exactly the content
-   of this commit, else it waits for those of the commit itself. A pull request that changed only texts does not count, because
-   its slow tests were left out.
+   tools, in the last seven days. It then requires green Linux checks from the merged pull request if those checks covered
+   exactly this content and ran the full suite. Otherwise it waits for the checks on the commit itself.
 2. Pushes the tag. The Release workflow creates the GitHub release and adds the Linux files.
-3. Builds, tests and adds the macOS files. The Intel file needs Rosetta to be tested; without it the test says `NOT RUN`.
+3. Confirms the checkout matches the tag before and after building the macOS files, then tests and uploads them.
+   The Intel test uses Rosetta and reports `NOT RUN` if Rosetta is missing.
 4. Checks that the release holds exactly 4 archives and 4 checksums, all matching.
 5. Installs and tests the new Homebrew formula on this Mac, which replaces the `lbo` that Homebrew installed there. Then it
    opens the pull request in [`homebrew-tap`](https://github.com/alponitnatsoc/homebrew-tap) and merges it when its check is

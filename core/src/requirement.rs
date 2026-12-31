@@ -12,7 +12,7 @@ use crate::args::{self, Args};
 use crate::decisions;
 use crate::folders::{Folders, git};
 use crate::intake::{check_checks, is_diffcheck};
-use crate::model::{self, Backlog, Board, Decision, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
+use crate::model::{self, Backlog, Board, Decision, DeferredProof, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
@@ -45,10 +45,19 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
             return refuse(format!("{on_board} is not closed yet: lbo.sh close"));
         }
     }
-    let item = choose(&backlog, &decisions::all(folders)?, wanted)?.clone();
+    let decisions = decisions::all(folders)?;
+    let item = choose(&backlog, &decisions, wanted)?.clone();
     refuse_without_proof(&item)?;
     if args.option("check").is_some() {
         let _ = writeln!(out, "{}", item.id); // lbo.sh does git work for this item before it is started
+        if wanted.is_none() {
+            for pending in backlog.items.iter().take_while(|pending| pending.id != item.id).filter(|pending| pending.status == Some(ItemStatus::Pending)) {
+                let open = decisions::open_questions(&decisions, &pending.id);
+                if !open.is_empty() {
+                    let _ = writeln!(out, "  skipped {}: awaiting {} (lbo.sh decisions open)", pending.id, open.join(", "));
+                }
+            }
+        }
         return Ok(());
     }
     let Some(base) = git(&folders.root, &["rev-parse", "HEAD"]) else {
@@ -324,7 +333,16 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     let mut left = String::new();
     match backlog.item_mut(&id) {
         Some(item) if is_active => {
-            let missing = missing_lines(folders, args, &board, item)?;
+            let mut missing = missing_lines(folders, args, &board, item)?;
+            let deferred: Vec<String> = args.option("deferred").map_or(Ok(Vec::new()), |checks| model::parse(checks.as_bytes(), "--deferred"))?;
+            if let Some(landing) = args.option("landing") {
+                missing.extend(deferred.into_iter().enumerate().map(|(at, check)| Missing {
+                    id: format!("{id}-deferred-{}", at + 1),
+                    text: check.clone(),
+                    why: Some("deferred at landing; run lbo.sh batch".to_string()),
+                    deferred: Some(DeferredProof { check, landing: landing.to_string() }),
+                }));
+            }
             item.status = Some(if missing.is_empty() { ItemStatus::Done } else { ItemStatus::Partial });
             if !missing.is_empty() {
                 outcome = "item PARTIAL".to_string();
@@ -344,7 +362,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     } else if is_active {
         // It has done what an earlier one lacked. `missing` stays there: a rollback of this one needs it.
         let completes = backlog.item(&id).and_then(|item| item.completes.clone());
-        let other = completes.and_then(|other| backlog.item_mut(&other)).filter(|other| other.status == Some(ItemStatus::Partial));
+        let other = completes.and_then(|other| backlog.item_mut(&other)).filter(|other| other.status == Some(ItemStatus::Partial)
+            && other.missing.iter().all(|line| line.deferred.is_none()));
         if let Some(other) = other {
             other.status = Some(ItemStatus::Done);
             other.completed_by = Some(id.clone());
@@ -388,14 +407,16 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
     let began = amount(&board.feature.started_at).unwrap_or(0.0);
     // A yes belongs to the text the person said it to. The number of a line changes when the list does.
     let of_lines = format!("{}-line-", item.id);
-    let is_confirmed = |text: &str| {
-        let about = |said: &&Decision| said.id.as_deref().is_some_and(|id| id.starts_with(&of_lines)) && said.other.get("line").and_then(Value::as_str) == Some(text);
-        decisions.iter().rev().find(about).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began)
+    let is_confirmed = |line: &model::AcceptLine| {
+        let criterion = json!(line);
+        let about = |said: &&Decision| said.id.as_deref().is_some_and(|id| id.starts_with(&of_lines)) && said.other.get("line").and_then(Value::as_str) == Some(line.text.as_str());
+        decisions.iter().rev().find(about).is_some_and(|yes| yes.is_by_person() && yes.is_yes() && amount(&yes.at).unwrap_or(0.0) >= began
+            && yes.other.get("criterion").is_none_or(|known| known == &criterion))
     };
     let mut missing = Vec::new();
     for (at, line) in item.accept_lines().into_iter().enumerate() {
         let id = format!("{}-line-{}", item.id, at + 1);
-        if met.contains(&(at + 1)) || is_confirmed(&line.text) {
+        if met.contains(&(at + 1)) || (matches!(line.proof.as_deref(), None | Some("person")) && is_confirmed(&line)) {
             continue;
         }
         let why = match line.proof.as_deref() {
@@ -403,7 +424,7 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
             Some("person") => "the person has not confirmed it".to_string(),
             Some(check) => format!("not passed on what landed: {check}"),
         };
-        missing.push(Missing { id, text: line.text, why: Some(why) });
+        missing.push(Missing { id, text: line.text, why: Some(why), deferred: None });
     }
     Ok(missing)
 }

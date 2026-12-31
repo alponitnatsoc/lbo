@@ -61,12 +61,7 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
             }
         }
         ["runtime", wanted] => {
-            let config: Config = model::read(&folders.config())?;
-            let (now_used, wanted) = (board.run.runtime.as_deref().unwrap_or("claude"), Runtime::find(folders, &config, Some(wanted), &board)?);
-            if wanted.name() != now_used && quota::is_any_running(&board) {
-                return Err(Failure::new(1, format!("work runs on {now_used} and is counted there. Finish it first, or run lbo.sh recover if its session has ended; then switch to {}", wanted.name())));
-            }
-            board.run.runtime = Some(wanted.name().to_string());
+            switch_runtime(folders, &mut board, wanted)?;
         }
         ["wait", rest @ ..] => {
             let limited = rest.contains(&"--rate-limit");
@@ -99,6 +94,28 @@ fn books(folders: &Folders, board: &Board, now: Seconds) -> Result<(Runtime, Led
 
 fn save(folders: &Folders, store: &Store, board: &Board, runtime: &Runtime, ledger: &Ledger) -> Result<(), Failure> {
     store.save(Change::default().json(folders.board(), board)?.json(folders.ledger(runtime), ledger)?)
+}
+
+fn switch_runtime(folders: &Folders, board: &mut Board, name: &str) -> Result<(), Failure> {
+    let config: Config = model::read(&folders.config())?;
+    let current = board.run.runtime.as_deref().unwrap_or("claude");
+    let wanted = Runtime::find(folders, &config, Some(name), board)?;
+    if wanted.name() != current && quota::is_any_running(board) {
+        return Err(Failure::new(1, format!("work runs on {current} and is counted there. Finish it first, or run lbo.sh recover if its session has ended; then switch to {}", wanted.name())));
+    }
+    board.run.runtime = Some(wanted.name().to_string());
+    Ok(())
+}
+
+/// A person may stop the loop while the driver is querying the runtimes or preparing to wake.
+fn stopped(board: &Board, out: &mut String) -> bool {
+    let status = match board.run.status {
+        Some(LoopStatus::Done) => "DONE",
+        Some(LoopStatus::Halt) => "HALT",
+        _ => return false,
+    };
+    let _ = writeln!(out, "stop {status} {}", board.run.note.as_deref().unwrap_or_default());
+    true
 }
 
 /// The window is used up: wait for its reset. Without a time given, the best one known is used.
@@ -158,6 +175,13 @@ fn note_ledger(reading: &mut Reading, ledger: &Ledger, running: f64) {
 /// Whether a waiting loop may go on: prints `run <why>` or `wait <seconds>`. Several loops can wait on one account; the
 /// first to wake starts the new window, and the others go on without touching what the first has recorded since.
 fn wake(folders: &Folders, store: &Store, mut board: Board, out: &mut String) -> Result<(), Failure> {
+    if stopped(&board, out) {
+        return Ok(());
+    }
+    if board.run.status != Some(LoopStatus::Wait) {
+        let _ = writeln!(out, "run no wait is set");
+        return Ok(());
+    }
     let now = Seconds::now();
     let (runtime, mut ledger) = books(folders, &board, now)?;
     let moment = match (ledger.resume_at(), &board.run.wait_until) {
@@ -191,6 +215,9 @@ struct Out {
 /// before that moment. Prints `run <name> [<why>]`, `wait <seconds> <until> <why>`, or `none <why>` when no runtime can
 /// ever go on by itself. The one that works stays until it has no room, so two that both have room never alternate.
 fn relay(folders: &Folders, store: &Store, mut board: Board, order: &[&str], out: &mut String) -> Result<(), Failure> {
+    if stopped(&board, out) {
+        return Ok(());
+    }
     let now = Seconds::now();
     let config: Config = model::read(&folders.config())?;
     let current = Runtime::find(folders, &config, None, &board)?.name().to_string();
@@ -260,8 +287,7 @@ fn out_of_room(quota: &Quota, ledger: &Ledger, is_closing: bool, now: Seconds) -
 
 /// A new run of loop.sh. A halt it set itself (failed or unchanged sessions) belongs to its previous run.
 fn begin(folders: &Folders, args: &Args, board: &mut Board, runtime: &str, autonomy: &str, out: &mut String) -> Result<(), Failure> {
-    let config: Config = model::read(&folders.config())?;
-    board.run.runtime = Some(Runtime::find(folders, &config, Some(runtime), board)?.name().to_string());
+    switch_runtime(folders, board, runtime)?;
     board.run.mode = Some("auto".to_string());
     board.run.autonomy = Some(autonomy.to_string());
     let note = board.run.note.clone().unwrap_or_default();

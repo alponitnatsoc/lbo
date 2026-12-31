@@ -17,7 +17,7 @@ about `t3_cap_pct` (5%) per call is enforced by bounding the input and output:
 - Output of 120 lines at most into `spec.md`: module boundaries, interface contracts, numbered
   decisions `D1..Dn`. One bounded question per call; a large design is several calls, one module
   boundary each, never one monolithic plan.
-- No shell, no source edits, 8 turns (the agent definition enforces this).
+- No shell, no source edits, 8 turns (Claude enforces this, other runtimes use a planning budget).
 - For an existing project the first call is an *adoption spec*: it records the existing
   boundaries as locked decisions and adds new ones only where the goal changes something.
 - Measure the window before and after (`lbo.sh usage codex` on Codex; where there is no automatic
@@ -52,17 +52,18 @@ question to the prompt; `lbo.sh finish plan architect <status>` when it replies.
 
 ## Merger
 
-When all parallel tasks are `DONE`, before VERIFY: `lbo.sh wt _int`, `lbo.sh brief gate merger`,
+When all parallel tasks are `DONE`, run `lbo.sh flow`. It checks write scope and merges clean branches into
+the integration worktree. It stops before a predicted conflict. For seam-file requests or manual integration use `lbo.sh wt _int`, `lbo.sh brief gate merger`,
 `lbo.sh start gate merger`, and list the task branches in dependency order in the prompt. The Merger runs `diffcheck` per
 branch and applies seam-file requests. A non-trivial conflict means the lock matrix was wrong:
-give the conflict to a new task (`lbo.sh tasks`) rather than letting the Merger guess. Then run `lbo.sh graph-int`.
+give the conflict to a new task (`lbo.sh tasks`) rather than letting the Merger guess. Refresh the optional graph only if it helps.
 
 ## Conformance review
 
 Runs after VERIFY is green, when an Architect wrote the spec or the backlog item has
 `"review": true`.
 
-1. `lbo.sh graph-int`. An import cycle that `lbo.sh g cycles` did not show on the base graph is a
+1. If enabled, use `lbo.sh graph-int`. An import cycle that `lbo.sh g cycles` did not show on the base graph is a
    violation you can raise without the Architect.
 2. Have a Worker or the Merger write `git diff <base>...integration` for boundary and interface
    files into `briefs/review-<n>.diff`, in chunks of about 800 lines.

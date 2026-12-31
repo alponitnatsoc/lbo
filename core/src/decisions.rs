@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{Args, file_text};
@@ -91,6 +91,9 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     entry.why = Some(why.to_string());
     entry.limit = Some(if limit.is_empty() { "none" } else { limit }.to_string());
     refuse_in_their_place(folders, args, &entry)?;
+    if let Some(check) = args.option("check").filter(|_| entry.is_yes()) {
+        entry.other.insert("check".to_string(), Value::String(check.to_string()));
+    }
     let mut change = Change::default();
     let mut settled = String::new();
     let backlog = Backlog::read(folders)?;
@@ -100,12 +103,18 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         }
         entry.other.insert("line".to_string(), Value::String(line));
     }
+    if let Some(line) = backlog.as_ref().and_then(|backlog| backlog.items.iter().find_map(|item| {
+        let at: usize = id.strip_prefix(item.id.as_str())?.strip_prefix("-line-")?.parse().ok()?;
+        item.accept_lines().into_iter().nth(at.checked_sub(1)?)
+    })) {
+        entry.other.insert("criterion".to_string(), json!(line));
+    }
     let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
     if entry.is_by_person() && !entry.is_yes() && !entry.waits_for_person() && needs_a_yes {
         settled.push_str("  counts as a no: a yes begins with APPROVE\n");
     }
     if entry.is_by_person() && entry.is_yes() && let Some(mut backlog) = backlog {
-        let waits = |item: &&mut model::Item| item.status == Some(ItemStatus::Partial) && item.missing.iter().any(|missing| missing.id == *id);
+        let waits = |item: &&mut model::Item| item.status == Some(ItemStatus::Partial) && item.missing.iter().any(|missing| missing.id == *id && missing.deferred.is_none());
         if let Some(item) = backlog.items.iter_mut().find(waits) {
             item.missing.retain(|missing| missing.id != *id);
             if item.missing.is_empty() {

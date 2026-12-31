@@ -4,21 +4,16 @@ Read this on first use of a project, when `lbo.sh doctor` says `ready: no`, or f
 
 ## First use of a project
 
-Run `lbo.sh init` once and re-read the `doctor` report. It installs graphify's git hook (AST-only
-rebuild after each commit, merge and checkout; no model call), builds the graph if there is code,
-and ignores `graphify-out/` through `.git/info/exclude`. If the project is still not ready, show
-the user the blocking line and the `to fix:` commands under it, and stop.
-
-`lbo.sh graph` reports whether the graph is fresh and the hook installed; `lbo.sh graph update`
-refreshes it (code only, no model) and `lbo.sh graph hook` installs the hook alone. Lookups
-through `lbo.sh g` refresh a stale graph on their own, so a stale warning never blocks work.
+Run `lbo.sh init` once to create external state. It installs no hooks. Use normal search
+by default. `lbo.sh graph` reports optional graph status. `lbo.sh graph update` refreshes
+it locally. Install `lbo.sh graph hook` only on an explicit request.
 
 `doctor` reports `project: new` (5 tracked files or fewer) or `project: existing`.
 
 **New project.** The repo needs one commit, even an empty one; ask the user to make it. There is
 no graph yet. If the goal is open, one Architect call writes the spec (`references/team.md`).
 The first task is always a single *scaffold task* that owns the skeleton, manifests, and test
-harness. After it is done, run `lbo.sh graph-int` so later tasks can use the graph.
+harness. If useful and installed, run `lbo.sh graph-int` so later tasks can use the graph.
 
 **Existing project.** Adopt what is there; do not redesign it.
 
@@ -33,9 +28,9 @@ harness. After it is done, run `lbo.sh graph-int` so later tasks can use the gra
   `lbo.sh feature baseline "<test>" ...` once the requirement is active. Do not spend a full suite
   run up front just to find them.
 
-**Two graphs.** The *base graph* in the repo follows the user's checkout. graphify's hook does
+**Optional graphs.** The *base graph* in the repo follows the user's checkout. graphify's hook does
 not fire for commits made in worktrees, so `lbo.sh graph-int` builds an *integration graph* in
-the state directory from the `_int` worktree. Run it after a task that adds or moves symbols
+the state directory from the `_int` worktree. Consider it after a task that adds or moves symbols
 later tasks depend on. `lbo.sh g` reads the integration graph when it exists.
 
 ## Importing a backlog (`plan <source>`)

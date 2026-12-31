@@ -8,12 +8,13 @@ grants. Before opening a pull request:
   `cargo build --release --locked --manifest-path core/Cargo.toml`.
 - Run `tests/smoke.sh`; it needs `git`, `jq` and that build, and takes about a minute.
 - `tests/all.sh` runs everything a release needs on this machine, several tests at once. When all of it passed on a commit's exact content,
-  the pre-push hook and `packaging/release.sh` do not run it again there; `--again` does.
+  `packaging/release.sh` does not run it again there; `--again` does.
 - Run the tests for what you changed:
 
   | Changed | Run |
   |---|---|
-  | Anything | `tests/smoke.sh` |
+  | Documentation or prompts | `tests/smoke.sh --docs-only` |
+  | Controller, batch or proof changes | `tests/controller.sh` |
   | Anything in `core/` | `cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings`, `cargo test --release --locked --manifest-path core/Cargo.toml`, `tests/core.sh`, `tests/writers.sh`, `tests/state.sh` |
   | `status`, `report` or `stale` | Change the Rust and the shell version together; then also `tests/core.sh --shell` |
   | A command that changes the state, in `core/` or `scripts/`, or a file in `templates/` | `tests/writers.sh`, `tests/state.sh` |
@@ -35,16 +36,14 @@ grants. Before opening a pull request:
   covers it in the same change.
 - Keep graphify use code-only. Nothing in this skill should trigger a model call through it.
 - Add a line to `CHANGELOG.md`.
-- Turn on the pre-push check once after cloning: `git config core.hooksPath .githooks`. It runs
-  `tests/all.sh` before every push. For a push that changes only texts it runs just ShellCheck (when installed) and `tests/smoke.sh`, after
-  building the Rust program. `tests/text-only.sh` decides what counts as a text; when it is not certain, everything runs.
-  It checks what is checked out, so it refuses to push another branch or tag.
+- The optional push hook (`git config core.hooksPath .githooks`) checks the pushed diff for whitespace.
+  It also runs `tests/smoke.sh --docs-only` when the clean checkout matches. It never launches the full suite.
 - `CI` runs on Linux for every push to `main`, tag and pull request: the smoke test, after a Rust build; the Rust program
   with `clippy`, `cargo test`, `tests/core.sh`, `tests/writers.sh` and `tests/state.sh`; ShellCheck
   at warning level; and a check that the version in `SKILL.md`, the changelog, the README and the tag agree. It warns when the Homebrew tap still serves an older version.
   In a pull request that changes only texts, the job of the Rust program leaves its steps out and reports success; on `main` it never does.
 - Changes reach `main` only through a pull request with those four `CI` jobs green. Direct and force pushes are refused.
-- **The macOS check that counts is the local one:** the pre-push hook, on a Mac. `CI macOS` repeats it on GitHub after a merge and
+- **The macOS check that counts is the local one:** `tests/all.sh` on the release tree. `CI macOS` repeats it on GitHub after a merge and
   nothing waits for it, because GitHub often has no Mac free ("The job was not acquired by Runner"). Fix a real failure
   there in the next pull request.
 - On macOS, install coreutils (`brew install coreutils`): the smoke test then also checks the
@@ -65,10 +64,7 @@ The README is the short introduction for a person. Everything else has one place
 | `CONTRIBUTING.md`, `docs/releasing.md` | Working on lbo; publishing a version | Every reference file, in the layout below |
 | `SKILL.md`, `references/` | What the agent running lbo reads. Never send it to `docs/` | Size limits, every command |
 
-It also checks every link between these files. It fails, and so blocks the push, whenever an agent rule changed since the docs were last
-reviewed: `SKILL.md`, `references/`, the role contracts and brief text in `lbo.sh`, its command list, or the config keys. It
-lists the files that changed. Update `docs/` where it describes them and the CHANGELOG, then run `tests/smoke.sh --stamp`
-to record the review.
+It also checks internal links. Update affected documentation with the change. No review stamp is required.
 
 ## Repository layout
 

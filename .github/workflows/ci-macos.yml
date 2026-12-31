@@ -1,6 +1,6 @@
 name: CI macOS
 # The tests of ci.yml on GitHub's Mac, after a merge. Nothing waits for it: GitHub often has no Mac ("The job was not
-# acquired by Runner"). The check that counts is the local one, .githooks/pre-push on a Mac. A real failure here is
+# acquired by Runner"). The release check runs via packaging/release.sh on a Mac. A real failure here is
 # fixed in the next pull request.
 on:
   push:
@@ -47,5 +47,9 @@ jobs:
         run: tests/core.sh
       - name: The commands that change state do what 0.8.1 did
         run: tests/writers.sh
+      - name: Controller and deferred checks
+        run: tests/controller.sh
+      - name: Unattended loop driver
+        run: tests/driver.sh
       - name: State files stay whole, also when commands overlap or are killed
         run: tests/state.sh

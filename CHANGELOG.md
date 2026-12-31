@@ -2,6 +2,13 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- `flow` prepares tasks, integrates clean branches, runs checks and advances routine closing steps. `verify` reuses exact check evidence. `batch` proves deferred checks on a detached checkout and clears only the covered gaps.
+- The unattended driver runs once per project, tracks durable progress, and respects quota waits and completion on its final turn.
+- Graphify is optional and project initialization installs no Git hooks. Push checks are lightweight, with integrated verification required for releases.
+- Reject dependency cycles and two writers in the same worktree. Check approvals apply to the named command on the reviewed content.
+
 ## [0.9.1] - 2026-12-31
 
 Slow tests no longer hold up every small change, an agent's yes is never mistaken for yours, and a requirement that is not finished says so.

@@ -51,7 +51,7 @@ changed as a side effect.
 1. `lbo.sh request "<the person's words, unedited>"` saves them as `drafts/<id>.request.md`
    and prints the next free id. For `add <id>` on a request that is already waiting (it shows
    in `lbo.sh status`), use that id and its file as they are.
-2. `lbo.sh brief <id> analyst`, `lbo.sh start <id> analyst`, and dispatch the Analyst (then
+2. For clear, low-risk requests, fill the draft directly with the same impact and acceptance review. For ambiguity or sensitive changes use `lbo.sh brief <id> analyst`, `lbo.sh start <id> analyst`, and dispatch the Analyst (then
    `lbo.sh finish <id> analyst <status>` when it replies). It writes `drafts/<id>.json` (format in
    `lbo.sh ref draft`) and `reqs/<id>.md`, and replies with a short summary.
 3. Show the person, in plain language and in their language, read from the draft JSON:

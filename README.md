@@ -15,16 +15,16 @@
 ![Rust](https://img.shields.io/badge/Rust-state%20program-B7410E)
 
 An agent skill for **Claude Code** and **OpenAI Codex** that turns what you ask for, in your own words, into finished and
-tested code. It works in small steps, each with a fresh agent, and plans them around your subscription's usage limit.
+tested code. It schedules work around your subscription and automates verification and local delivery.
 
 ## Why
 
 | Problem with long agent sessions | What lbo does |
 |---|---|
 | They burn the 5-hour window, and tasks die when it runs out | Estimates each task, starts it only if it fits, and waits for the reset or goes on with your other subscription |
-| The context fills up and the agent re-reads the codebase | Gives each step a fresh agent and a short brief |
+| The context fills up and the agent re-reads the codebase | Keeps related work together and hands off a short brief when needed |
 | A request quietly breaks something that already works | Checks it against a map of your product, and you confirm before anything is built |
-| "Done" is only the agent's word | A separate agent runs your tests, and a script records the real result. Nothing lands until every check has passed on exactly that content |
+| "Done" is only the agent's word | The controller runs checks and records actual results. Work awaiting deferred checks stays PARTIAL |
 | Agents weaken tests, or edit the same files | A script rejects changes outside a task's files, and lists changed tests for your approval |
 | A test hangs, or a session dies halfway | Stops the check, puts the work back and goes on |
 | It cannot run without you | An unattended mode decides within hard limits and sets aside what needs you |
@@ -38,7 +38,7 @@ You need `git`, `jq`, and Claude Code or Codex ([details](docs/setup.md#what-you
 ```bash
 brew install alponitnatsoc/tap/lbo      # or clone it: see below
 lbo setup --settings                    # role agents for Claude Code and Codex, skill links
-cd ~/code/my-app && lbo init            # once per repository: code graph, hook, local ignore
+cd ~/code/my-app && lbo init            # once per repository, no Git hooks required
 ```
 
 Then, inside the repository, in Claude Code (in Codex, type `$lbo` instead of `/lbo`):
@@ -66,14 +66,14 @@ lbo needs its Rust program to change its state. Homebrew installs it ready-made;
 flowchart LR
     A["You ask,<br/>in your own words"] --> B["Checked against<br/>your product"]
     B --> C{"You<br/>confirm"}
-    C --> D["Built in small tasks,<br/>a fresh agent each"]
-    D --> E["Tests run by<br/>a separate agent"]
+    C --> D["Built in small tasks,<br/>automated checks"]
+    D --> E["Checks run by<br/>the controller"]
     E -->|fails| F["Cause found,<br/>then fixed"]
     F --> E
     E -->|passes| G["Reviewed, then landed<br/>in your repository,<br/>only when proven"]
 ```
 
-Small changes use two agents. Larger ones add an architect, a test validator, and security or performance reviews, only when
+Small changes usually need one Worker. Larger ones add an architect, a test validator, and security or performance reviews, only when
 the requirement needs them.
 
 ## Limits today

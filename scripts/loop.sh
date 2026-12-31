@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Headless loop driver for lbo (loop-budgeted orchestration).
-# Run from inside the target repo. Each iteration is a new process that reads
-# the board in ~/.agent-orchestrator, does one iteration, and exits. This
+# Run from inside the target repo. Each session is a new process that reads
+# the board in ~/.agent-orchestrator, works through a requirement or to a real boundary, and exits. This
 # script waits for usage windows to reset.
 #
 #   loop.sh [claude|codex] [max_iterations] [--unattended]
@@ -37,6 +37,8 @@ CFG=$LBO_HOME/config.json
 RUNTIME=${1:-$("$HERE/lbo.sh" loop runtime)} || exit 2
 ORDER=("$RUNTIME"); case ${2:-} in ''|*[0-9]*) ;; *) ORDER+=("$2"); shift ;; esac   # more than one: a relay, the preferred one first
 MAX=${2:-40}
+case $MAX in ''|*[!0-9]*) echo "loop: max_iterations must be a positive integer" >&2; exit 2 ;; esac
+[ "$MAX" -gt 0 ] 2>/dev/null || { echo "loop: max_iterations must be a positive integer" >&2; exit 2; }
 is_relay() { [ "${#ORDER[@]}" -gt 1 ]; }
 prompt_for() {   # how each runtime is started or measured is known here, in run_once, *_usage and is_logged_out, nowhere else
   case $1 in
@@ -55,7 +57,7 @@ CODEX_FLAGS=${LBO_CODEX_FLAGS:---sandbox workspace-write}
 # Nobody watches a loop session, so nothing from outside may reach it: no web search or fetch, and no MCP
 # connectors (mail, chat, docs), where text written by others could steer an agent. Code work needs none of them.
 CLAUDE_CLOSED=(--strict-mcp-config --disallowedTools WebSearch WebFetch)
-CODEX_CLOSED=(--web-search disabled)
+CODEX_CLOSED=(--web-search disabled -c 'mcp_servers={}' -c 'features.apps=false')
 # Codex's sandbox keeps .git read-only, so a session could make no worktree and no commit. --add-dir adds to the
 # writable folders of the person's own config; setting writable_roots would replace them.
 GIT_DIR_SHARED=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
@@ -71,12 +73,26 @@ getb()  { jq -r "$1" "$BOARD"; }
 now()   { ${LBO_CLOCK_CMD:-date +%s}; }
 clock() { [ -z "${LBO_CLOCK_CMD:-}" ] || { LBO_NOW=$(now); export LBO_NOW; }; }   # the tests' own clock, for lbo.sh too
 setl()  { clock; "$HERE/lbo.sh" loop "$@"; }   # every change to the board or the ledger goes through lbo.sh, under its lock
-sum()   { cksum < "$BOARD"; }
+# Compare durable work. A restarted reservation, another quota reading or an edited note does not make progress.
+progress() (
+  set -o pipefail
+  {
+    jq -c '[.feature.id, .feature.gate, ([.tasks[]? | [.id, (.status == "DONE"), (.arch_review == true)]] | sort)]' "$BOARD" || return
+    if [ -f "$S/backlog.json" ]; then
+      jq -c '[.items[]? | [.id, .status, .checkpoint.after, ([.missing[]?.id] | sort)]] | sort' "$S/backlog.json" || return
+    fi
+    git rev-parse --verify -q HEAD || true  # a new repository can still have an unborn branch
+    git for-each-ref --format='%(objectname) %(refname)' refs/heads/lbo/
+  } | cksum
+)
 
 wait_for() {  # $1 = seconds, by the clock: `sleep` stands still while the Mac sleeps, and would end that much too late
-  if [ -n "${LBO_SLEEP_CMD:-}" ] && [ -z "${LBO_CLOCK_CMD:-}" ]; then $SLEEP "$1"; return; fi   # a stand-in without a clock
+  if [ -n "${LBO_SLEEP_CMD:-}" ] && [ -z "${LBO_CLOCK_CMD:-}" ]; then $SLEEP "$1" || exit 1; return; fi
   local end left; end=$(($(now) + $1))
-  while left=$((end - $(now))); [ "$left" -gt 0 ]; do $SLEEP $((left < 60 ? left : 60)); done
+  while left=$((end - $(now))); [ "$left" -gt 0 ]; do
+    [ "$(getb '.loop.status')" = WAIT ] || return 0
+    $SLEEP $((left < 60 ? left : 60)) || exit 1
+  done
 }
 
 on_wait() {  # sleep until the usage window resets, then go on; another loop on this account may have woken first
@@ -89,6 +105,7 @@ on_wait() {  # sleep until the usage window resets, then go on; another loop on 
   esac
   case $answer in
     "wait "*) echo "loop: usage window used up, waiting ${answer#wait }s"; wait_for "${answer#wait }" ;;
+    "stop "*) echo "loop: ${answer#stop }"; exit 0 ;;
     *) echo "loop: ${answer#run }" ;;
   esac
 }
@@ -122,9 +139,20 @@ moment() {   # $1 = time zone, $2 = "Dec 31 at 9pm" or "11:20am": that moment, o
   else at=$(TZ=$1 jq -nr --arg t "$2" --argjson now "$(now)" "$ask" 2>/dev/null); fi
   echo "${at:--}"
 }
-codex_usage() {   # the app server answers what `/status` shows; it ends with its input, so that stays open for a while
-  { printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"lbo-loop","version":"1"}}}' '{"method":"initialized"}' '{"id":2,"method":"account/rateLimits/read"}'
-    sleep "${LBO_USAGE_WAIT_S:-8}"; } 2>/dev/null | within 60 codex app-server 2>/dev/null |
+codex_usage() {   # keep stdin open for the response, within a single deadline for startup and the provider
+  perl -MIPC::Open2 -MJSON::PP -e '
+    my $pid = open2(my $out, my $in, "codex", "app-server");
+    $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 1 };
+    alarm($ENV{LBO_USAGE_WAIT_S} || 8);
+    print $in qq({"id":1,"method":"initialize","params":{"clientInfo":{"name":"lbo-loop","version":"1"}}}\n{"method":"initialized"}\n{"id":2,"method":"account/rateLimits/read"}\n);
+    while (<$out>) {
+      my $msg = eval { decode_json($_) };
+      next unless ref($msg) eq "HASH" && ($msg->{id} // "") eq "2";
+      print; last;
+    }
+    alarm(1); # give the server time to exit after EOF without delaying the next session
+    close $in; close $out; waitpid($pid, 0);
+  ' 2>/dev/null |
     # Some plans have only one of the two limits, so its length says which it is.
     jq -r 'select(.id == 2) | .result.rateLimits | select(. != null)
       | [(.primary // {} | .windowDurationMins //= 300), (.secondary // {} | .windowDurationMins //= 10080)] | map(select(.usedPercent != null))
@@ -167,10 +195,12 @@ look() {  # $1 = runtime: saves its figures; sets WORD for `loop relay`: its nam
   fi
   for kind in week failed; do   # what an earlier look or session showed counts until its time has passed
     read -r until why <<< "$(known "$kind" "$rt")"
-    if [ -n "$until" ] && [ "$until" -gt "$at" ]; then WORD="$rt@$until:$why"; fi
+    [ -n "$until" ] || continue
+    if [ "$until" -gt "$at" ]; then WORD="$rt@$until:$why"; else keep "$kind" "$rt" ""; fi
   done
 }
 recovered() {  # what an ended session left running goes back on the board: counted where it ran, and for the next one to go on from
+  [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ] || return 0
   clock; "$HERE/lbo.sh" recover | sed -n 's/^recovered/loop: recovered/p'
 }
 relay_turn() {  # chooses who works next; fails when it waited instead
@@ -184,6 +214,7 @@ relay_turn() {  # chooses who works next; fails when it waited instead
     *) exit 1 ;;
   esac
   case $answer in
+    "stop "*) echo "loop: ${answer#stop }"; exit 0 ;;
     "run "*)
       read -r _ rt why <<< "$answer"
       if [ "$rt" != "$WORKS" ]; then fails=0 stale=0; echo "loop: $rt works now${why:+ ($why)}"
@@ -217,7 +248,11 @@ ask() {  # prints questions that a session has asked since the last look; `watch
   jq -n '[inputs] | length' "$log" > "$SHOWN" 2>/dev/null
 }
 left_behind() {  # however the run ends, unless it is killed: the board no longer says that nobody is there. Then checks that it deferred and that have not passed, and questions still open
-  local out; clock; "$HERE/lbo.sh" loop mode interactive >/dev/null; rm -f "$DRIVER"
+  local out
+  [ "$(cat "$DRIVER" 2>/dev/null)" = "$identity" ] || return 0
+  [ "$began" = 0 ] || setl mode interactive >/dev/null
+  rm -f "$DRIVER"
+  [ "$began" = 1 ] || return 0
   out=$("$HERE/lbo.sh" deferred 2>/dev/null); case $out in ''|"nothing is deferred"*) ;; *) echo "loop: $out" ;; esac
   out=$("$HERE/lbo.sh" decisions open 2>/dev/null); case $out in ''|"no decisions"*) ;; *) echo "loop: $out" ;; esac
 }
@@ -235,6 +270,14 @@ run_once() (   # subshell, so exec replaces it and not the loop
   esac
 )
 
+stop_session() {
+  local pid=$1 i
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+  pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null
+  for i in 1 2 3; do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
+  pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
+}
+
 watch() {  # $1 = session pid: stop it past the time limit, or when its task shows no activity
   local t=0 why sp=
   trap 'kill "$sp" 2>/dev/null; exit 0' TERM
@@ -244,9 +287,18 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
     else why=$("$HERE/lbo.sh" stale 2>/dev/null | grep '^STALE' | head -1); fi
     [ -n "$why" ] || continue
     kill -0 "$1" 2>/dev/null || return 0
-    echo "loop: stopping the session ($why)" >&2; pkill -TERM -P "$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null; return 0
+    echo "loop: stopping the session ($why)" >&2; stop_session "$1"; return 0
   done
 }
+
+run_turn() (  # keeps the project lock while this session runs, even if the driver is killed
+  local pid="" wd=""
+  trap 'kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null' EXIT
+  trap 'stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM
+  run_once 9>&- & pid=$!  # the CLI and any daemons it starts must not retain the driver lock
+  watch "$pid" & wd=$!
+  wait "$pid"
+)
 
 if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt 0 ] 2>/dev/null; then   # removed in 0.8.1
   echo "loop: 'accounts' in $CFG is no longer used; this run uses the login and environment it was started with" >&2
@@ -287,36 +339,58 @@ if [ -z "${LBO_CMD:-}" ] && { [ "$RUNTIME" = claude ] || { is_relay && command -
   fi
 fi
 WORKS=""   # in a relay, the runtime that was named last in the log
+# The lock file stays in place. The kernel releases the lock when the driver and its active turn both end.
+# Acquiring it in a short-lived Perl process locks the descriptor shared with this shell.
+command -v perl >/dev/null || { echo "loop: Perl is required for unattended runs" >&2; exit 2; }
+exec 9>>"$S/logs/loop-driver.lock" || exit 2
+if ! perl -MFcntl=:flock -e 'open my $lock, "<&=9" or die $!; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)'; then
+  echo "loop: another lbo-loop already works on this project" >&2; exit 2
+fi
+DRIVER=$S/logs/loop-driver
+started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | xargs; }
+previous=$(cat "$DRIVER" 2>/dev/null)
+if [[ $previous =~ ^[1-9][0-9]*\| ]] && [ -n "${previous#*|}" ] && [ "$(started "${previous%%|*}")" = "${previous#*|}" ]; then
+  echo "loop: another lbo-loop already works on this project (process ${previous%%|*})" >&2; exit 2
+fi
+identity="$$|$(started "$$")"
+turn='' began=0
+trap 'if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+recovered
 if is_relay; then
-  recovered
   if [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ]; then
     echo "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY" >&2; exit 2
   fi
 fi
-DRIVER=$S/logs/loop-driver; echo "$$|$(LC_ALL=C ps -o lstart= -p $$ 2>/dev/null | xargs)" > "$DRIVER"   # lbo.sh asks whether this process still runs
-trap 'rm -f "$DRIVER"' EXIT
+echo "$identity" > "$DRIVER" || exit 2   # lbo.sh asks whether this process still runs
 setl begin "$RUNTIME" "$AUTONOMY" || exit 2   # also clears a halt this wrapper set in an earlier run
-trap left_behind EXIT
+began=1
 "$HERE/lbo.sh" decisions open 2>/dev/null | grep -v '^no decisions' | sed '1s/^/loop: /'; jq -n '[inputs] | length' "$S/decisions.jsonl" > "$SHOWN" 2>/dev/null
 fails=0 stale=0 i=0
 while [ "$i" -lt "$MAX" ]; do
+  is_relay || recovered
   case $(getb '.loop.status') in
     DONE|HALT) echo "loop: $(getb '.loop.status') $(getb '.loop.note')"; exit 0 ;;
     WAIT) is_relay || { on_wait; continue; } ;;
   esac
   if is_relay; then relay_turn || continue; fi
-  i=$((i + 1)); before=$(sum)
-  run_once & pid=$!
-  watch "$pid" & wd=$!
-  wait "$pid"; rc=$?
-  kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; ask
+  i=$((i + 1)); before=$(progress) || exit 1
+  run_turn & turn=$!
+  wait "$turn"; rc=$?; turn=
+  ask
+  case $(getb '.loop.status') in
+    DONE|HALT) echo "loop: $(getb '.loop.status') $(getb '.loop.note')"; exit 0 ;;
+    WAIT) fails=0 stale=0; continue ;;
+  esac
   if [ "$rc" -ne 0 ]; then fails=$((fails + 1)); else fails=0; keep failed claude ""; keep failed codex ""; fi
-  if [ "$before" = "$(sum)" ]; then stale=$((stale + 1)); else stale=0; fi
+  after=$(progress) || exit 1
+  if [ "$before" = "$after" ]; then stale=$((stale + 1)); else stale=0; fi
   if [ "$fails" -ge 3 ] && hand_over; then continue; fi
-  if [ "$fails" -ge 3 ] || [ "$stale" -ge 3 ]; then
-    setl halt "wrapper halt: $fails failed runs, $stale runs with no board change" >/dev/null
+  if [ "$fails" -ge 3 ] || { [ "$fails" = 0 ] && [ "$stale" -ge 2 ]; }; then
+    setl halt "wrapper halt: $fails failed runs, $stale runs with no progress" >/dev/null
     echo "loop: halted ($fails failed, $stale unchanged)" >&2; exit 1
   fi
-  [ "$rc" -ne 0 ] && $SLEEP 60
+  [ "$rc" -ne 0 ] && [ "$i" -lt "$MAX" ] && $SLEEP 60
 done
 echo "loop: reached $MAX iterations" >&2; exit 1

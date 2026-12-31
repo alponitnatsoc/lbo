@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Sourced by lbo.sh. Check commands are passed as data.
+# shellcheck disable=SC2154
+
+run_check() {
+  local row=$1 dir=$2 label=$3 command repeat max quiet name
+  local options=()
+  command=$(jq -r '.cmd // empty' <<<"$row")
+  [ -n "$command" ] || die "unsupported exec wrapper; rewrite it as a plain check: $(jq -r .check <<<"$row")"
+  IFS=$'\x1f' read -r repeat max quiet name < <(jq -r '[.repeat // 1, .max // "", .quiet // "", .name // ""] | map(tostring) | join("\u001f")' <<<"$row")
+  [ -z "$max" ] || options+=(--max "$max")
+  [ -z "$quiet" ] || options+=(--quiet "$quiet")
+  if ! jq -e '.wrapped' <<<"$row" >/dev/null; then name=$label; fi
+  (cd "$dir" && "$L" exec -n "$repeat" ${options[@]+"${options[@]}"} "${name:-$label}" "$command")
+}
+
+check_checkout() {
+  local dir=$1 tip=$2 branch=$3
+  [ "$(git -C "$dir" rev-parse HEAD)" = "$tip" ] && [ "$(branch_in "$dir")" = "$branch" ] &&
+    [ "$(content "$dir")" = "$(tree_of "$tip")" ] ||
+    die "check content changed or is uncommitted in $dir; inspect it before retrying"
+}
+
+verify_plan() {
+  local dir tip tree row plan index=0 branch="lbo/$fid/integration"
+  [ -n "$fid" ] || die "no active requirement"
+  jq -e 'all(.tasks[]; .status == "DONE") and ((.steps // []) | length == 0)' "$b" >/dev/null ||
+    die "finish running tasks and steps before verification"
+  dir=$("$L" wt _int)
+  tip=$(git -C "$dir" rev-parse HEAD)
+  tree=$(tree_of "$tip")
+  plan=$(needed_checks)
+  check_checkout "$dir" "$tip" "$branch"
+  if [ -n "$(writes_of)" ]; then "$L" diffcheck _int; fi
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    index=$((index + 1))
+    if passed "$row" "$tree"; then echo "check $index: recorded pass"; continue; fi
+    if waits "$row"; then echo "check $index: deferred to batch"; continue; fi
+    if baseline_approved "$row" "$tip"; then echo "check $index: recorded baseline exception"; continue; fi
+    run_check "$row" "$dir" "check-$index" || return $?
+    check_checkout "$dir" "$tip" "$branch"
+    passed "$row" "$tree" || die "check $index has no matching evidence for integration: $why"
+  done <<<"$plan"
+  echo "Verification complete for $fid at $tip"
+}
+
+# Only the deferral journal can authorize a command. Every eligible landing
+# must be in HEAD, including the actual squash commit if LBO made one.
+batch_plan() {
+  local head=$1 file=$s/logs/runs.jsonl row req at check tree witnesses
+  [ -s "$file" ] || return 0
+  witnesses=$(jq -cnR '[inputs | fromjson? | select(has("deferred"))]
+    | group_by([.req, .commit, .check]) | map(last | select(.deferred == true))' "$file")
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    req=$(jq -r .req <<<"$row")
+    at=$(jq -r .commit <<<"$row")
+    check=$(jq -r .check <<<"$row")
+    holds "$at" "$head" || continue
+    jq -e --arg id "$req" 'any(.items[]; .id == $id and (.status == "DONE" or .status == "PARTIAL"))' "$s/backlog.json" >/dev/null || continue
+    tree=$(tree_of "$at") || continue
+    jq -e --arg tree "$tree" '.tree == $tree' <<<"$row" >/dev/null ||
+      die "batch refused: invalid landing tree for $req and $check"
+    jq -e --arg id "$req" --arg check "$check" '
+      ([.items[] | select(.id == $id)][0]) as $item |
+      any(.items[]; (.id == $id or (.id as $other | ($item.reverify // []) | index($other))) and ((.checks // []) | index($check)))' "$s/backlog.json" >/dev/null ||
+      die "batch refused: $req has a deferral for an unlisted check: $check"
+    printf '%s\n' "$row"
+  done < <(jq -c '.[]' <<<"$witnesses")
+}
+
+verify_batch() {
+  local head tree dir="" plan check row index=0 covered rc wanted
+  [ -f "$s/backlog.json" ] || die "no backlog"
+  jq -e 'all(.items[]; .status != "ACTIVE")' "$s/backlog.json" >/dev/null ||
+    die "close active work before batch verification"
+  jq -e 'all((.steps // [])[]; .id != "full")' "$b" >/dev/null ||
+    die "a full verifier is already running"
+  head=$(git -C "$r" rev-parse HEAD)
+  tree=$(tree_of "$head")
+  wanted=$(waiting_checks | jq -cs 'map(.check)')
+  plan=$(batch_plan "$head") || return $?
+  # Reconcile new PARTIAL state even if a previous pass left the ledger
+  # satisfied but the controller was interrupted before recording acceptance.
+  plan=$(jq -c --argjson wanted "$wanted" --slurpfile backlog "$s/backlog.json" '
+    . as $row | select(($wanted | index($row.check)) or
+      any($backlog[0].items[]; .id == $row.req and .status == "PARTIAL" and
+        any(.missing[]?; .deferred == {check: $row.check, landing: $row.commit})))' <<<"$plan")
+  [ -n "$plan" ] || { echo "No pending batch checks on this branch"; return; }
+  while IFS= read -r check; do
+    index=$((index + 1))
+    row=$(jq -c '{feature: {checks: [.]}}' <<<"$check" | check_lines)
+    [ -n "$row" ] || die "batch refused: invalid listed check $check"
+    jq -se --argjson c "$row" 'all(.[] | select(.check == $c.check);
+      .cmd == $c.cmd or (.cmd == null and $c.wrapped and .repeat == null))' <<<"$plan" >/dev/null ||
+      die "batch refused: recorded command differs from $check"
+    covered=$(jq -cs --argjson c "$row" 'map(select(.check == $c.check)) | group_by(.req)
+      | map({key: .[0].req, value: map({landing: .commit, check})}) | from_entries' <<<"$plan")
+    if ! passed "$row" "$tree" "$head"; then
+      if [ -z "$dir" ]; then
+        dir=$(mktemp -d "$s/build-batch.XXXXXX")
+        git -C "$r" -c core.hooksPath=/dev/null worktree add -q --detach "$dir" "$head"
+        echo "Batch $head in $dir"
+      fi
+      check_checkout "$dir" "$head" ""
+      if run_check "$row" "$dir" "batch-$index"; then :; else
+        rc=$?
+        echo "Batch stopped. Retained checkout: $dir" >&2
+        return "$rc"
+      fi
+      check_checkout "$dir" "$head" ""
+    fi
+    (
+      lock
+      [ "$(git -C "$r" rev-parse HEAD)" = "$head" ] || die "HEAD changed during batch; retry on the current branch"
+      passed "$row" "$tree" "$head" || die "the batch has no matching evidence: $why"
+      core backlog -- record-batch "$covered"
+    )
+  done < <(jq -s 'map(.check) | unique[]' <<<"$plan")
+  [ -z "$dir" ] || git -C "$r" worktree remove --force "$dir"
+  echo "Batch verification complete at $head"
+}
+
+# Merge only clean task branches into a clean, isolated integration checkout.
+# Keep completed merges on retry. A conflict requires a real resolution.
+integrate_clean() {
+  local w wt tip branch
+  w=$("$L" wt _int)
+  [ "$w" = "$s/wt/_int" ] && [ "$(branch_in "$w")" = "$(branch_of _int)" ] &&
+    [ -z "$(git -C "$w" status --porcelain)" ] || die "inspect integration before merging"
+  while IFS= read -r wt; do
+    [ -n "$wt" ] || continue
+    branch=$(branch_of "$wt")
+    [ "$(branch_in "$s/wt/$wt")" = "$branch" ] && [ -z "$(git -C "$s/wt/$wt" status --porcelain)" ] ||
+      die "$wt needs a clean worktree on $branch"
+    tip=$(git -C "$r" rev-parse --verify "refs/heads/$branch^{commit}")
+    if git -C "$w" merge-base --is-ancestor "$tip" HEAD; then continue; fi
+    "$L" diffcheck "$wt"
+    [ "$(git -C "$s/wt/$wt" rev-parse HEAD)" = "$tip" ] || die "$branch moved during the merge check"
+    git -C "$w" merge-tree --write-tree HEAD "$tip" >/dev/null ||
+      die "merge $branch into integration manually and resume flow (conflict or unsupported Git)"
+    git -C "$w" merge --no-edit "$tip"
+  done <<<"$(jq -r '[.tasks[] | .wt // .id | select(. != "_int")] | unique[]' "$b")"
+}
+
+controller() {
+  local L action=$1 gate task wt note mode
+  shift
+  L=$(cd "$(dirname "$self")" && pwd -P)/lbo.sh
+  mkdir -p "$s/controller"
+  need_core
+  LBO_HOME=$s/controller "$CORE" lock "$$" || exit $?
+  trap '[ "$(readlink "$s/controller/.lock" 2>/dev/null)" != "$$" ] || rm -f "$s/controller/.lock"' EXIT
+  fid=$(jq -r '.feature.id // empty' "$b")
+  case $action in
+    verify) [ "$#" -eq 0 ] || die "usage: lbo verify"; verify_plan; return ;;
+    batch) [ "$#" -eq 0 ] || die "usage: lbo batch"; verify_batch; return ;;
+  esac
+  [ "$#" -le 1 ] || die "usage: lbo flow [task]"
+  "$L" recover
+  mode=$(jq -r '.loop.status' "$b")
+  case $mode in WAIT|HALT) echo "loop: $mode"; return ;; esac
+  if [ -z "$fid" ] || jq -e '.feature.gate=="CLOSED" and (.tasks|length)==0' "$b" >/dev/null; then
+    if jq -e --arg id "$fid" 'any(.items[]?; .id==$id and .status=="ACTIVE")' "$(backlog_file "$s")" >/dev/null; then
+      "$L" close
+    else
+      "$L" next
+    fi
+    return
+  fi
+  if jq -e '(.steps // [] | length)>0 or any(.tasks[]; .status=="IN_PROGRESS")' "$b" >/dev/null; then
+    "$L" status; return
+  fi
+  if jq -e 'any(.tasks[]; .status!="DONE")' "$b" >/dev/null; then
+    task=$(jq -r --arg id "${1:-}" '[.tasks[] | select(.status=="DONE") | .id] as $done |
+      [.tasks[] | select((.status=="READY" or .status=="PAUSED") and ($id=="" or .id==$id)
+       and (((.deps // []) - $done)|length==0))][0].id // empty' "$b")
+    [ -n "$task" ] || die "no runnable task: inspect dependencies or blocked work with lbo status"
+    wt=$(wt_of "$task")
+    "$L" wt "$wt" >/dev/null
+    note=$("$L" brief "$task")
+    "$L" start "$task"
+    echo "Dispatch $task using $note"
+    return
+  fi
+  if jq -e '(.tasks|length)==0' "$b" >/dev/null; then echo "Plan $fid with lbo.sh tasks"; return; fi
+  while :; do
+    gate=$(jq -r '.feature.gate // "WORK"' "$b")
+    case $gate in
+      WORK|OPEN)
+        if jq -e 'any(.tasks[]; (.wt // .id) != "_int")' "$b" >/dev/null; then
+          integrate_clean
+        fi ;;
+      VERIFY) verify_plan ;;
+      LAND)
+        mode=$(jq -r '.feature.land // "manual"' "$b")
+        case $mode in
+          ff) "$L" land ff ;;
+          squash) "$L" land squash "$fid: $(jq -r '.feature.goal // "completed work"' "$b")" ;;
+          *) if ! holds "lbo/$fid/integration" HEAD; then "$L" gate; return; fi ;;
+        esac ;;
+      CLOSED) "$L" close; return ;;
+      *) "$L" gate; return ;;
+    esac
+    "$L" gate next
+  done
+}

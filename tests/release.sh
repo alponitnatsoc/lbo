@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."; top=$PWD
 unset "${!GIT_@}"
+if [ "$(command -v git)" = /usr/bin/git ] && real_git=$(xcrun -f git 2>/dev/null) && [ -x "$real_git" ]; then
+  PATH=${real_git%/git}:$PATH
+fi
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL release: $1" >&2; cat "$T/out" >&2; exit 1; }
 export GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1 LOG=$T/log FAKE=$T RELEASE_WAIT_S=0 RELEASE_TRIES=3
@@ -29,7 +32,7 @@ BREW
 printf '#!/bin/sh\necho Darwin; [ "$1" = -s ] || echo "${SYSTEM:-1}"\n' > "$T/bin/uname"; printf '#!/bin/sh\n' > "$T/bin/shellcheck"
 printf '#!/bin/sh\n[ "$1" != --version ] || exit 0; echo "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
 printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [ "${TEST_FAIL:-}" != "$n" ]\n' |
-  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" > "$T/r/tests/writers.sh"
+  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/controller.sh" "$T/r/tests/driver.sh" > "$T/r/tests/writers.sh"
 # HOLD: it waits, and then fails. SWITCH: meanwhile somebody checks out another commit
 { echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
   echo '[ -z "${SWITCH:-}" ] || git switch -q --detach HEAD~1'; tail -1 "$T/r/tests/smoke.sh"; } > "$T/r/tests/state.sh"
@@ -53,8 +56,8 @@ run 1.2.3 --check || fail "--check should pass"
 export PATH=$T/bin:$PATH
 CARGO_FAIL=build run 1.2.3 && fail "a build that fails on the Mac should stop it"
 grep -q '^check smoke' "$LOG" && fail "the smoke test ran before the program was built"
-for n in smoke core writers state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
-for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers state; do   # the last run got to the last check
+for n in smoke core writers controller driver state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
+for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers controller driver state; do   # the last run got to the last check
   grep -qx "check $n" "$LOG" || fail "the release does not run: $n"
 done
 
@@ -67,6 +70,9 @@ ran || fail "the checks should have run on this Mac"; passed || fail "the pass s
 CHECKS=running run 1.2.3 && fail "checks that never finish should stop it"
 ran && fail "the same content was checked twice"
 SYSTEM=2 passed && fail "a pass on another version of the system counts"
+cp "$T/bin/shellcheck" "$T/shellcheck"
+echo '#' >> "$T/bin/shellcheck"; passed && fail "a pass counts with a replaced ShellCheck binary"
+cat "$T/shellcheck" > "$T/bin/shellcheck"; passed || fail "a byte-identical ShellCheck changed the tool fingerprint"
 echo x > new; passed && fail "a pass counts in a checkout with a new file"; rm new
 echo x >> scripts/a.sh; passed && fail "a pass counts in a checkout with a change"
 git update-index --assume-unchanged scripts/a.sh; passed && fail "a pass counts with a change that git overlooks"; git update-index --no-assume-unchanged scripts/a.sh; git checkout -q scripts/a.sh
@@ -91,22 +97,34 @@ for how in fails stopped; do
   wait $held && fail "the held run should end with a failure"; passed && fail "a run that $how should take back a pass from meanwhile"
 done
 
-# ---- the hook: everything for a change, the smoke test for texts, nothing for what has passed ------------------------------------------------
+# ---- the hook checks what is sent regardless of local full passes --------------------------------------
 zero=0000000000000000000000000000000000000000; base=$(git rev-parse HEAD~1)
 hook() { : > "$LOG"; echo "refs/heads/x $1 refs/heads/x $2" | .githooks/pre-push > "$T/out" 2>&1; }
-hook HEAD "$base" && ran || fail "a changed script should run every check"
-hook HEAD "$base" && ! grep -q '^check' "$LOG" || fail "what has passed should not run again"
-echo more >> docs/a.md; git commit -qam text; hook "$(git rev-parse HEAD)" "$(git rev-parse HEAD~1)" && grep -q '^check smoke' "$LOG" && ! ran || fail "a change of texts needs only the smoke test"
-passed && fail "the smoke test alone is no full pass"
-TEST_FAIL=smoke hook HEAD "$(git rev-parse HEAD~1)" && fail "a failing smoke test should stop the push"
-hook HEAD "$base" && ran || fail "a script and a text need every check"
-git commit -q --allow-empty -m "same again"; echo y >> scripts/a.sh; git commit -qam code; hook HEAD "$zero" && ran || fail "a new branch is compared with main"
-git branch -q other HEAD~1; hook "$(git rev-parse other)" "$base" && fail "a branch that is not checked out was not tested, and should not be pushed"; grep -q "is not what is checked out" "$T/out" && ! grep -q '^check' "$LOG" || fail "it should say why"; git branch -qD other
-# In a real push, git puts its own folder first in PATH: a pass from the terminal counts there, and the reverse
+docs_only() { [ "$(cat "$LOG")" = 'check smoke --docs-only' ]; }
+hook HEAD "$base" && docs_only || fail "a script change should get just the documentation smoke check"
+echo more >> docs/a.md; git commit -qam text
+hook HEAD HEAD~1 && docs_only || fail "a text change should get the documentation smoke check"
+passed && fail "the hook alone is no full pass"
+TEST_FAIL=smoke hook HEAD HEAD~1 && fail "a failing docs check should stop the push"
+echo 'bad  ' >> scripts/a.sh; git commit -qam whitespace
+hook HEAD HEAD~1 && fail "whitespace in submitted content should stop the push"
+grep -q "trailing whitespace" "$T/out" && [ ! -s "$LOG" ] || fail "the hook should report whitespace before running the docs check"
+git reset -q --hard HEAD~1
+echo y >> scripts/a.sh; git commit -qam code
+hook HEAD "$zero" && docs_only || fail "a new branch should get the same lightweight checks"
+git branch -q other HEAD~1
+hook other "$base" && fail "a branch that is not checked out should not be pushed"
+grep -q "is not what is checked out" "$T/out" && [ ! -s "$LOG" ] || fail "the hook should say why"; git branch -qD other
+echo 'uncommitted  ' >> scripts/a.sh
+hook HEAD HEAD~1 && [ ! -s "$LOG" ] && grep -q "checked submitted content for whitespace" "$T/out" || fail "a dirty checkout should only be checked for submitted whitespace"
+git checkout -q -- scripts/a.sh
+hook "$zero" "$base" && [ ! -s "$LOG" ] || fail "a deletion needs no check"
+# A real push must preserve the same checks, including when a full pass is recorded in the terminal.
 push() { : > "$LOG"; git -c core.hooksPath=.githooks push -q origin "HEAD:refs/heads/$1" > "$T/out" 2>&1 || fail "the push of $1"; }
-echo p >> scripts/a.sh; git commit -qam "for a push"; tests/all.sh > "$T/out" 2>&1; passed || fail "all.sh should pass"; push one; ! grep -q '^check' "$LOG" || fail "a pass from the terminal does not count in the hook of a push"
-echo q >> scripts/a.sh; git commit -qam "for another"; push two; ran || fail "the hook should run the checks"; passed || fail "a pass from the hook of a push does not count in the terminal"; git push -q --no-verify origin :one :two
-hook "$zero" "$base" && ! grep -q '^check' "$LOG" || fail "a deletion needs no check"
+push one; docs_only || fail "a real push should run only the docs check"
+tests/all.sh > "$T/out" 2>&1 && passed || fail "all.sh should pass"
+push two; docs_only && passed || fail "the lightweight hook should preserve the terminal pass"
+git push -q --no-verify origin :one :two
 
 # ---- texts only? In doubt: no ------------------------------------------------------------------------------------------------------------
 texts() { tests/text-only.sh "$@" > "$T/out" 2>&1; }
