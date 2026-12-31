@@ -830,6 +830,48 @@ t_doctor_unfinished() {
   two_tasks; ok land ff; finished; git rm -q src/a.x src/b.x; git commit -qm "not needed any more"; doctor; silent "later work removed it, nobody rolled it back"
   two_tasks; ok land ff; finished; stops undone rollback R01 --reset; doctor; says "UNFINISHED: nothing of R01 is left on main"
 }
+clean_on() { two_tasks; ok backlog project '{"clean_repo":true}'; I=$S/wt/_int; edit board.json '.feature.gate = "LAND" | .tasks |= map(.status = "DONE")'; }   # R01 is ready to land in a project with clean_repo
+t_clean_repo_setting() {   # off by default, and then nothing changes; a value that would be taken for off is refused
+  two_tasks; I=$S/wt/_int; put "$I" AGENTS.md rules rules; put "$I" .claude/s.json x x; mkdir .codex; echo x > .git/info/exclude; echo .codex/ >> .git/info/exclude; echo x > .codex/x
+  doctor; no_says "clean_repo"; ok land ff; no_says "clean_repo"; holds AGENTS.md
+  two_tasks; mkdir .claude; echo x > .claude/x; no "uncommitted changes" land ff
+  no "clean_repo is true or false" backlog project '{"clean_repo":"yes"}'; no "clean_repo is true or false" backlog import '{"clean_repo":1,"items":[]}'
+  ok backlog project '{"clean_repo":true}'; is "$S/backlog.json" '.clean_repo == true'; ok backlog project '{"clean_repo":null}'; is "$S/backlog.json" 'has("clean_repo") | not'
+}
+t_clean_repo_refuses() {   # each kind, in any folder, added or changed; the refusal changes nothing, also no tag
+  local f was how
+  for f in AGENTS.md CLAUDE.md "App/new part/AGENTS.md" .codex/config.toml "App/.claude/my settings.json" .agents/skills/x/SKILL.md App/graphify-out/graph.json; do
+    clean_on; put "$I" "$f" x x; was=$(refs); no "new:     $f" land squash one; same "$was" "$(refs)" "after the refusal of $f"
+  done
+  clean_on; ln -s a "$I/CLAUDE.md"; git -C "$I" mv a .claude; git -C "$I" add -A; git -C "$I" commit -qm link; no "new:     CLAUDE.md" land ff; says "new:     .claude"
+  for how in ff squash; do   # a file that is there already may go, but not change
+    land_as $how; clean_on; put . AGENTS.md old old; put . App/CLAUDE.md old old; git -C "$I" merge -q --no-ff -m main main; put "$I" AGENTS.md new new; no "changed: AGENTS.md" "${LAND[@]}"; no_says "App/CLAUDE.md"
+    git -C "$I" rm -q AGENTS.md App/CLAUDE.md; git -C "$I" commit -qm gone; ok "${LAND[@]}"; gone_from AGENTS.md; gone_from App/CLAUDE.md; no_says "clean_repo"
+  done
+  clean_on; for f in $(seq 1 25); do echo x > "$T/f"; mkdir -p "$I/.agents"; cp "$T/f" "$I/.agents/$f"; done; git -C "$I" add -A; git -C "$I" commit -qm many; no "and 5 more" land ff
+}
+t_clean_repo_allows() {   # the app's own files with names like these
+  local f; clean_on
+  for f in agents/a.x "src/agents/my agent.x" src/Claude.swift docs/agents.md docs/claude.md App/MyAGENTS.md App/AGENTS.md.txt src/claude/x .claudeignore src/graphify-output/x codex/x x.claude/y; do put "$I" "$f" x x; done
+  doctor; no_says "clean_repo"; ok land ff; no_says "clean_repo"; holds src/Claude.swift; holds agents/a.x
+}
+t_clean_repo_warns() {   # what git does not track, and graphify's hooks: said by next, land and doctor, and nothing is stopped
+  local how all='.claude/ (untracked), App/AGENTS.md (untracked), .codex/ (ignored), graphify-out/ (ignored), graphify hook post-commit'
+  for how in ff squash; do
+    land_as $how; clean_on; printf 'graphify-out/\n.codex/\nnode_modules/\n' >> .git/info/exclude; hook post-commit ": graphify"
+    mkdir -p graphify-out .codex .claude App node_modules/p; echo x > graphify-out/graph.json; echo x > .codex/x; echo x > .claude/settings.local.json; echo x > App/AGENTS.md; echo x > node_modules/p/CLAUDE.md
+    doctor; says "$all"; echo mine > junk; no "uncommitted changes" "${LAND[@]}"; rm junk
+    ok "${LAND[@]}"; says "landed R01"; says "$all"; no_says node_modules; holds .claude/settings.local.json; holds graphify-out/graph.json; ok gate next; ok close; ok next; says "$all"
+  done
+  clean_on; mkdir .claude; echo x > .claude/x; stops staged land squash one; ok status; says "is staged on main"; ok land squash one; holds .claude/x   # finished as without the file
+  clean_on; mkdir .claude; echo x > ".claude/my x"; hook pre-commit "echo f >> src/a.x; exit 1"; no "in git stash" land squash one; holds ".claude/my x"; same "?? .claude/" "$(git status --porcelain)" "the checkout"; no_says "cannot set aside"
+  clean_on; put . AGENTS.md x x; echo y > AGENTS.md; no "uncommitted changes" land ff   # a tracked file with changes is the person's work
+}
+t_clean_repo_ways_on() {   # after the refusal: the task it names makes the requirement land; or it is parked, and the next one starts
+  clean_on; put "$I" App/AGENTS.md x x; no '"wt": "_int"' land ff; says 'unattended: lbo.sh park "<reason>"'
+  ok tasks '[{"id":"C1","title":"no agent files","role":"worker","wt":"_int","writes":["App/AGENTS.md"]}]'; no "" gate next; ok start C1; rm "$I/App/AGENTS.md"; ok commit C1 "no agent files"; ok finish C1 DONE; ok land ff; says "landed R01"; gone_from App/AGENTS.md; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  clean_on; put "$I" AGENTS.md x x; edit board.json '.loop.autonomy = "decide" | .loop.status = "RUN"'; no "agent files" land ff; ok park "needs AGENTS.md"; is "$S/backlog.json" '.items[0].status == "PARKED"'; is "$S/board.json" '.loop.status == "RUN"'; ok next R03; is "$S/backlog.json" '.items[2].status == "ACTIVE"'
+}
 by_hand() { two_tasks; git merge -q lbo/R01/integration; edit board.json '.feature.gate = "CLOSED" | .tasks = []'; ok close; edit backlog.json '.items[1].deps = []'; }   # landed by hand, and nobody ran clean
 t_left_over() {
   local w; by_hand; w=$S/wt; echo mine > "$w/T1/junk"; git -C "$w/T2" checkout -q --detach; git -C "$w/T2" commit -q --allow-empty -m loose; ok next

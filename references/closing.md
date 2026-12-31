@@ -39,6 +39,8 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
      `lbo.sh decide` as an `ASK:` that names the branch, then `lbo.sh gate next`.
    - `uncommitted changes`: they are the person's. Never commit, stash or discard them: ask the person;
      unattended, `lbo.sh park "<reason>"`.
+   - `adds or changes agent files` (a project with `clean_repo`): one task as the message says, not a fix round, then land
+     again. When the requirement needs the file or it is still named: ask the person; unattended, park.
 6. **CLOSED.** `lbo.sh close '{"quota_pct": 12, "blocked": 0, "human_stops": 1, "sessions": 2}'`,
    with the real figures; leave out one you do not know. `human_stops` counts each time the user
    had to step in beyond `next`. It archives the tasks, counts tasks, retries and fix rounds,

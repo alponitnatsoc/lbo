@@ -64,7 +64,7 @@
 #   lbo.sh accept <draft> [--confirmed-replace]   commit a confirmed draft to the backlog and map (also a revised NEEDS_UPDATE item)
 #   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
 #   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
-#   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs)
+#   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs, clean_repo)
 #   lbo.sh backlog requeue <id>             let a parked or rolled-back item start again
 #   lbo.sh request [text]       save a request (argument or stdin) as drafts/<next id>.request.md; prints the id
 #   lbo.sh diff                 write the active feature's diff to a file for a reviewer
@@ -248,12 +248,34 @@ owner_gone() {   # $1 "pid|start": true only when that session has certainly end
   [ "$now" != "$was" ]
 }
 
+# ---- clean_repo: a project that wants no files of coding agents in its repository ----------------
+# In any folder, but only these whole names in these capitals: an app may have `agents/`, `Claude.swift` or `docs/agents.md`.
+AGENT_FILES=(); NOT_AGENT_FILES=(.)
+for x in AGENTS.md CLAUDE.md .codex '.codex/**' .claude '.claude/**' .agents '.agents/**' graphify-out 'graphify-out/**'; do
+  AGENT_FILES+=(":(glob)**/$x"); NOT_AGENT_FILES+=(":(exclude,glob)**/$x")
+done
+clean_repo() { jq -e '.clean_repo == true' "$s/backlog.json" >/dev/null 2>&1; }
+dirty() {   # the changes in the checkout that stop `land`. With clean_repo an untracked agent file does not: it cannot land
+  clean_repo || { git -C "$r" status --porcelain; return; }
+  git -C "$r" status --porcelain --untracked-files=no
+  git -C "$r" status --porcelain -- "${NOT_AGENT_FILES[@]}"
+}
+agent_note() {   # with clean_repo: the agent files in the checkout, in one line. Only a warning, whatever git keeps of them
+  local all
+  clean_repo || return 0
+  in_git() { git -C "$r" -c core.quotePath=false ls-files "${@:2}" -- "${AGENT_FILES[@]}" |   # each folder once
+    sed -nE "s#^((.*/)?(\.codex|\.claude|\.agents|graphify-out))(/.*)?\$#\1/ ($1)#p; s#^((.*/)?(AGENTS|CLAUDE)\.md)\$#\1 ($1)#p" | sort -u; }
+  all=$(in_git tracked; in_git untracked --others --exclude-standard; in_git ignored --others --ignored --exclude-standard --directory
+    grep -ls graphify "$(git -C "$r" rev-parse --path-format=absolute --git-path hooks)"/* | sed 's#.*/#graphify hook #')
+  [ -z "$all" ] || echo "warning: clean_repo is on, and the checkout has: $(head -20 <<<"$all" | paste -sd, - | sed 's/,/, /g')$([ "$(grep -c . <<<"$all")" -le 20 ] || echo ", and more"). They stop nothing: leave them to the person. lbo itself needs those of graphify"
+}
+
 # ---- landing and undoing: how far git got when a command was stopped -----------------------------
 stop_at() { [ "${LBO_STOP_AT:-}" != "$1" ] || kill -9 $$; }   # for tests/state.sh: stop at this point
 holds() { git -C "$r" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # commit $1 is in $2
 tree_of() { git -C "$r" rev-parse -q --verify "$1^{tree}"; }
 branch_in() { git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null || true; }   # the branch of a folder; empty when it is on none
-only_staged() { ! git -C "$r" status --porcelain | grep -qv '^[MADRT]  '; }
+only_staged() { ! dirty | grep -qv '^[MADRT]  '; }
 put_away() {   # $1 = a worktree: remove it when nothing in it can be lost
   local h; h=$(git -C "$1" rev-parse -q --verify HEAD 2>/dev/null) || return 1
   [ -n "$(git -C "$r" for-each-ref --count=1 --contains "$h" refs/heads refs/tags 2>/dev/null)" ] || return 1
@@ -881,6 +903,7 @@ EOF
     done <<EOT
 $(jq -r '.items[]? | select(.checkpoint and .status == "DONE") | [.id, .checkpoint.before, .checkpoint.after, .checkpoint.branch] | @tsv' "$s/backlog.json" 2>/dev/null)
 EOT
+    agent_note
     [ -n "$warn" ] && echo "warnings:$warn"
     [ -n "$fix" ] && printf 'to fix:%s\n' "$fix"
     if [ -n "$block" ]; then echo "ready: no ->$block"; exit 1; fi
@@ -1226,6 +1249,7 @@ EOT
       if put_away "$d"; then echo "  removed the old worktree $d"
       else set_aside "$d" || echo "  git cannot remove or move the old worktree $d: it has work that is not saved"; fi
     done
+    agent_note
     ;;
   close)
     [ "${1:-}" != - ] || set -- "$(cat)"   # before the lock: this input may take long, or never end
@@ -1646,16 +1670,26 @@ EOF
       echo "nothing to land; go on with: lbo.sh gate next   ($here has everything of $fid: merged by hand, or it needed no change. There is no checkpoint, so nothing for rollback)"; exit 0
     fi
     [ "$before $on" = "$(git -C "$r" rev-parse HEAD) $here" ] && begun=" A landing of $fid was stopped or refused here before, so part of them may be lbo's." || begun=""
-    [ -z "$(git -C "$r" status --porcelain)" ] || die "the checkout has uncommitted changes; land refuses to touch it.$begun Ask the person to commit or stash them; unattended: lbo.sh park \"<reason>\""
+    [ -z "$(dirty)" ] || die "the checkout has uncommitted changes; land refuses to touch it.$begun Ask the person to commit or stash them; unattended: lbo.sh park \"<reason>\""
     holds HEAD "$tip" || die "the checked-out branch has moved since the feature started; merge $int by hand"
+    if clean_repo; then
+      found=$(git -C "$r" -c core.quotePath=false diff-tree -r --name-status --no-renames --diff-filter=d HEAD "$tip" -- "${AGENT_FILES[@]}") || die "git could not compare $int with $here; nothing was landed"
+      n=$(grep -c . <<<"$found" || true)
+      [ "$n" = 0 ] || die "clean_repo is on, and $fid adds or changes agent files, which this project keeps out of its repository. Nothing was landed:
+$(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$n" -le 20 ] || printf '\n  and %s more' $((n - 20)))
+  Fix it once: a Worker task on the integration branch (\"wt\": \"_int\", \"writes\": these paths) that deletes the new ones and puts the changed ones back to git show $(git -C "$r" rev-parse --short HEAD):<path>. Then the same lbo.sh land command again.
+  If $fid needs such a file, or one is still named after that task: ask the person; unattended: lbo.sh park \"<reason>\""
+    fi
     [ -n "$before" ] && [ "$on" = "$here" ] || before=$(git -C "$r" rev-parse HEAD)
     on=$here; tag "$tip"; stop_at tagged
     case $want in
       ff) git -C "$r" merge -q --ff-only "$tip" ;;
       squash) git -C "$r" merge -q --squash "$tip"; stop_at staged
               git -C "$r" commit -q -m "$msg" || { git -C "$r" reset -q --merge 2>/dev/null || true
-                if [ -n "$(git -C "$r" status --porcelain)" ]; then   # it was clean, so this is what lbo staged and what the hook did
-                  git -C "$r" stash push -q -u -m "lbo land $fid" || die "git refused the commit of $fid, and a hook changed files that git cannot set aside (see: git status)"
+                if [ -n "$(dirty)" ]; then   # it was clean, so this is what lbo staged and what the hook did
+                  mine=(); if clean_repo; then while IFS= read -r -d '' x; do   # untracked agent files were there before, and stay
+                    [ "${#mine[@]}" -gt 0 ] || mine=(-- .); mine+=(":(exclude,literal)$x"); done < <(git -C "$r" ls-files -z --others --exclude-standard -- "${AGENT_FILES[@]}"); fi
+                  git -C "$r" stash push -q -u -m "lbo land $fid" ${mine[@]+"${mine[@]}"} || die "git refused the commit of $fid, and a hook changed files that git cannot set aside (see: git status)"
                   die "git refused the commit of $fid, and a hook (or you, meanwhile) changed files. $here is as it was; the changes are in git stash, as \"lbo land $fid\". Commit what the hook changes on $int, then land again"
                 fi
                 die "git refused the commit of $fid (a hook?); $here is as it was. When the cause is fixed, run the same command again"; } ;;
@@ -1667,6 +1701,7 @@ EOF
     core landed --before "$before" --after "$after" --branch "$here" --mode "$want" -- "$fid"; stop_at recorded
     after_landing "$fid" "$after"; stop_at cleaned
     echo "landed $fid on $here at $after (not pushed); checkpoint tag lbo/$fid; undo with: lbo.sh rollback $fid"
+    agent_note
     ;;
   try)
     # Open an older version in one reused folder, so a rollback can be tested before it is done. Switching keeps

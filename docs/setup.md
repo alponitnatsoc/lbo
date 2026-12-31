@@ -127,6 +127,17 @@ Run `lbo setup` again after changing model names or roles. How finished work lan
 (`manual`, `ff` or `squash`) is set per project, and roles can be too, each with a command:
 `lbo backlog project '{"land": "squash"}'` and `lbo backlog project '{"roles": {"docs": "always"}}'`.
 
+**A repository without agent files.** `lbo backlog project '{"clean_repo": true}'` (off by default; `null` turns it off) keeps
+these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` and `graphify-out`.
+
+- `land` refuses a requirement that adds or changes one, names the files and says what to do. Removing one is always allowed. An
+  unattended run takes them out with one task, or parks the requirement.
+- Only these exact names count, so an app's own `agents/`, `Claude.swift` or `docs/agents.md` is no problem.
+- What is in your checkout, tracked or not, and graphify's git hooks are only a warning in `next`, `land` and `doctor`. An
+  untracked agent file does not stop `land`, as another untracked file does.
+- With `manual` landing you merge yourself, so nothing checks it. With `ff` a file that a later commit took out stays in the
+  history; `squash` leaves no trace of it.
+
 ## Project setup, once per repository
 
 From inside the repo:

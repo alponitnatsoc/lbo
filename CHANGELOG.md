@@ -9,6 +9,10 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `rollback <id> --done` records that you undid a landing yourself, for when lbo cannot prove it: later work can have a line in
   common with it, such as an import. lbo names this command when it applies, and refuses it while the landing is still there.
 - `lbo.sh usage <pct> [reset]` takes the time the 5-hour window resets, and prints until when the figure counts.
+- The project setting `clean_repo` (off by default) keeps the files of coding agents out of the repository: `land` refuses a
+  requirement that adds or changes `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` or `graphify-out`, in any folder, and
+  says how to go on. Found in a real project whose requirement texts told agents to build the code graph inside it. What is in
+  the checkout, and graphify's hooks, are only a warning in `next`, `land` and `doctor`.
 
 ### Changed
 

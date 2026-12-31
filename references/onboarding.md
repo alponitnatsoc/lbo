@@ -69,6 +69,8 @@ requirement text. To correct an item later: `lbo.sh backlog set <id> '{"size": "
 - A final audit or review requirement stays a normal item with `"review": true`.
 - Ask the user once how finished work should land: `manual`, `ff`, or `squash` (one commit per
   requirement). It is `land` in the file, or later `lbo.sh backlog project '{"land": "squash"}'`.
+- If the person wants no files of coding agents in the repository: `lbo.sh backlog project '{"clean_repo": true}'`. `land`
+  then refuses them. Its warning about files that git does not track asks nothing of you: leave them.
 
 Then `next`: continue with `references/starting.md`.
 

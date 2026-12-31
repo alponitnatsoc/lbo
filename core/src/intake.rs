@@ -287,6 +287,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
     }
     backlog.land = given.land.or(backlog.land);
     backlog.other.extend(given.other);
+    check_clean_repo(&backlog)?;
     let count = given.items.len();
     for mut item in given.items {
         let id = item.id.clone();
@@ -320,6 +321,11 @@ fn check_land(land: &str) -> Result<(), Failure> {
     if ["manual", "ff", "squash"].contains(&land) { Ok(()) } else { refuse(format!("land is manual, ff or squash, not '{land}'")) }
 }
 
+/// Anything but true and false would read as off without a word.
+fn check_clean_repo(backlog: &Backlog) -> Result<(), Failure> {
+    if backlog.other.get("clean_repo").is_none_or(Value::is_boolean) { Ok(()) } else { refuse("clean_repo is true or false") }
+}
+
 /// Changes fields of an item; `null` removes one. What lbo itself records is not among them.
 fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
     let recorded = ["id", "status", "result", "checkpoint", "parked", "rolled_back_at", "by", "before"];
@@ -340,7 +346,7 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, out: &mut S
     Ok(())
 }
 
-/// Changes the settings at the top of the backlog: land, roles, docs.
+/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo.
 fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
     if fields.contains_key("items") {
         return refuse("items are added with lbo.sh accept or lbo.sh backlog import");
@@ -352,6 +358,7 @@ fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) 
     if let Some(land) = &backlog.land {
         check_land(land)?;
     }
+    check_clean_repo(&backlog)?;
     store.save(Change::default().json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "project: set {changed}");
     Ok(())
