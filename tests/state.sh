@@ -628,7 +628,8 @@ t_exec_folder() {   # a check tests the change: called in the main checkout, `ex
   # one running task: its worktree, and its check limit counts; with a step in _int as well, there are two
   ok start T1; no "$w/_int" exec both 'pwd -P'; ok finish gate verifier DONE; ok start R02 analyst; ok exec one 'pwd -P'; ran_in "$w/T1" one
   edit ../../config.json '.check_runs_max = 1'; no "check run limit reached for T1" exec again 'pwd -P'; edit ../../config.json 'del(.check_runs_max)'
-  # two: refused from outside, unchanged from inside, also in the worktree of neither
+  # two: refused from outside, unchanged from inside, also in the worktree of neither. With the analyst three agents run
+  setting 'del(.runtimes.claude.max_parallel)'
   ok start T2; no "$w/T2" exec two 'pwd -P'; says "$w/T1"; gone_from "$S/logs/R01-two.log"
   for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
   ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
