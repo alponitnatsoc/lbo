@@ -1,5 +1,5 @@
-//! The part of lbo that knows the state files. `scripts/lbo.sh` finds the project and does the git and agent work; it
-//! calls this program to change any state file, and for `status`, `report` and `stale`.
+//! lbo. `scripts/lbo.sh` and `scripts/loop.sh` start it as the front end (`front.rs`, core/PORTING.md); commands that
+//! are still shell call it to change any state file, and for `status`, `report` and `stale`:
 //!
 //!   lbo-core <command> --home <lbo home> --project <folder> --lane <folder> --root <checkout> [--option value ...] -- [words]
 //!   lbo-core lock <pid>      take the lock for the lbo.sh with this process id (LBO_HOME names the home)
@@ -11,14 +11,22 @@
 mod args;
 mod calibration;
 mod checks;
+mod cmd;
+mod config;
+mod context;
 mod decisions;
 mod driver;
 mod folders;
+mod front;
+mod git;
 mod intake;
 mod ledger;
 mod locate;
+mod lock;
 mod model;
 mod onboarding;
+mod out;
+mod owner;
 mod paths;
 mod process;
 mod quota;
@@ -27,6 +35,7 @@ mod requirement;
 mod stale;
 mod status;
 mod store;
+mod sys;
 mod time;
 mod work;
 
@@ -36,6 +45,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Args;
+use folders::Folders;
 
 /// Why a command stopped: the message for the person and the exit code.
 pub struct Failure {
@@ -47,11 +57,17 @@ impl Failure {
     pub fn new(code: u8, message: impl Display) -> Self {
         Failure { message: message.to_string(), code }
     }
+
+    /// Ends a command with this code and no message: what failed has already said why.
+    pub fn silent(code: u8) -> Self {
+        Failure::new(code, "")
+    }
 }
 
 /// Commands add their text to `out`; `main` decides what of it is shown after a failure.
 fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<ExitCode, Failure> {
     let command = given.next().unwrap_or_default();
+    // The front end: the launchers name themselves, so the program knows which one a person or agent called.
     if command == "interface" {
         out.push_str("lbo-onboarding-v1\n");
         return Ok(ExitCode::SUCCESS);
@@ -69,34 +85,41 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         return overlap(&args, out);
     }
     let folders = &args.folders()?;
-    match command.as_str() {
-        "status" => return status::run(folders, out),
+    let orphans = if command == "status" { args::read_stdin().map_err(|e| Failure::new(1, format!("cannot read the orphaned work: {}", e.message)))? } else { String::new() };
+    state_command(&command, folders, &args, &orphans, out)
+}
+
+/// The commands on state files, for the shell (above) and for the front end (`front::internal`). `orphans` is what
+/// `status` shows after the board: the lines of `recover --check`.
+pub fn state_command(command: &str, folders: &Folders, args: &Args, orphans: &str, out: &mut String) -> Result<ExitCode, Failure> {
+    match command {
+        "status" => return status::run(folders, orphans, out),
         "report" => return report::run(folders, out),
         "stale" => return stale::run(folders, args.words.first().map(String::as_str), out),
         "runtime" => driver::runtime(folders, out)?,
-        "used" => driver::used(folders, &args, out)?,
-        "start" => work::start(folders, &args, out)?,
-        "finish" => work::finish(folders, &args, out)?,
-        "handoff" => work::handoff(folders, &args, out)?,
-        "tasks" => work::tasks(folders, &args, out)?,
-        "next" => requirement::next(folders, &args, out)?,
-        "feature" => requirement::feature(folders, &args, out)?,
-        "gate" => requirement::gate(folders, &args, out)?,
-        "close" => requirement::close(folders, &args, out)?,
-        "park" => requirement::park(folders, &args, out)?,
-        "landed" => requirement::landed(folders, &args)?,
-        "rolled-back" => requirement::rolled_back(folders, &args, out)?,
-        "request" => intake::request(folders, &args, out)?,
-        "accept" => intake::accept(folders, &args, out)?,
-        "backlog" => intake::backlog(folders, &args, out)?,
+        "used" => driver::used(folders, args, out)?,
+        "start" => work::start(folders, args, out)?,
+        "finish" => work::finish(folders, args, out)?,
+        "handoff" => work::handoff(folders, args, out)?,
+        "tasks" => work::tasks(folders, args, out)?,
+        "next" => requirement::next(folders, args, out)?,
+        "feature" => requirement::feature(folders, args, out)?,
+        "gate" => requirement::gate(folders, args, out)?,
+        "close" => requirement::close(folders, args, out)?,
+        "park" => requirement::park(folders, args, out)?,
+        "landed" => requirement::landed(folders, args)?,
+        "rolled-back" => requirement::rolled_back(folders, args, out)?,
+        "request" => intake::request(folders, args, out)?,
+        "accept" => intake::accept(folders, args, out)?,
+        "backlog" => intake::backlog(folders, args, out)?,
         "map-seed" => intake::map_seed(folders, out)?,
-        "map-set" => intake::map_set(folders, &args, out)?,
+        "map-set" => intake::map_set(folders, args, out)?,
         "map-preview" => intake::map_preview(folders, out)?,
         "map-refresh" => intake::map_refresh(folders, out)?,
-        "onboard" => onboarding::record(folders, &args)?,
-        "decide" => decisions::decide(folders, &args, out)?,
-        "loop" => driver::run(folders, &args, out)?,
-        "reading" => driver::reading(folders, &args, out)?,
+        "onboard" => onboarding::record(folders, args)?,
+        "decide" => decisions::decide(folders, args, out)?,
+        "loop" => driver::run(folders, args, out)?,
+        "reading" => driver::reading(folders, args, out)?,
         _ => return Err(Failure::new(2, "lbo-core is called by lbo.sh; run: lbo help")),
     }
     Ok(ExitCode::SUCCESS)
@@ -125,7 +148,7 @@ fn lock(pid: Option<String>) -> Result<ExitCode, Failure> {
 }
 
 /// In a terminal a person reads it, and types `lbo`; agents call the script by its path, which stays as it is.
-fn as_typed(text: &str) -> String {
+pub fn as_typed(text: &str) -> String {
     let mut typed = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, after)) = rest.split_once("lbo.sh") {
@@ -138,13 +161,20 @@ fn as_typed(text: &str) -> String {
     typed + rest
 }
 
+/// A command that failed changed nothing, so it must not say what it was about to change. These only read, or list
+/// before they refuse what the person has to agree to first.
+pub const SHOWS_ANYWAY: [&str; 4] = ["status", "report", "stale", "accept"];
+
 fn main() -> ExitCode {
+    let mut given = std::env::args_os().skip(1).map(|word| word.to_string_lossy().into_owned());
+    match given.next().as_deref() {
+        Some("cli") => return front::main(front::Program::Lbo, given),
+        Some("drive") => return front::main(front::Program::Loop, given),
+        _ => {}
+    }
     let mut out = String::new();
     let result = run(std::env::args().skip(1), &mut out);
-    // A command that failed changed nothing, so it must not say what it was about to change. These only read, or list
-    // before they refuse what the person has to agree to first.
-    let shows_anyway = ["status", "report", "stale", "accept"];
-    if result.is_err() && !std::env::args().nth(1).is_some_and(|command| shows_anyway.contains(&command.as_str())) {
+    if result.is_err() && !std::env::args().nth(1).is_some_and(|command| SHOWS_ANYWAY.contains(&command.as_str())) {
         out.clear();
     }
     // The reader may have closed the pipe already (`lbo status | head -1`); that is not an error.
@@ -154,9 +184,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(failure) => {
-            let message = if std::io::stderr().is_terminal() { as_typed(&failure.message) } else { failure.message };
-            eprintln!("lbo: {message}");
-            ExitCode::from(failure.code)
+            front::complain(&failure)
         }
     }
 }

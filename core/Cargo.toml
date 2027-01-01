@@ -11,9 +11,11 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a number lbo does not know is written back exactly as it was
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# approved by the owner; only src/sys.rs uses it
+libc = "0.2"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny" # allowed in src/sys.rs only
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

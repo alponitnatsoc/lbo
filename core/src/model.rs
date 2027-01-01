@@ -607,11 +607,23 @@ pub fn read_if_there<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Fail
     if path.is_file() { read(path).map(Some) } else { Ok(None) }
 }
 
+/// The installed defaults the front end found in its skill folder; without it, LBO_CONFIG_DEFAULTS or the built-in ones.
+static CONFIG_DEFAULTS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_config_defaults(path: std::path::PathBuf) {
+    let _ = CONFIG_DEFAULTS.set(path);
+}
+
+pub fn config_defaults() -> Option<&'static Path> {
+    CONFIG_DEFAULTS.get().map(std::path::PathBuf::as_path)
+}
+
 /// Merge the user's config over the installed defaults, matching jq's object merge in config.sh.
 pub fn read_config<T: DeserializeOwned>(folders: &Folders) -> Result<T, Failure> {
     let path = folders.config();
     let source = path.display().to_string();
-    let mut config: Value = match std::env::var_os("LBO_CONFIG_DEFAULTS") {
+    let given = CONFIG_DEFAULTS.get().map(|path| path.clone().into_os_string()).or_else(|| std::env::var_os("LBO_CONFIG_DEFAULTS"));
+    let mut config: Value = match given {
         Some(defaults) => read(Path::new(&defaults))?,
         None => parse(include_bytes!("../../templates/config.json"), "installed config defaults")?,
     };

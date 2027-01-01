@@ -1,0 +1,29 @@
+//! The user-facing commands: one module each (or per group), one arm here.
+
+mod path;
+
+use std::process::ExitCode;
+
+use crate::Failure;
+use crate::context::Ctx;
+use crate::out::Out;
+
+/// `args` are the words after the command.
+pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    match command {
+        "path" => path::run(ctx, args, out),
+        "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
+            "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
+        ))),
+        _ => {
+            eprintln!("lbo: unknown command '{command}'");
+            eprintln!("run lbo help for the list, or lbo help <command> for one");
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+/// lbo-loop (scripts/loop.sh).
+pub fn drive(_ctx: &Ctx, _args: &[String], _out: &mut Out) -> Result<ExitCode, Failure> {
+    Err(Failure::new(2, "lbo-loop is not in this program yet"))
+}

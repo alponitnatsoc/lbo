@@ -1,0 +1,62 @@
+//! What a front-end command prints. It is written at once, so that it keeps its place among what subprocesses print,
+//! or collected when the view lays it out first. A reader that went away (`lbo status | head -1`) is not an error.
+#![allow(dead_code)] // until the port is complete
+
+use std::io::{IsTerminal, Write};
+
+use crate::as_typed;
+
+pub struct Out {
+    collected: Option<String>,
+    terminal: bool,
+    broken: bool,
+}
+
+impl Out {
+    pub fn stdout() -> Out {
+        Out { collected: None, terminal: std::io::stdout().is_terminal(), broken: false }
+    }
+
+    /// Keeps the text for `take`, as a pipe would get it.
+    pub fn collect() -> Out {
+        Out { collected: Some(String::new()), terminal: false, broken: false }
+    }
+
+    pub fn take(self) -> String {
+        self.collected.unwrap_or_default()
+    }
+
+    /// `echo`: a line; in a terminal, a person reads `lbo` for `lbo.sh`.
+    pub fn say(&mut self, line: impl AsRef<str>) {
+        self.text(format!("{}\n", line.as_ref()));
+    }
+
+    /// Like `say`, for text that has its line ends already.
+    pub fn text(&mut self, text: impl AsRef<str>) {
+        if self.terminal {
+            self.raw(as_typed(text.as_ref()));
+        } else {
+            self.raw(text);
+        }
+    }
+
+    /// As it is (`printf`, `cat`, the output of jq).
+    pub fn raw(&mut self, text: impl AsRef<str>) {
+        match &mut self.collected {
+            Some(collected) => collected.push_str(text.as_ref()),
+            None => {
+                let mut stdout = std::io::stdout();
+                self.broken |= stdout.write_all(text.as_ref().as_bytes()).and_then(|()| stdout.flush()).is_err();
+            }
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
+    /// The reader has gone; a long-running command stops.
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+}
