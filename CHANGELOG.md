@@ -38,6 +38,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   **If your two permission rules are in the repository's `.claude/`, move them to your own settings;** `lbo-loop` prints them.
 - A Codex loop session runs under a permission profile that keeps its commands from reading credentials (`~/.ssh`, `~/.aws`, `~/.netrc` and others).
   The `--sandbox` flag that lbo passed before would have switched such a profile off. Your `sandbox_workspace_write` settings no longer count there.
+- Variables named like a key, a secret or a token no longer reach the commands of a Codex loop session.
 
 ## [0.12.0] - 2027-01-01
 

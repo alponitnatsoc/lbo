@@ -900,6 +900,8 @@ impl<'a> Driver<'a> {
                 Some(flags) => command.extend(flags),
                 None => command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir])])),
             }
+            // Codex hands variables named like a key, a secret or a token to every command unless told not to.
+            command.extend(words(&["-c", "shell_environment_policy.ignore_default_excludes=false"]));
             command.extend(words(&["--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false"]));
             command.push(prompt);
             command

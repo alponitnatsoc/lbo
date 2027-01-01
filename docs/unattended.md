@@ -160,4 +160,5 @@ A Codex loop session has a permission profile of its own: it writes in its check
 network, and its commands cannot read where programs keep what they sign in with (`~/.ssh`, `~/.aws`, `~/.config/gh`,
 `~/.netrc`, keychains and the like). Your own `sandbox_mode` and `sandbox_workspace_write` do not count there. A commit that is
 signed with a key in `~/.ssh` cannot be made in such a session. `~/.npmrc` can still be read, since npm reads it for every command.
+Variables whose name has `KEY`, `SECRET` or `TOKEN` in it do not reach its commands either.
 `LBO_CODEX_FLAGS` replaces the profile. With `--sandbox` in it, Codex uses its older sandbox, where credentials can be read.
