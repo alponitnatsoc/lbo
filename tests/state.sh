@@ -2007,6 +2007,61 @@ looks() {   # the session number $1 is a second look that says $2; what it was g
   printf '%s\n' 'printf "%s\n" "$@" > "$R/look.$n"' "printf 'Decision: $2\nWhy: because of $2\nIf wrong: numbers could repeat\n'" > "$R/do.$1"
 }
 session() { printf '%s\n' "$2" > "$R/do.$1"; }   # the session number $1 runs this
+# ---- the second look, small and by stage (follow-up of 2027-01-01) -----------------------------------
+looks_more() {   # the session number $1 is a second look that needs more: $2
+  # shellcheck disable=SC2016
+  printf '%s\n' 'printf "%s\n" "$@" > "$R/look.$n"' "printf 'Decision: NOT ENOUGH\nMissing: $2\n'" > "$R/do.$1"
+}
+t_followup_packet() {   # proves 2.1 and 2.2: lbo gives the look a small packet, and no way into the project
+  local how
+  for how in claude codex; do
+    with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime $how; put "$I" src/big.x "$(head -c 60000 /dev/zero | tr '\0' 'x' | fold -w 80)" big
+    put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""; looks 1 AGREE; relay $how 2 0; says "agrees"
+    cp "$R/look.1" "$T/out"; says "## The change"; says "-assert one"; says "## Checks, the last run of each"; says "- $CHECK: passed on the approved content"
+    says "## Left out"; says "src/big.x ("; says "lines): not part of what was approved"; says "do not open files, run commands or explore the project"; no_says "xxxxxxxxxx"
+    [ "$(wc -c < "$R/look.1")" -lt 30000 ] || fail "the look should get at most the packet's limit"
+    holds "$S/findings/judge-R01-testdiff.packet-1.md"; no_says "--add-dir"
+    if [ $how = codex ]; then says "Read(//**)"; says "Grep(//**)"; no_says "$S/findings/decision-R01-testdiff.md\""
+    else says "--skip-git-repo-check"; says "lbo-look-"; says "\"$LBO_HOME\"=\"deny\""; fi
+  done
+}
+t_followup_not_enough() {   # proves 2.3: one more packet with what was named; then the person, and other work goes on
+  weaker "$RISKY"; put "$I" src/other.x "$(printf 'o%.0s\n' $(seq 30))" other; ok exec check-1 "$CHECK"; decides ""
+  looks_more 1 "src/other.x"; looks 2 AGREE; relay claude 3 0; says "needs more about R01-testdiff: src/other.x"; says "agrees"
+  cp "$R/look.2" "$T/out"; says "This is the second packet"; says "+o"; holds "$S/findings/judge-R01-testdiff.packet-2.md"
+  weaker "$RISKY"; looks_more 1 "the callers"; looks_more 2 "the callers, still"; session 3 'echo went-on > "$R/third"'; relay claude 3 0
+  says "still needs: the callers, still"; says "It waits for you"; holds "$R/third"; ok decisions open; says R01-testdiff; no "R01-testdiff" land ff
+}
+t_followup_look_model() {   # proves 2.4 in part: the look's model is a setting of its own (its default waits for the owner)
+  weaker "$RISKY"; setting '.models.look = {"codex": "look-model-x", "effort": "medium"}'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"
+  says "look-model-x"; says 'model_reasoning_effort="medium"'; no_says "gpt-6.3-astra"
+}
+staged() {   # R01 changes the file $2 and weakens a test, low risk by what it says, at the stage settings $1; the Decider says yes
+  with_looks; proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; [ -z "$1" ] || ok backlog project "$1"
+  put "$I" "$2" changed changed; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
+}
+t_followup_stage() {   # proves 2.5: the stage sets what is critical; unknown counts as real users
+  fresh; no "stage is one of: development, users, money" backlog project '{"stage": "prod"}'; ok backlog project '{"stage": "money"}'; is "$S/backlog.json" '.stage == "money"'
+  staged "" src/privacy/form.x; says "it does not count yet"; says "it changes src/privacy/form.x"
+  staged '{"stage": "users"}' src/shared/util.x; says "it does not count yet"
+  staged '{"stage": "money"}' src/shared/util.x; says "it does not count yet"
+  staged '{"stage": "development"}' src/privacy/form.x; no_says "it does not count yet"; ok_alone land ff; no_says "critical"
+  staged '{"has_users": false}' src/shared/util.x; no_says "it does not count yet"
+  staged '{"stage": "development"}' src/auth/login.x; says "it does not count yet"; says "it changes src/auth/login.x"
+}
+reviewed() {   # R01 is low risk; the review $1 found $2, and the Decider of a loop session says the finding may stay
+  proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; mkdir -p "$S/findings"; printf 'Verdict: FINDINGS 1\n%s\n' "$2" > "$S/findings/$1-T1.md"
+  edit board.json ".feature.reviews[\"$1\"] = {verdict: \"findings\", tip: \"x\", file: \"$S/findings/$1-T1.md\"}"
+  echo "May the finding stay?" > "$S/findings/ask-R01-review.md"; ok_alone start R01-review decider
+  printf 'Decision: APPROVE\nLimit: none\n\nit is fine\n' > "$S/findings/decision-R01-review.md"; ok_alone finish R01-review decider DONE
+}
+t_followup_serious_finding() {   # proves 2.6: a serious finding gets the second look, also when the requirement is low risk
+  reviewed security "src/a.x:1 the name is shown without escaping"; says "it does not count yet"
+  is "$S/decisions.jsonl" 'select(.id == "R01-review") | .level == "critical" and (.risk | startswith("a security finding of the security review"))'
+  reviewed performance "src/a.x:1 a retry can lose data when the disk is full"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a data loss finding")'
+  reviewed performance "src/a.x:1 a refund is charged twice on retry"; says "it does not count yet"
+  reviewed performance "src/a.x:1 the list is sorted twice"; no_says "it does not count yet"
+}
 t_look_low() {   # a Decider's yes of low risk counts at once; one that was given with the person there too
   weaker '{"data_risk": "none", "other_risk": "none"}'; ok_alone land ff; says "approved in your name, not by you: R01-testdiff, by decider"; no_says "critical"
   ok review; says "Low risk:"; says "R01-testdiff: APPROVE"; no_says "Critical:"; ok review check

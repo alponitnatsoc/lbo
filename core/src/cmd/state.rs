@@ -107,7 +107,8 @@ pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let tiers = roles::tiers(&config)?;
     // In a session without the person the code says how much an answer of the Decider's puts at stake, not the Decider.
     let alone = args.iter().any(|arg| arg == "decider") && owner::unattended(&project.state).is_some();
-    let stake = if alone { Repo::new(ctx, &project)?.why_critical()?.unwrap_or_else(|| LOW_RISK.to_string()) } else { String::new() };
+    let step = args.iter().find(|arg| !arg.starts_with('-')).map_or("", String::as_str);
+    let stake = if alone { Repo::new(ctx, &project)?.why_critical_of(step)?.unwrap_or_else(|| LOW_RISK.to_string()) } else { String::new() };
     let mut options = vec![("tiers", tiers.as_str())];
     options.extend(alone.then_some(("critical", stake.as_str())));
     let code = core(ctx, &project, "finish", &options, args, out)?;

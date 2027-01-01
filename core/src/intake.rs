@@ -539,7 +539,12 @@ fn check_land(land: &str) -> Result<(), Failure> {
 /// Anything but true and false would read as off without a word.
 fn check_switches(backlog: &Backlog) -> Result<(), Failure> {
     let wrong = ["clean_repo", "has_users"].into_iter().find(|name| !backlog.other.get(*name).is_none_or(Value::is_boolean));
-    wrong.map_or(Ok(()), |name| refuse(format!("{name} is true or false")))
+    wrong.map_or(Ok(()), |name| refuse(format!("{name} is true or false")))?;
+    let stage = backlog.other.get("stage");
+    if stage.is_some_and(|stage| !stage.as_str().is_some_and(|stage| crate::looks::STAGES.contains(&stage))) {
+        return refuse(format!("stage is one of: {}", crate::looks::STAGES.join(", ")));
+    }
+    Ok(())
 }
 
 /// Changes fields of an item; `null` removes one. What lbo itself records is not among them.
@@ -644,7 +649,7 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
     old.checks.iter().find(|check| !new.checks.contains(check)).map(|check| format!("the check {check} would be gone"))
 }
 
-/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users.
+/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users, stage.
 fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
     if fields.contains_key("items") {
         return refuse("items are added with lbo.sh accept or lbo.sh backlog import");

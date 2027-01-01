@@ -208,9 +208,10 @@ fn is_full(used: &str) -> bool {
     used.parse::<f64>().is_ok_and(|used| used >= 99.0)
 }
 
-/// The same for a session that only reads.
-fn read_only_profile() -> String {
-    format!("permissions.lbo={{extends=\":read-only\",filesystem={{{}}}}}", denied())
+/// The same for a session that only reads, and that does not read these folders either.
+fn read_only_profile(also: &[&str]) -> String {
+    let also: Vec<String> = also.iter().filter(|folder| !folder.is_empty()).map(|folder| format!(",{}=\"deny\"", Value::from(*folder))).collect();
+    format!("permissions.lbo={{extends=\":read-only\",filesystem={{{}{}}}}}", denied(), also.concat())
 }
 
 fn denied() -> String {
@@ -971,22 +972,44 @@ impl<'a> Driver<'a> {
                 order.insert(0, other.to_string());
             }
             self.show_approved(&asked);
+            let root = self.ctx.root().unwrap_or_default();
             let mut found = None;
-            for runtime in order {
-                let model = given(&self.setup.settings, &format!("/models/t3/{runtime}")).map(raw).unwrap_or_default();
+            'runtimes: for runtime in order {
+                let model = self.look_model(&runtime);
                 let same = if runtime == mine { ", of the same provider, as no other can work now" } else { "" };
                 self.say(format!("loop: {id} is critical, so {runtime} {model} takes a second look{same}"))?;
-                let command = self.look_command(&runtime, &model, &asked);
-                let mut heard = Vec::new();
-                let rc = self.run_turn(command, &runtime, Some(&mut heard))?;
-                match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model, &String::from_utf8_lossy(&heard)) {
-                    Ok(Some(said)) => {
-                        found = Some(said);
-                        break;
+                // One packet, and one more with what the reviewer named. It never explores the project itself.
+                let mut wanted = String::new();
+                for round in 1..=2 {
+                    let packet = looks::packet(&root, &self.setup.state, &asked, &wanted);
+                    let _ = fs::write(looks::packet_file(&self.setup.state, &id, round), &packet.text);
+                    let command = self.look_command(&runtime, &model, &asked, &packet, round);
+                    let mut heard = Vec::new();
+                    let rc = self.run_turn(command, &runtime, Some(&mut heard))?;
+                    let heard = String::from_utf8_lossy(&heard).into_owned();
+                    if let Some(missing) = looks::not_enough(&heard) {
+                        if round == 1 {
+                            self.say(format!("loop: {runtime} {model} needs more about {id}: {missing}"))?;
+                            wanted = missing;
+                            continue;
+                        }
+                        let why = format!("the second look had two packets and still needs: {missing}");
+                        if let Err(failure) = looks::give_up_because(self.ctx, &self.setup.state, &asked, &why) {
+                            return fail(1, format!("loop: cannot save the question {id}: {}", failure.message));
+                        }
+                        found = Some(format!("{id}: {why}. It waits for you (lbo decisions open); other work goes on"));
+                        break 'runtimes;
                     }
-                    Ok(None) if rc != 0 && runtime == self.runtime && self.may_wait(&id) && self.ended_at_limit()? => return Ok(false),
-                    Ok(None) => self.say(format!("loop: {runtime} gave no answer about {id}"))?,
-                    Err(failure) => return fail(1, format!("loop: cannot save the second look at {id}: {}", failure.message)),
+                    match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model, &heard) {
+                        Ok(Some(said)) => {
+                            found = Some(said);
+                            break 'runtimes;
+                        }
+                        Ok(None) if rc != 0 && runtime == self.runtime && self.may_wait(&id) && self.ended_at_limit()? => return Ok(false),
+                        Ok(None) => self.say(format!("loop: {runtime} gave no answer about {id}"))?,
+                        Err(failure) => return fail(1, format!("loop: cannot save the second look at {id}: {}", failure.message)),
+                    }
+                    break;
                 }
             }
             match found {
@@ -1041,26 +1064,38 @@ impl<'a> Driver<'a> {
         Ok(has_room(&figures.five) && has_room(&figures.week))
     }
 
-    fn look_command(&self, runtime: &str, model: &str, asked: &Decision) -> Vec<String> {
+    /// The second look's model: `models.look`, of its own. Until the owner allows the switch, a project without it keeps the
+    /// t3 model it had; the default of last resort is never the largest model.
+    fn look_model(&self, runtime: &str) -> String {
+        let named = |path: String| given(&self.setup.settings, &path).map(raw).filter(|model| !model.is_empty());
+        named(format!("/models/look/{runtime}")).or_else(|| named(format!("/models/t3/{runtime}"))).unwrap_or_else(|| looks::look_default(runtime).to_string())
+    }
+
+    fn look_command(&self, runtime: &str, model: &str, asked: &Decision, packet: &looks::Packet, round: usize) -> Vec<String> {
         let state = &self.setup.state;
         let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
-        let prompt = looks::question(self.ctx, state, asked);
+        let prompt = looks::question(self.ctx, state, asked, packet, round);
         if let Some(mut command) = turn::words_of("LBO_CMD") {
             command.push(prompt);
             return command;
         }
-        let effort = given(&self.setup.settings, "/models/t3/effort").map(raw).unwrap_or_else(|| "high".to_string());
+        let setting = |path: &str| given(&self.setup.settings, path).map(raw).filter(|effort| !effort.is_empty());
+        let effort = setting("/models/look/effort").or_else(|| setting("/models/t3/effort")).unwrap_or_else(|| "high".to_string());
         if runtime == "claude" {
-            let home = self.ctx.home.display().to_string();
-            // It has no tool that writes or runs anything, whatever the person's settings allow.
-            let mut command = words(&["claude", "-p", &prompt, "--add-dir", &home, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob"]);
-            command.extend(self.setup.claude_closed.iter().cloned());
+            // It writes and runs nothing, whatever the person's settings allow, and every read is denied: the packet is all it gets.
+            let mut command = words(&["claude", "-p", &prompt, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob"]);
+            command.extend(words(&["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch", "Read(//**)", "Grep(//**)", "Glob(//**)"]));
             return command;
         }
-        // Codex prints only its last message on standard output; its commands can write nothing.
+        // Codex prints only its last message on standard output. Its commands can write nothing, and cannot read the project
+        // or lbo's state; it starts in an empty folder.
+        let root = self.ctx.root().unwrap_or_default().display().to_string();
+        let home = self.ctx.home.display().to_string();
+        let empty = looks::empty_folder();
         words(&[
-            "codex", "exec", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"", "-c", &read_only_profile(),
-            "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false", &prompt,
+            "codex", "exec", "-C", &empty.display().to_string(), "--skip-git-repo-check", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"",
+            "-c", &read_only_profile(&[&root, &home, &self.setup.git_dir]), "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}",
+            "-c", "features.apps=false", &prompt,
         ])
     }
 

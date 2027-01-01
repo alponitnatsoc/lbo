@@ -17,6 +17,12 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   that changes nothing: of the other provider when it can work, else of the same one, and `report` says so. When the two disagree twice, it is not approved.
 - **`lbo review`:** what was decided in your name, in plain words and the riskiest first, for you to keep or to change. `lbo-loop` asks the same
   before it starts work. lbo deploys, publishes and pushes nothing while a critical one is not confirmed.
+- **A small second look.** lbo builds what the second model sees, without a model: the question and the Decider's answer, the acceptance lines,
+  the parts of the change that the approval is about, the checks' results and a list of what was left out, in at most 24,000 characters. The
+  model gets only that, and can't read the project. It may answer "not enough" and name what it needs; it gets one more packet. After that the
+  item waits for you and the loop goes on. Its model is `models.look`.
+- **`stage` of a project:** `development`, `users` or `money` sets what makes an approval critical. Nothing set counts as real users.
+  A review finding about security, data loss or money gets the second look also when its requirement is low risk.
 - **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
 
 ### Changed

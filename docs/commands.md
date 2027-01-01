@@ -398,7 +398,7 @@ Changes the list of requirements.
 | Form | What it does |
 |---|---|
 | `backlog set <id> <JSON>` | Settings of one requirement: size, tags, roles, checks, `kind` and so on. `kind` is `behavior` (a check must fail without the change), `refactor` or `docs` (the checks that were there are enough). `null` removes one. Status and results are not set this way |
-| `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users` ([what they mean](setup.md#settings)) |
+| `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users`, `stage` ([what they mean](setup.md#settings)) |
 | `backlog requeue <id>` | Lets a parked or undone requirement start again. Its earlier work is used again |
 | `backlog partial <id> "<missing>"` | Marks a finished requirement as not finished after all |
 | `backlog import <JSON>` | Adds a list of requirements. Saves nothing when one of them is wrong |

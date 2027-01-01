@@ -135,6 +135,7 @@ Other keys in the same file:
 | `check_runs_max` | 6 | Check runs allowed per task; `exec` refuses more and the Worker hands off |
 | `iteration_timeout_min` | 90 | `lbo-loop` stops a headless session that runs longer than this; a Claude Code session also waits this long for a check in the background |
 | `models`, `turns`, `roles` | see the template | Model per tier, turn limits, and when each optional role runs |
+| `models.look` | the `t3` model | Model and effort of the second look at a critical approval, per runtime: `{"claude": "opus", "codex": "gpt-6.2-sol", "effort": "high"}` |
 
 Run `lbo setup` again after changing model names or roles. How finished work lands
 (`manual`, `ff` or `squash`) is set per project, and roles can be too, each with a command:
@@ -145,6 +146,12 @@ change them, and a change there does not make the checks run again before landin
 
 **Does the project have users?** `lbo backlog project '{"has_users": false}'` says that it has none yet, so the agent can leave slow tests for
 later more easily. When nothing is set, it works as if there were users. Checks that protect data are never left for later.
+
+**How far is the project?** `lbo backlog project '{"stage": "development"}'` (or `users`, or `money` for real users with money or private
+data) sets what makes an approval in your name critical, so that a second model has to agree before it counts. In development: security,
+data loss and money. With users, and with money: also private data and code that many parts share (a folder named `shared` or `common`).
+Nothing set counts as real users, and `has_users: false` as in development. At every stage a failed check, lost data, publishing and what a
+requirement keeps for you stay yours, and a review finding about security, data loss or money gets the second look whatever the requirement's risk.
 
 **A repository without agent files.** `lbo backlog project '{"clean_repo": true}'` (off by default; `null` turns it off) keeps
 these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, `.claude`, `.agents` and `graphify-out`.
