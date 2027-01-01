@@ -21,6 +21,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 
 ### Changed
 
+- A yes to files outside the allowed paths (`<id>-files`) is for their content. When one changes after it, lbo asks again.
 - A failed check needs your own yes. The Decider's or the orchestrator's no longer counts.
 - An unattended session cannot record its own yes to changed tests. Only you or a Decider that ran can, and a typed `--by decider` does not count.
 - `testdiff` also lists early exits and skips that were added to a test file that was there.

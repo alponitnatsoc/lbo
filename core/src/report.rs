@@ -25,7 +25,7 @@ pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
     let decisions = folders.decisions();
     if decisions.is_file() {
         show_decisions(&model::read_lines(&decisions)?, out);
-        let critical = review::critical(&folders.project, &folders.root);
+        let critical = review::critical(&folders.project, &folders.root)?;
         if !critical.is_empty() {
             let _ = writeln!(out, "approved for you, please confirm: {}   (lbo.sh review)", critical.join(" "));
         }

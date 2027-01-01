@@ -7,10 +7,11 @@ mod usage;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,10 +20,9 @@ use serde_json::{Value, json};
 use crate::cmd::review;
 use crate::folders::Folders;
 use crate::model::Decision;
-use crate::{decisions, looks};
 use crate::context::{Ctx, cksum};
 use crate::out::Out;
-use crate::{Failure, cmd, config, git, model, owner, process, rules, runtime, sys};
+use crate::{Failure, cmd, config, git, looks, model, owner, process, rules, runtime, secrets, sys};
 
 /// The run ends with this exit code; what had to be said has been said.
 struct Quit(u8);
@@ -98,6 +98,8 @@ struct Driver<'a> {
     fails: u32,
     stale: u32,
     turn: Option<Child>,
+    /// How often a second look at this decision ended at a usage limit.
+    waited: BTreeMap<String, u32>,
     /// The lock of the role files and the lock of the project's driver.
     locks: Vec<fs::File>,
     marked: Option<Marked>,
@@ -357,6 +359,7 @@ impl<'a> Driver<'a> {
             fails: 0,
             stale: 0,
             turn: None,
+            waited: BTreeMap::new(),
             locks: vec![agents],
             marked: None,
             quiet: false,
@@ -528,7 +531,7 @@ impl<'a> Driver<'a> {
             }
             i += 1;
             let before = self.progress()?;
-            let rc = self.run_turn(self.session_command(), &self.runtime.clone())?;
+            let rc = self.run_turn(self.session_command(), &self.runtime.clone(), None)?;
             turn::ask(&self.setup.state, &self.here, self.out);
             self.still_read()?;
             match self.loop_status().as_str() {
@@ -967,27 +970,21 @@ impl<'a> Driver<'a> {
             if env("LBO_CMD").is_none() && self.can_look(other)? {
                 order.insert(0, other.to_string());
             }
-            capture(&mut self.lbo(&["diff"]));
+            self.show_approved(&asked);
             let mut found = None;
             for runtime in order {
                 let model = given(&self.setup.settings, &format!("/models/t3/{runtime}")).map(raw).unwrap_or_default();
                 let same = if runtime == mine { ", of the same provider, as no other can work now" } else { "" };
                 self.say(format!("loop: {id} is critical, so {runtime} {model} takes a second look{same}"))?;
-                let _ = fs::remove_file(looks::answer_file(&self.setup.state, &id));
                 let command = self.look_command(&runtime, &model, &asked);
-                let rc = self.run_turn(command, &runtime)?;
-                let root = self.ctx.root().unwrap_or_default();
-                let now = decisions::all(&looks::folders_of(&self.setup.state, &root)).unwrap_or_default();
-                if !decisions::latest(&now, &id).is_some_and(looks::waits_for_look) {
-                    found = Some(format!("{id} was answered meanwhile"));
-                    break;
-                }
-                match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model) {
+                let mut heard = Vec::new();
+                let rc = self.run_turn(command, &runtime, Some(&mut heard))?;
+                match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model, &String::from_utf8_lossy(&heard)) {
                     Ok(Some(said)) => {
                         found = Some(said);
                         break;
                     }
-                    Ok(None) if rc != 0 && runtime == self.runtime && self.ended_at_limit()? => return Ok(false),
+                    Ok(None) if rc != 0 && runtime == self.runtime && self.may_wait(&id) && self.ended_at_limit()? => return Ok(false),
                     Ok(None) => self.say(format!("loop: {runtime} gave no answer about {id}"))?,
                     Err(failure) => return fail(1, format!("loop: cannot save the second look at {id}: {}", failure.message)),
                 }
@@ -1004,6 +1001,23 @@ impl<'a> Driver<'a> {
             (self.fails, self.stale) = (0, 0);
         }
         Ok(true)
+    }
+
+    /// The change as it was when the Decider approved it: work may have gone on since.
+    fn show_approved(&self, asked: &Decision) {
+        let board: Value = model::read(&self.setup.state.join("board.json")).unwrap_or_default();
+        let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
+        let range = format!("{base}...{}", asked.tip.as_deref().unwrap_or_default());
+        let Ok(root) = self.ctx.root() else { return };
+        let change = git::command(&root, &["diff", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+        let _ = fs::write(looks::change_file(&self.setup.state, asked.id.as_deref().unwrap_or_default()), secrets::hide(&String::from_utf8_lossy(&change)).as_ref());
+    }
+
+    /// A look that ended at a usage limit is asked again, but not for ever.
+    fn may_wait(&mut self, id: &str) -> bool {
+        let waited = self.waited.entry(id.to_string()).or_default();
+        *waited += 1;
+        *waited <= 3
     }
 
     /// Did this runtime just meet its usage limit? Then the next turn of the loop waits.
@@ -1029,28 +1043,24 @@ impl<'a> Driver<'a> {
 
     fn look_command(&self, runtime: &str, model: &str, asked: &Decision) -> Vec<String> {
         let state = &self.setup.state;
-        let file = looks::answer_file(state, asked.id.as_deref().unwrap_or_default()).display().to_string();
         let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
-        let by_file = looks::question(self.ctx, state, asked, &format!("Write your answer to {file}, and nothing else anywhere."));
+        let prompt = looks::question(self.ctx, state, asked);
         if let Some(mut command) = turn::words_of("LBO_CMD") {
-            command.push(by_file);
+            command.push(prompt);
             return command;
         }
         let effort = given(&self.setup.settings, "/models/t3/effort").map(raw).unwrap_or_else(|| "high".to_string());
         if runtime == "claude" {
             let home = self.ctx.home.display().to_string();
-            // Nobody can answer a permission question, so it can write the one file that is allowed here, and no other.
-            let only = format!("Edit(/{file})");
-            let mut command = words(&["claude", "-p", &by_file, "--add-dir", &home, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob,Write", "--allowedTools", &only]);
+            // It has no tool that writes or runs anything, whatever the person's settings allow.
+            let mut command = words(&["claude", "-p", &prompt, "--add-dir", &home, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob"]);
             command.extend(self.setup.claude_closed.iter().cloned());
-            command.push(format!("Edit(/{}/**)", self.ctx.root().unwrap_or_default().display()));
             return command;
         }
-        // Codex itself writes its last message into the file; its commands can write nothing.
-        let prompt = looks::question(self.ctx, state, asked, "Your last message is the answer.");
+        // Codex prints only its last message on standard output; its commands can write nothing.
         words(&[
             "codex", "exec", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"", "-c", &read_only_profile(),
-            "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false", "-o", &file, &prompt,
+            "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false", &prompt,
         ])
     }
 
@@ -1092,8 +1102,8 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Runs one session of this runtime to its end; its exit code.
-    fn run_turn(&mut self, words: Vec<String>, runtime: &str) -> Step<i32> {
+    /// Runs one session of this runtime to its end; its exit code. What it prints goes to `heard` too, when that is given.
+    fn run_turn(&mut self, words: Vec<String>, runtime: &str, heard: Option<&mut Vec<u8>>) -> Step<i32> {
         let setup = &self.setup;
         let mut command = turn::this_program(self.ctx, turn::TURN);
         command.env("LBO_HOME", &self.ctx.home).stdin(Stdio::null());
@@ -1115,6 +1125,9 @@ impl<'a> Driver<'a> {
         }
         command.arg(&setup.state).arg(&self.here).arg(setup.timeout.to_string()).arg(&setup.poll);
         command.args(words);
+        if heard.is_some() {
+            command.stdout(Stdio::piped());
+        }
         check()?;
         let turn = match command.spawn() {
             Ok(turn) => self.turn.insert(turn),
@@ -1123,11 +1136,29 @@ impl<'a> Driver<'a> {
                 return Ok(127);
             }
         };
+        let (sender, said) = mpsc::channel::<Vec<u8>>();
+        if let Some(mut pipe) = turn.stdout.take() {
+            thread::spawn(move || {
+                let mut part = [0; 8192];
+                while let Ok(length @ 1..) = pipe.read(&mut part) {
+                    if sender.send(part.get(..length).unwrap_or_default().to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         loop {
             check()?;
             match turn.try_wait() {
                 Ok(Some(status)) => {
                     self.turn = None;
+                    if let Some(heard) = heard {
+                        // what it left running may hold the pipe open
+                        while let Ok(part) = said.recv_timeout(Duration::from_millis(500)) {
+                            heard.extend(part);
+                        }
+                        self.out.raw(String::from_utf8_lossy(heard));
+                    }
                     return Ok(process::exit_code(status));
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(20)),

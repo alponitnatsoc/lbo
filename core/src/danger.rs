@@ -221,6 +221,17 @@ impl Repo<'_> {
         Ok(Some(text))
     }
 
+    /// Nothing leaves this computer while a critical decision taken in the person's name is not confirmed, whoever types it.
+    pub fn refused_release(&self, command: &str) -> Option<String> {
+        let (_, what) = in_command(command).into_iter().find(|(danger, _)| *danger == Danger::Outside)?;
+        let open = match review::critical(&self.state, &self.root) {
+            Ok(open) if open.is_empty() => return None,
+            Ok(open) => format!("critical decisions taken in the person's name are not confirmed yet: {}. The person confirms them with: lbo.sh review", open.join(", ")),
+            Err(failure) => format!("lbo cannot tell whether a critical decision waits for the person: {}", failure.message),
+        };
+        Some(format!("no check was run: {what} reaches outside this computer, and {open}"))
+    }
+
     /// May this command run here? One that reaches outside needs the person's yes to exactly this command; one that can
     /// lose data needs it in an unattended session, unless it is one of the requirement's data checks.
     pub fn refused_command(&self, command: &str, is_unattended: bool) -> Option<String> {
@@ -228,10 +239,6 @@ impl Repo<'_> {
         let (danger, what) = all.iter().find(|(danger, _)| *danger == Danger::Outside).or(all.first()).cloned()?;
         if danger == Danger::Data && (!is_unattended || self.needed_checks().iter().any(|check| check.data && check.cmd.as_deref() == Some(command))) {
             return None;
-        }
-        let open = if danger == Danger::Outside { review::critical(&self.state, &self.root) } else { Vec::new() };
-        if !open.is_empty() {
-            return Some(format!("no check was run: {what} reaches outside this computer, and critical decisions taken in the person's name are not confirmed yet: {}. The person confirms them with: lbo.sh review", open.join(", ")));
         }
         let id = format!("{}-risk", self.fid);
         // a no names no command: it takes back every yes before it

@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value, json};
 
+use crate::cmd::LOW_RISK;
 use crate::{Failure, looks};
 use crate::args::{Args, file_text};
 use crate::folders::Folders;
@@ -222,13 +223,16 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
     if let Some(wrong) = after("If wrong:") {
         entry.other.insert("if_wrong".to_string(), Value::String(wrong));
     }
-    if let Some(why) = args.option("critical") {
+    // Without the person lbo says how much is at stake. When it was not asked, that is not little.
+    let unknown = args.option("unattended").map(|_| "how much is at stake was not looked at");
+    let critical = args.option("critical").or(unknown).filter(|why| *why != LOW_RISK);
+    if let Some(why) = critical {
         let about = [("level", "critical".to_string()), ("risk", why.to_string()), ("provider", looks::provider(board))];
         entry.other.extend(about.map(|(name, value)| (name.to_string(), Value::String(value))));
     }
     refuse_in_their_place(folders, args, &entry)?;
     if looks::waits_for_look(&entry) {
-        let _ = writeln!(out, "  it is critical ({}), so it does not count yet: a top model looks at it when this session ends", args.option("critical").unwrap_or_default());
+        let _ = writeln!(out, "  it is critical ({}), so it does not count yet: a top model looks at it when this session ends", critical.unwrap_or_default());
     }
     Ok(entry)
 }

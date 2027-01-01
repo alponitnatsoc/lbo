@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::Failure;
 use crate::args::{self, Args};
 use crate::check_lines::{self, Diffcheck};
-use crate::decisions;
+use crate::{decisions, looks};
 use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
 use crate::paths::names_checkout;
@@ -633,6 +633,9 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
     }
     if let Some(dep) = old.deps.iter().find(|dep| !new.deps.contains(dep)) {
         return Some(format!("{} would no longer wait for {dep}", old.id));
+    }
+    if looks::gives_up(old, new) {
+        return Some("an approval that the person keeps for themselves would be given up".to_string());
     }
     let kept = new.data_checks();
     if let Some(check) = old.data_checks().iter().find(|check| !kept.contains(check)) {

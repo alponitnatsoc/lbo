@@ -1,6 +1,6 @@
 //! `lbo review`: what was decided in the person's name, in plain words, for them to keep or to change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,16 +15,24 @@ use crate::model::{self, Backlog, Decision, Item, amount, number};
 use crate::out::Out;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
-use crate::{Failure, decisions, intake, lock, looks, owner, paths, sys};
+use crate::{Failure, decisions, git, intake, lock, looks, owner, paths, sys};
 
 const USAGE: &str = "usage: lbo.sh review   |  review keep <id>|all   |  review change <id> \"<your answer>\"   |  review check";
 
 /// Decisions in the person's name that they have not seen: the last word on each id, the riskiest first.
 fn unconfirmed(folders: &Folders) -> Result<Vec<Decision>, Failure> {
     let all = decisions::all(folders)?;
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
     let mut last: BTreeMap<&str, &Decision> = BTreeMap::new();
     for one in &all {
-        last.insert(one.id.as_deref().unwrap_or_default(), one);
+        let id = one.id.as_deref().unwrap_or_default();
+        // A yes that let something land stays open until the person speaks: what a model asks or says later settles nothing.
+        let landed = item_of(&backlog, one).filter(|item| item.has_landed()).and_then(landed_at);
+        let is_later = landed.is_some_and(|landed| amount(&one.at).is_some_and(|at| at > landed));
+        if is_later && !one.is_by_person() && last.get(id).is_some_and(|old| old.is_yes() && !old.is_by_person()) {
+            continue;
+        }
+        last.insert(id, one);
     }
     let active = model::Board::read(folders).ok().and_then(|board| board.active().map(String::from)).unwrap_or_default();
     let is_open = |one: &&Decision| {
@@ -50,9 +58,8 @@ fn rank(one: &Decision) -> u8 {
 }
 
 /// The critical ones among them: nothing is published while there are any.
-pub fn critical(state: &Path, root: &Path) -> Vec<String> {
-    let open = unconfirmed(&looks::folders_of(state, root)).unwrap_or_default();
-    open.into_iter().filter(looks::is_critical).filter_map(|one| one.id).collect()
+pub fn critical(state: &Path, root: &Path) -> Result<Vec<String>, Failure> {
+    Ok(unconfirmed(&looks::folders_of(state, root))?.into_iter().filter(looks::is_critical).filter_map(|one| one.id).collect())
 }
 
 fn item_of<'a>(backlog: &'a Backlog, one: &Decision) -> Option<&'a Item> {
@@ -74,14 +81,26 @@ fn if_wrong(one: &Decision, item: Option<&Item>) -> String {
     format!("{}.{undo}", what.trim_end_matches('.'))
 }
 
+fn landed_at(item: &Item) -> Option<f64> {
+    item.checkpoint.as_ref().and_then(|point| point.get("at")).and_then(Value::as_f64)
+}
+
+/// The files that landing it changed; none when its checkpoint does not say.
+fn landed_files(root: &Path, item: &Item) -> BTreeSet<String> {
+    let part = |name: &str| item.checkpoint.as_ref().and_then(|point| point.get(name)).and_then(Value::as_str).unwrap_or_default();
+    let changed = git::read(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", part("before"), part("after"), "--"]);
+    changed.unwrap_or_default().lines().map(String::from).collect()
+}
+
 /// Requirements that landed after this one and depend on it, or changed the same files.
-fn built_on(backlog: &Backlog, item: &Item) -> Vec<String> {
-    let at = |item: &Item| item.checkpoint.as_ref().and_then(|point| point.get("at")).and_then(Value::as_f64);
+fn built_on(root: &Path, backlog: &Backlog, item: &Item) -> Vec<String> {
+    let at = landed_at;
     let Some(landed) = at(item) else { return Vec::new() };
+    let files = landed_files(root, item);
     let mut found: Vec<String> = Vec::new();
     loop {
         let on = |other: &&Item| {
-            let shares = paths::pairs(&item.writes, std::slice::from_ref(&other.writes)).iter().any(|pairs| !pairs.is_empty());
+            let shares = paths::pairs(&item.writes, std::slice::from_ref(&other.writes)).iter().any(|pairs| !pairs.is_empty()) || !files.is_disjoint(&landed_files(root, other));
             other.id != item.id && !found.contains(&other.id) && other.has_landed() && at(other).is_some_and(|at| at >= landed) && (shares || other.deps.iter().any(|dep| *dep == item.id || found.contains(dep)))
         };
         let Some(next) = backlog.items.iter().find(on) else { return found };
@@ -90,7 +109,7 @@ fn built_on(backlog: &Backlog, item: &Item) -> Vec<String> {
 }
 
 /// One critical decision, with what the person needs to judge it.
-fn in_full(one: &Decision, backlog: &Backlog) -> String {
+fn in_full(root: &Path, one: &Decision, backlog: &Backlog) -> String {
     let id = one.id.as_deref().unwrap_or_default();
     let item = item_of(backlog, one);
     let title = item.and_then(|item| item.title.as_deref()).unwrap_or_default();
@@ -100,7 +119,7 @@ fn in_full(one: &Decision, backlog: &Backlog) -> String {
         let same = one.other.get("same_provider") == Some(&Value::Bool(true));
         text.push_str(&format!("  Looked at by {}{}\n", said(one, "judge"), if same { ", of the same provider, as no other could work then" } else { "" }));
     }
-    let later = item.map_or(Vec::new(), |item| built_on(backlog, item));
+    let later = item.map_or(Vec::new(), |item| built_on(root, backlog, item));
     if !later.is_empty() {
         text.push_str(&format!("  Built on it since: {}\n", later.join(", ")));
     }
@@ -128,9 +147,10 @@ fn keep(folders: &Folders, chosen: &[Decision]) -> Result<(), Failure> {
 
 /// The person wants something else. Nothing is undone: their answer is a request like any other, and says what to test again.
 fn change(folders: &Folders, one: &Decision, backlog: &Backlog, answer: &str) -> Result<String, Failure> {
+    let root = &folders.root;
     let id = one.id.as_deref().unwrap_or_default();
     let item = item_of(backlog, one);
-    let later = item.map_or(Vec::new(), |item| built_on(backlog, item));
+    let later = item.map_or(Vec::new(), |item| built_on(root, backlog, item));
     let landed = item.is_some_and(|item| item.has_landed() && item.checkpoint.is_some());
     let mut request = format!("{answer}\n\nThis answers {id}: \"{}\". Until now: {} ({}).\n", one.question.as_deref().unwrap_or_default(), one.decision, one.why.as_deref().unwrap_or("-"));
     if landed {
@@ -179,7 +199,7 @@ pub fn ask(folders: &Folders, limit: Option<Duration>, out: &mut Out) -> Result<
     let (serious, low): (Vec<Decision>, Vec<Decision>) = open.into_iter().partition(looks::is_critical);
     let later = |out: &mut Out| out.say("\nlater: lbo review shows them again");
     for (at, one) in serious.iter().enumerate() {
-        out.raw(format!("\n{} of {}  {}Enter keeps it. Or type another answer; s = later: ", at + 1, serious.len(), in_full(one, &backlog)));
+        out.raw(format!("\n{} of {}  {}Enter keeps it. Or type another answer; s = later: ", at + 1, serious.len(), in_full(&folders.root, one, &backlog)));
         let Some(answer) = typed(limit) else {
             later(out);
             return Ok(());
@@ -232,7 +252,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     let open = unconfirmed(&folders)?;
     let backlog = Backlog::read(&folders)?.unwrap_or_default();
     let named = |id: &str| open.iter().find(|one| one.id.as_deref() == Some(id)).ok_or_else(|| Failure::new(1, format!("{id} is not among the decisions to confirm (lbo.sh review)")));
-    if matches!(words.as_slice(), ["keep" | "change", ..]) && let Some(way_out) = owner::unattended(&project.state) {
+    if matches!(words.as_slice(), ["keep" | "change", ..]) && let Some(way_out) = owner::cannot_confirm(&project.state) {
         return Err(Failure::new(1, format!("only the person confirms what was decided in their name, and this session is unattended. {way_out}")));
     }
     match words.as_slice() {
@@ -267,7 +287,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
             let (serious, low): (Vec<&Decision>, Vec<&Decision>) = open.iter().partition(|one| looks::is_critical(one));
             out.say(format!("Decided in your name, not confirmed yet: {}", open.len()));
             for one in &serious {
-                out.raw(format!("\n{}", in_full(one, &backlog)));
+                out.raw(format!("\n{}", in_full(&folders.root, one, &backlog)));
             }
             if !low.is_empty() {
                 out.raw(format!("\nLow risk:\n{}", low.iter().map(|one| in_short(one)).collect::<String>()));

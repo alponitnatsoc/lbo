@@ -92,6 +92,9 @@ pub fn start(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     core(ctx, &project, "start", &[("tiers", &tiers), ("owner", &owner)], args, out)
 }
 
+/// What `finish` is told when lbo looked and little is at stake.
+pub const LOW_RISK: &str = "no";
+
 pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let config = ctx.config()?;
     let project = ctx.project()?;
@@ -103,10 +106,10 @@ pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     }
     let tiers = roles::tiers(&config)?;
     // In a session without the person the code says how much an answer of the Decider's puts at stake, not the Decider.
-    let alone = (word(1), word(2)) == (Some("decider"), Some("DONE")) && owner::unattended(&project.state).is_some();
-    let critical = if alone { Repo::new(ctx, &project)?.why_critical()? } else { None };
+    let alone = args.iter().any(|arg| arg == "decider") && owner::unattended(&project.state).is_some();
+    let stake = if alone { Repo::new(ctx, &project)?.why_critical()?.unwrap_or_else(|| LOW_RISK.to_string()) } else { String::new() };
     let mut options = vec![("tiers", tiers.as_str())];
-    options.extend(critical.as_deref().map(|why| ("critical", why)));
+    options.extend(alone.then_some(("critical", stake.as_str())));
     let code = core(ctx, &project, "finish", &options, args, out)?;
     if full {
         Repo::new(ctx, &project)?.reconcile_checks(out);

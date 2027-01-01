@@ -33,6 +33,7 @@ use std::process::ExitCode;
 
 /// lbo-loop (scripts/loop.sh).
 pub use drive::run as drive;
+pub use state::LOW_RISK;
 
 use crate::Failure;
 use crate::context::Ctx;

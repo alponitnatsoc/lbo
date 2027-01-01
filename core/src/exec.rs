@@ -296,6 +296,9 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     let state = &project.state;
     let board: Value = model::read(&project.board())?;
     let requirement = board.pointer("/feature/id").and_then(Value::as_str).unwrap_or_default();
+    if let Some(refused) = Repo::new(ctx, &project)?.refused_release(request.command) {
+        return Err(Failure::new(1, refused));
+    }
     // A person who types it in a terminal has decided it.
     if (in_session() || !std::io::stdout().is_terminal()) && let Some(refused) = Repo::new(ctx, &project)?.refused_command(request.command, in_session()) {
         return Err(Failure::new(1, refused));

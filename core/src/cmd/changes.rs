@@ -187,6 +187,8 @@ pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
     // The files outside that were there when the person or the Decider said APPROVE.
     let mut yes = if id == "_int" { work.approved("files")? } else { String::new() };
     let approved = if yes.is_empty() { Vec::new() } else { names_between(&root, &from, &yes, false).unwrap_or_default() };
+    // What changed in them after that yes has none.
+    let since = if yes.is_empty() { Vec::new() } else { printed(&root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", &yes, &to, "--"]) };
     yes.clear();
     let (mut bad, mut count) = (false, 0);
     for file in lines(&changed) {
@@ -195,10 +197,11 @@ pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
             continue;
         }
         let name = String::from_utf8_lossy(file);
-        if lines(&approved).any(|known| known == file) {
+        let is_same = !lines(&since).any(|changed| changed == file);
+        if is_same && lines(&approved).any(|known| known == file) {
             out.say(format!("approved in {fid}-files: {name}   ({})", work.yes_by("files")?));
         } else {
-            out.say(format!("OUTSIDE: {name}"));
+            out.say(format!("OUTSIDE: {name}{}", if lines(&approved).any(|known| known == file) { "   (changed after the yes to it)" } else { "" }));
             bad = true;
         }
     }

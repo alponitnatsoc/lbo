@@ -209,6 +209,20 @@ assert now["R02-files"]["decision"] == "CHANGE: call it blue" and "your answer w
 assert now["R02-name"]["by"] == now["R02-color"]["by"] == "decider", now
 
 given()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(lbo, [lbo, "exec", "x", "true; npm publish --x"], dict(os.environ))
+text = b""
+while True:
+    try:
+        part = os.read(fd, 8192)
+    except OSError:
+        break
+    if not part:
+        break
+    text += part
+assert os.waitpid(pid, 0)[1] != 0 and b"not confirmed yet: R02-files, R02-testdiff" in text.replace(b"R02-testdiff, R02-files", b"R02-files, R02-testdiff"), text
+
 said = talk([lbo, "review"], ["s", "s", ""])
 now = decided()
 assert now["R02-testdiff"]["by"] == now["R02-files"]["by"] == "judge" and now["R02-name"]["by"] == now["R02-color"]["by"] == "person", now
