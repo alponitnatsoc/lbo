@@ -641,6 +641,19 @@ one that the session gives itself.
 
 Writes all changes of the requirement to a file, for a reviewer.
 
+### `examples`
+
+Runs each acceptance example on the code from before the change, with the new tests. When all pass, the requirement already works: in an
+unattended loop it is parked with the proof, and nothing is built. When some pass, `report` names them. Lines that only you can judge are left out.
+
+```bash
+lbo examples '{"1": "python3 -m unittest tests.test_search.Capitals.test_carrot"}'
+```
+
+The number is that of the acceptance line, the command runs only its test. A line whose check no other line shares needs no command.
+
+**If it refuses:** lines share a check, so it can't tell them apart; or a command did not run to its end.
+
 ### `verify`
 
 Runs the checks that are still open and stops at the first that fails. Uses results that are already there for the same content.

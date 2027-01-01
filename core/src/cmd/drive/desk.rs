@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use super::{Driver, Step, check, env, fail, warn};
 use crate::context::{Ctx, Project};
 use crate::desk::{REQUESTS, folder_of};
+use crate::examples::{already_work, already_works};
 use crate::landing::{Repo, array, field, stop_at, strings};
 use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Item, ItemStatus, Parked};
@@ -60,7 +61,6 @@ impl Reply {
         Reply { code: 0, said: said.into(), more: Map::new() }
     }
 
-    #[allow(dead_code)]
     pub fn park(reason: &str, said: impl Into<String>) -> Reply {
         let mut reply = Reply::no(said);
         reply.more.insert("park".to_string(), json!(reason));
@@ -476,6 +476,7 @@ impl Driver<'_> {
             "land" => self.land(&id, about),
             "ask" => self.ask_role(&id, about),
             "accept" => self.accept_draft(&id, about),
+            "examples" => self.try_examples(&id, about),
             _ => Ok(Reply::no(format!("lbo-loop does not know the request '{kind}'"))),
         }
     }
@@ -616,11 +617,23 @@ impl Driver<'_> {
                 return self.not_landed(id, &said);
             }
         }
-        for args in [&["verify"][..], &["land", "ff"][..]] {
-            let (code, said) = self.own(args)?;
-            if code != 0 {
-                return self.not_landed(id, &said);
-            }
+        let (code, said) = self.own(&["verify"])?;
+        if code != 0 {
+            return self.not_landed(id, &said);
+        }
+        let proof = match self.fit_facts() {
+            Ok(proof) => proof,
+            Err(failure) => return self.not_landed(id, &failure.message),
+        };
+        let (code, said) = self.own(&["land", "ff"])?;
+        if code != 0 {
+            return self.not_landed(id, &said);
+        }
+        if let Some(facts) = proof
+            && let Some(reply) = self.does_it_fit(id, &tip, &facts)?
+        {
+            self.say(format!("loop: {id} did not land"))?;
+            return Ok(reply);
         }
         match self.move_main(id, &tip, &landing)? {
             Ok(()) => {}
@@ -630,6 +643,36 @@ impl Driver<'_> {
         self.close(id)?;
         self.say(format!("loop: landed {id} on {} at {}", self.desk.as_ref().map_or("", |desk| &desk.on), short(&landing)))?;
         Ok(Reply::yes(format!("lbo-loop ran the checks of {id} itself and landed it at {landing}")))
+    }
+
+    /// The acceptance examples on the code from before. When all pass, the requirement is set aside: it already works.
+    fn try_examples(&mut self, id: &str, about: &Value) -> Step<Reply> {
+        let commands = about.get("commands").cloned().unwrap_or_default().to_string();
+        self.say(format!("loop: lbo-loop tries the examples of {id} on the code from before"))?;
+        if let Err(why) = self.stand(id, field(about, "tip"), None)? {
+            return Ok(Reply::no(why));
+        }
+        let (code, said) = self.own(&["examples", &commands])?;
+        let Some(desk) = &self.desk else { return Ok(Reply::no("")) };
+        let said = said.replace(&desk.state.display().to_string(), "<the driver's records>");
+        if code != 0 {
+            return Ok(Reply::no(said));
+        }
+        let seen = records_in(&desk.state.join("logs/examples.jsonl")).into_iter().rfind(|seen| field(seen, "req") == id).unwrap_or_default();
+        let (works, all) = already_work(&seen);
+        let mut reply = if all {
+            let reason = already_works(&seen);
+            desk.set_item(id, |item| park_item(item, &reason)).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+            self.say(format!("loop: {id} is set aside: {reason}"))?;
+            Reply::park(&reason, format!("{id} already works, so lbo-loop sets it aside. Go on with other work"))
+        } else {
+            if !works.is_empty() {
+                self.say(format!("loop: {id}: {} already worked before: {}", if works.len() == 1 { "one example" } else { "some examples" }, works.join("; ")))?;
+            }
+            Reply::yes(said.trim())
+        };
+        reply.more.insert("seen".to_string(), seen);
+        Ok(reply)
     }
 
     fn close(&mut self, id: &str) -> Step {
@@ -762,7 +805,7 @@ fn restore(item: &mut Item, mine: &Item) -> Option<String> {
         item.checks.clone_from(&mine.checks);
         changed.push("the checks");
     }
-    for (name, what) in [("accept", "the acceptance lines"), ("kind", "the kind"), ("data_risk", "the risks"), ("other_risk", "the risks"), ("data_checks", "the data checks"), ("reserved", "what is kept for you"), ("tags", "the tags")] {
+    for (name, what) in [("accept", "the acceptance lines"), ("kind", "the kind"), ("data_risk", "the risks"), ("other_risk", "the risks"), ("data_checks", "the data checks"), ("reserved", "what is kept for you"), ("tags", "the tags"), ("already_worked", "what already worked")] {
         // an item that said no kind counts as a change of behavior, and may say so now
         if item.other.get(name) == mine.other.get(name) || (name == "kind" && mine.other.get(name).is_none() && item.other.get(name) == Some(&json!("behavior"))) {
             continue;

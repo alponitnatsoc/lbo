@@ -13,6 +13,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   can write, in Claude Code's sandbox and in Codex's. A session asks, waits and goes on, so a landing costs no new session.
 - **Checks in a sandbox.** Those checks run without network, credentials or env files, and write to nothing but their own checkout and a temporary
   folder. Without a sandbox that works, `--unattended` refuses to start and says why. Linux needs bubblewrap.
+- **A request that already works is not built.** In an unattended loop the acceptance examples become tests first, and `lbo examples` runs them on the
+  code from before. All pass: the requirement is parked as "already works", with the proof. Some pass: `report` names them. Before a change of
+  behavior lands, a second model (Sonnet or gpt-6.2-sol) is asked whether the test that failed on the old code is about what you asked for; something
+  extra parks it. With you there, `verify` shows the same facts and the agent asks you. lbo no longer advises to add a test that fails.
 - **The loop stops when your branch moves without it.** It says from where to where, and undoes nothing.
 - **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
   tests, and the requirement lands only when one fails there. The Analyst states it. An item without one counts as `behavior`,

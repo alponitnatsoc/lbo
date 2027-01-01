@@ -65,6 +65,12 @@ fn show_items(backlog: &Backlog, out: &mut String) {
             let _ = writeln!(out, "failing  {}: {how}, with a test that was already failing: {}", item.id, checks.join("; "));
         }
     }
+    for item in with_status(ItemStatus::Done).chain(with_status(ItemStatus::Partial)) {
+        let works: Vec<&str> = item.other.get("already_worked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if !works.is_empty() {
+            let _ = writeln!(out, "worked already  {}: before it was built, this was so: {}", item.id, works.join("; "));
+        }
+    }
     for item in with_status(ItemStatus::Partial) {
         let _ = writeln!(out, "partial  {}: landed, not finished", item.id);
         show_missing(item, out);

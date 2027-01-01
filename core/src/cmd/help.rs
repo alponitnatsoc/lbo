@@ -16,7 +16,7 @@ const GROUPS: [(&str, &str); 5] = [
     ("See where things stand", "status dash watch report coverage map roles decisions review deferred impact projects stale usage"),
     ("Change something yourself", "request decide backlog batch try rollback park loop clean"),
     ("The code graph (optional)", "graph g graph-int"),
-    ("Orchestration commands used by the skill", "next accept map-seed map-set tasks feature flow start ask finish handoff recover wt brief ref path exec commit diffcheck testdiff diff verify gate land set-aside close statusline"),
+    ("Orchestration commands used by the skill", "next accept map-seed map-set tasks feature flow start ask finish handoff recover wt brief ref path exec commit diffcheck testdiff diff examples verify gate land set-aside close statusline"),
 ];
 
 /// The header lines of one command and their continuation lines, with lbo.sh shown as lbo (`header_of`).

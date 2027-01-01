@@ -212,6 +212,12 @@ Test Validator proposal or by the requirement text are already approved. Show th
 person, each with the Worker's stated reason, and continue only on a yes; on a no, the task
 goes back with the instruction to restore them (a new task if it is already `DONE`).
 
+## Does the proof fit the request
+
+`lbo.sh verify` of a `behavior` requirement ends with what the person asked for, what worked already, and the test that failed on the old code. Show
+them that in plain words, and ask whether that test shows something they asked for. Record it: `lbo.sh decide --by person <id>-fits "<question>" "APPROVE" "<why>"`,
+or `"EXTRA: <what was added>"`, and then it does not land. Unattended, `lbo-loop` asks a second model itself.
+
 ## Security and Performance reviewers (step REVIEW)
 
 1. `lbo.sh diff` writes the feature's diff to `findings/<feature>.diff` and prints its size.

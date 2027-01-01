@@ -80,7 +80,7 @@ pub struct Trace<'a> {
 pub const RUNNERS: [&str; 11] = ["sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "source", "."];
 
 /// Does the command run this file, as `./x`, `x` or `sh x`?
-fn runs_file(command: &str, file: &str) -> bool {
+pub fn runs_file(command: &str, file: &str) -> bool {
     let mut is_first = true;
     let mut runner = false;
     for word in command.replace([';', '&', '|', '(', ')', '\n'], " ; ").split_whitespace() {
@@ -246,9 +246,9 @@ impl Repo<'_> {
 
     /// The tree of the old code with the new tests: what the requirement changed in test files, and in the files that its
     /// checks run, on top of what it began with.
-    fn old_with_tests(&self, from: &str, tip: &str) -> Result<String, Failure> {
+    pub fn old_with_tests(&self, from: &str, tip: &str, more: &[String]) -> Result<String, Failure> {
         let cannot = |what: &str| Failure::new(1, format!("git could not {what}, so no check can show that it fails without {}", self.fid));
-        let commands: Vec<String> = self.needed_checks().into_iter().filter_map(|check| check.cmd).collect();
+        let commands: Vec<String> = self.needed_checks().into_iter().filter_map(|check| check.cmd).chain(more.iter().cloned()).collect();
         let mut compare = self.git(&["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", from, tip]);
         let changed = compare.stdin(Stdio::null()).output().ok().filter(|answer| answer.status.success()).ok_or_else(|| cannot("compare the old code with the new"))?;
         let mut parts = changed.stdout.split(|byte| *byte == 0);
@@ -287,11 +287,30 @@ impl Repo<'_> {
         if self.approved_now("red", &tip) {
             return Ok(None);
         }
-        let tree = self.old_with_tests(&from, &tip)?;
+        let tree = self.old_with_tests(&from, &tip, &[])?;
         // One that waits for the full run need not have passed on what lands.
         let commands: Vec<String> = self.needed_checks().into_iter().filter(|check| !check.deferred).filter_map(|check| check.cmd).collect();
         let shown = self.reds(&tree).iter().any(|red| field(red, "result") == "red" && commands.iter().any(|command| command == field(red, "cmd")));
         Ok((!shown).then_some((tree, tip)))
+    }
+
+    /// The check that was seen to fail on the old code of what is there now.
+    pub fn red_seen(&self) -> Option<Value> {
+        if self.kind() != Kind::Behavior {
+            return None;
+        }
+        let (from, tip) = self.own_change()?;
+        let tree = self.old_with_tests(&from, &tip, &[]).ok()?;
+        self.reds(&tree).into_iter().find(|red| field(red, "result") == "red")
+    }
+
+    /// The person's last answer `<id>-fits`, when it is about the content of this commit (default: the work as it is).
+    pub fn fit_said(&self, tip: &str) -> Option<Decision> {
+        let tip = if tip.is_empty() { self.work_tip()? } else { tip.to_string() };
+        let folders = Folders { home: PathBuf::new(), project: self.state.clone(), lane: self.state.clone(), root: self.root.clone() };
+        let said = decisions::latest(&decisions::all(&folders).unwrap_or_default(), &format!("{}-fits", self.fid)).cloned()?;
+        let at = said.tip.clone().filter(|at| !at.is_empty())?;
+        (said.is_by_person() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(&tip)).is_ok()).then_some(said)
     }
 
     /// What is known of the checks on this tree.
@@ -317,7 +336,7 @@ impl Repo<'_> {
         let Some((tree, _)) = self.red_to_show()? else { return Ok(None) };
         let known = self.reds(&tree);
         if self.needed_checks().is_empty() {
-            return Ok(Some(format!("  it lists no check, so none can show that it does anything. Add one that fails on the old code: lbo.sh feature check \"<command>\", then: lbo.sh verify\n  Only a person can see it: they say so with lbo.sh decide --by person {}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"", self.fid)));
+            return Ok(Some(format!("  it lists no check, so none can show that it does anything. Add the one that tests what was asked for: lbo.sh feature check \"<command>\", then: lbo.sh verify\n  Only a person can see it: they say so with lbo.sh decide --by person {}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"", self.fid)));
         }
         if known.is_empty() {
             return Ok(Some("  no check was seen to fail without this change: lbo.sh verify runs them on the old code with the new tests".to_string()));
@@ -327,7 +346,12 @@ impl Repo<'_> {
             list.push_str(&format!("\n    {}\n      {}", field(red, "cmd"), field(red, "why")));
         }
         Ok(Some(format!(
-            "  no listed check fails without this change, so none shows that it does anything:{list}\n  Add a test that fails on the old code to a listed check (a new one: lbo.sh feature check \"<command>\"), then: lbo.sh verify\n  No behavior changes: the person says so with lbo.sh backlog set {fid} '{{\"kind\": \"refactor\"}}' (or \"docs\")\n  It cannot be shown this way (tests in the file they test, a check that needs more than what is in git): ask the person,\n  whose own yes is the only one that counts (unattended: lbo.sh park), then: lbo.sh decide --by person {fid}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"",
+            "  no listed check fails without this change, so none shows that it does anything:{list}\n  \
+             When the examples of the request pass on the old code, it already works: lbo.sh park \"already works: <the examples that pass>\". Never widen the request, or add something nobody asked for, to get a test that fails\n  \
+             When something that was asked for did not work before, and no listed check tests it: list the test of exactly that (lbo.sh feature check \"<command>\"), then: lbo.sh verify\n  \
+             No behavior changes: the person says so with lbo.sh backlog set {fid} '{{\"kind\": \"refactor\"}}' (or \"docs\")\n  \
+             It cannot be shown this way (tests in the file they test, a check that needs more than what is in git): ask the person,\n  \
+             whose own yes is the only one that counts (unattended: lbo.sh park), then: lbo.sh decide --by person {fid}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"",
             fid = self.fid
         )))
     }

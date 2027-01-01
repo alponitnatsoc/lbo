@@ -562,6 +562,9 @@ impl Repo<'_> {
         if let Some(proof_tip) = proof_tip.filter(|tip| !tip.is_empty()) {
             tip = proof_tip.to_string();
         }
+        if !data_only && let Some(missing) = self.examples_missing().or_else(|| self.fit_refused(&tip)) {
+            return Ok(Some(missing));
+        }
         let tree = self.tree_of(&tip);
         let mut list = String::new();
         let mut red = false;

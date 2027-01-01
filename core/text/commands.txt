@@ -34,7 +34,7 @@
 #   lbo.sh deferred drop <n> "<why>"        a check that can never pass again, only on the person's word
 #   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
 #   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
-#   lbo.sh ask <id> [role]      in an unattended loop: lbo-loop starts the Decider (or the security, performance or architect review) itself
+#   lbo.sh ask <id> [role]      unattended: lbo-loop asks the Decider, or the reviewer named, and records it
 #   lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]   record the task's outcome
 #   lbo.sh finish <id> <role> <status> [actual_pct]                        record a role step's outcome
 #   lbo.sh handoff <task> <file|JSON|->     store a stopped agent's handoff in its task
@@ -55,6 +55,7 @@
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #                               called from outside the requirement's worktrees, it runs in the one in use or refuses
 #   lbo.sh flow [task]         prepare the next task or drive closing until judgment is needed
+#   lbo.sh examples ['{"<line>": "<command>"}']   try each acceptance example on the code from before; all pass: it already works
 #   lbo.sh verify              run outstanding checks in integration, stopping at the first failure
 #   lbo.sh batch               verify deferred checks once on a disposable copy of HEAD
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order

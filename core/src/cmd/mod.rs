@@ -95,7 +95,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "diffcheck" => changes::diffcheck(ctx, args, out),
         "commit" => changes::commit(ctx, args, out),
         "testdiff" => testdiff::run(ctx, args, out),
-        "flow" | "verify" | "batch" => controller::run(ctx, command, args, out),
+        "flow" | "verify" | "batch" | "examples" => controller::run(ctx, command, args, out),
         "gate" => gate::run(ctx, args, out),
         "close" => gate::close(ctx, args, out),
         "brief" => brief::run(ctx, args, out),

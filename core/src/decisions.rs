@@ -48,9 +48,9 @@ fn line_named(backlog: &Backlog, id: &str) -> Option<String> {
 
 /// What nobody may approve for their own work: a failed check, a changed test, a check that never failed on the old code, a
 /// review that did not pass, and what cannot be taken back.
-const NOT_FOR_ONESELF: [&str; 5] = ["-checks", "-testdiff", "-red", "-review", "-risk"];
+const NOT_FOR_ONESELF: [&str; 6] = ["-checks", "-testdiff", "-red", "-review", "-risk", "-fits"];
 /// Where a Decider's yes does not count either.
-const ONLY_THE_PERSON: [&str; 3] = ["-checks", "-red", "-risk"];
+const ONLY_THE_PERSON: [&str; 4] = ["-checks", "-red", "-risk", "-fits"];
 
 /// A yes of somebody other than the one who did the work: the person, or a Decider or a second model that ran (their
 /// answers come from their files). A typed `--by decider` is the orchestrator's own word.
@@ -200,7 +200,8 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
 }
 
 pub fn entry(folders: &Folders, board: &Board, id: &str, now: Seconds) -> Decision {
-    let req = board.active().unwrap_or_default();
+    // Whether the proof fits is asked when the requirement is set aside already, so the answer names it itself.
+    let req = id.strip_suffix("-fits").unwrap_or(board.active().unwrap_or_default());
     let branch = format!("lbo/{req}/integration");
     Decision {
         at: Some(number(now.0.floor())),

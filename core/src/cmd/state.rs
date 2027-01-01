@@ -91,6 +91,9 @@ pub fn start(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let project = ctx.project()?;
     owner::not_halted(&project.state, "nothing new starts")?;
     super::ask::refuse_own(ctx, args)?;
+    if let [task] = args {
+        crate::examples::refuse_before(&Repo::new(ctx, &project)?, task)?;
+    }
     let tiers = roles::tiers(&config)?;
     let owner = owner::owner_proc().unwrap_or_default();
     core(ctx, &project, "start", &[("tiers", &tiers), ("owner", &owner)], args, out)

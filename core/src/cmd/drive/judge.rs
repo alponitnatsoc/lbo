@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use super::desk::Reply;
 use super::{Driver, Step, fail, guard, read_only_profile, turn};
 use crate::cmd::ask::is_judge;
-use crate::context::Ctx;
-use crate::landing::field;
+use crate::context::{Ctx, Project};
+use crate::fit::{self, Answer, Facts};
+use crate::landing::{Repo, field};
 use crate::proof::records_in;
 use crate::secrets::hide;
 use crate::trust::review_of;
@@ -213,6 +214,63 @@ impl Driver<'_> {
             }
         }
         text
+    }
+
+    /// What the fit question is about, from the driver's own records. None when nothing was seen to fail on the old code.
+    pub(super) fn fit_facts(&self) -> Result<Option<Facts>, Failure> {
+        let Some(desk) = &self.desk else { return Ok(None) };
+        let ctx = Ctx { home: desk.home.clone(), skill_dir: self.ctx.skill_dir.clone(), source_dir: self.ctx.source_dir.clone(), script: self.ctx.script.clone() };
+        let project = Project { root: desk.repo.clone(), state: desk.state.clone() };
+        let repo = Repo::new(&ctx, &project)?;
+        if repo.fit_said("").is_some_and(|said| said.is_yes()) {
+            return Ok(None); // the person has said that this is what they asked for
+        }
+        Ok(repo.fit_facts())
+    }
+
+    /// Asks a second model whether the proof fits the request, of the other provider when that one works. None when it does.
+    pub(super) fn does_it_fit(&mut self, id: &str, tip: &str, facts: &Facts) -> Step<Option<Reply>> {
+        let known = self.desk.as_ref().is_some_and(|desk| desk.records("fits.jsonl").iter().any(|one| field(one, "req") == id && field(one, "tip") == tip && field(one, "answer") == "FITS"));
+        if known {
+            return Ok(None);
+        }
+        let mine = self.runtime.clone();
+        let other = if mine == "claude" { "codex" } else { "claude" };
+        let mut order = vec![mine.clone()];
+        if turn::words_of("LBO_CMD").is_none() && self.can_look(other)? {
+            order.insert(0, other.to_string());
+        }
+        let prompt = fit::question(facts, fenced);
+        for runtime in order {
+            if !self.may_call() {
+                break;
+            }
+            // Never a larger one: it is one narrow question, at each landing.
+            let model = if runtime == "claude" { "sonnet" } else { "gpt-6.2-sol" };
+            self.say(format!("loop: {runtime} {model} looks whether the proof of {id} is about what you asked for"))?;
+            let (_, heard) = self.put(&runtime, &Question { model: model.to_string(), effort: "medium".to_string(), prompt: prompt.clone(), folders: Vec::new() })?;
+            let (said, extra) = match fit::answer(&heard) {
+                None => {
+                    self.say(format!("loop: {runtime} gave no answer about {id}"))?;
+                    continue;
+                }
+                Some(Answer::Fits) => ("FITS".to_string(), None),
+                Some(Answer::Extra(what)) => (format!("EXTRA: {what}"), Some(what)),
+            };
+            let Some(desk) = &self.desk else { return Ok(None) };
+            let line = json!({"req": id, "tip": tip, "by": runtime, "model": model, "answer": said, "cmd": facts.command});
+            desk.record("fits.jsonl", &line).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+            let Some(what) = extra else { return Ok(None) };
+            let reason = format!(
+                "something was added that you did not ask for: {}. Only that shows a difference, so nothing landed. Checked by {model}; the test that failed without the change: {}. \
+                 If you do want it: lbo decide --by person {id}-fits \"Is it wanted?\" \"APPROVE\" \"<why>\", then lbo backlog requeue {id}",
+                hide(&what), facts.command
+            );
+            desk.set_item(id, |item| super::desk::park_item(item, &reason)).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+            self.say(format!("loop: {id} is set aside: {reason}"))?;
+            return Ok(Some(Reply::park(&reason, format!("{id} did not land: a second model says that something was added that nobody asked for: {what}. lbo-loop sets it aside. Go on with other work"))));
+        }
+        Ok(Some(Reply::no(format!("no second model could say whether the proof of {id} is about what the person asked for, so it did not land. Try lbo.sh land once more, or: lbo.sh park \"no second model could look at the proof\""))))
     }
 
     /// `accept --delegated`: the driver asks the Decider about the draft, and accepts it in its own backlog.

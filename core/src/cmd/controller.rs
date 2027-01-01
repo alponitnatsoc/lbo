@@ -16,8 +16,8 @@ use crate::landing::{Repo, array, branch_in, field, plain, shown};
 use crate::exec::{self, Request};
 use crate::out::Out;
 use crate::proof::Run;
-use crate::trust::Red;
-use crate::{Failure, front, git, lock, one_worktree, owner};
+use crate::trust::{Kind, Red};
+use crate::{Failure, desk, examples, front, git, lock, one_worktree, owner};
 
 /// Why a command ends before its last line: `die`, or a command that it called has said why and gave this code.
 enum Stop {
@@ -58,6 +58,8 @@ fn controller(ctx: &Ctx, action: &str, args: &[String], out: &mut Out) -> Result
     match action {
         "verify" if !args.is_empty() => die("usage: lbo verify"),
         "verify" => verify_plan(&repo, out),
+        "examples" if args.len() > 1 => die(EXAMPLES_USAGE),
+        "examples" => try_examples(&repo, args.first().map_or("", String::as_str), out),
         "batch" if !args.is_empty() => die("usage: lbo batch"),
         "batch" => verify_batch(&repo, out),
         _ if args.len() > 1 => die("usage: lbo flow [task]"),
@@ -219,7 +221,90 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
         remove_checkout(repo, &extra)?;
     }
     show_red(repo, out)?;
+    if crate::owner::unattended(&repo.state).is_none() && !examples::are_needed() && let Some(question) = repo.ask_fit() {
+        out.say(question);
+    }
     out.say(format!("Verification complete for {fid} at {tip}"));
+    Ok(())
+}
+
+const EXAMPLES_USAGE: &str = "usage: lbo.sh examples ['{\"<number of an acceptance line>\": \"<command that runs only its test>\"}']";
+
+/// Runs each acceptance example on the code from before the change. In an unattended loop lbo-loop does it, with its own records.
+fn try_examples(repo: &Repo, named: &str, out: &mut Out) -> Result<(), Stop> {
+    let fid = &repo.fid;
+    let Some(item) = repo.full_item().filter(|_| !fid.is_empty()) else { return die("no active requirement") };
+    if repo.kind() != Kind::Behavior {
+        out.say(format!("{fid} changes no behavior, so it has no examples to try"));
+        return Ok(());
+    }
+    let named: std::collections::BTreeMap<String, String> = if named.is_empty() { Default::default() } else { serde_json::from_str(named).or_else(|_| die(EXAMPLES_USAGE))? };
+    let lines = examples::of_item(&item, &named);
+    if let Some(unknown) = named.keys().find(|key| !lines.iter().any(|line| line.line.to_string() == **key)) {
+        return die(format!("{fid} has no acceptance line {unknown} that a command can test (a line that only the person can judge is left out)"));
+    }
+    if lines.is_empty() {
+        out.say(format!("{fid} has no acceptance line that a command can test, so there are no examples to try"));
+        return Ok(());
+    }
+    let open: Vec<String> = lines.iter().filter(|line| line.command.is_none()).map(|line| format!("\n    {}. {}", line.line, line.text)).collect();
+    if !open.is_empty() {
+        return die(format!("these lines share their check with another line, so it can't tell which of them works already:{}\n  Name a command for each that runs only its test.\n  {EXAMPLES_USAGE}", open.concat()));
+    }
+    let Some((from, tip)) = repo.before_change() else { return die(format!("{fid} has no commit with its tests yet: lbo.sh wt _int, and one task that writes only the tests")) };
+    let commands: Vec<String> = lines.iter().filter_map(|line| line.command.clone()).collect();
+    let seen = if desk::served().is_some() {
+        let commands: serde_json::Map<String, Value> = lines.iter().map(|line| (line.line.to_string(), Value::from(line.command.clone()))).collect();
+        let answer = desk::ask(&repo.state, "examples", &serde_json::json!({"id": fid, "tip": tip, "commands": commands}))?;
+        out.say(&answer.said);
+        if let Some(seen) = answer.more.get("seen") {
+            repo.record_examples(seen)?;
+        }
+        super::ask::set_aside(repo.ctx, &answer, out)?;
+        if answer.code != 0 {
+            return Err(Stop::Code(ExitCode::from(answer.code)));
+        }
+        answer.more.get("seen").cloned().unwrap_or_default()
+    } else {
+        leftovers(repo, "examples", out);
+        let tree = repo.old_with_tests(&from, &tip, &commands)?;
+        let old = repo.commit_of_tree(&tree)?;
+        let here = checkout(repo, "examples", &old)?;
+        let mut ran = Vec::new();
+        for line in lines {
+            git::run(&here, &["clean", "-ffdxq"])?;
+            shown_in(&here, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--force", "--detach", &old])?;
+            let name = format!("example-{}", line.line);
+            let request = Request { folder: &here, times: 1, max: None, quiet: None, name: &name, command: line.command.as_deref().unwrap_or_default(), purpose: Some("red") };
+            let code = exec::run(repo.ctx, &request, &mut Out::collect())?;
+            let log = format!("{}/logs/{fid}-{name}.log", repo.state.display());
+            if matches!(code, 124 | 126 | 127) {
+                remove_checkout(repo, &here)?;
+                return die(format!("example {} did not run to its end (exit {code}), so it shows nothing: {}\n  log: {log}", line.line, line.command.unwrap_or_default()));
+            }
+            ran.push((line, code, log));
+        }
+        remove_checkout(repo, &here)?;
+        for (line, code, _) in &ran {
+            out.say(format!("example {}: {} on the code from before: {}", line.line, if *code == 0 { "already works" } else { "fails" }, line.text));
+        }
+        let seen = examples::seen(repo, &tree, &ran);
+        repo.record_examples(&seen)?;
+        seen
+    };
+    let (works, all) = examples::already_work(&seen);
+    if all {
+        out.say(format!("{fid} already works: every example passes on the code from before. Build nothing, and do not widen the request. The person decides: lbo.sh park \"already works: <the examples>\""));
+        return Ok(());
+    }
+    if !works.is_empty() {
+        examples::keep_worked(repo, &works)?;
+    }
+    // What failed has to pass on what lands.
+    let listed = crate::landing::strings(repo.board().get("feature").unwrap_or(&Value::Null), "checks");
+    for line in array(&seen, "lines").iter().filter(|line| line.get("rc").and_then(Value::as_u64) != Some(0) && !listed.iter().any(|check| check == field(line, "cmd"))) {
+        call(repo, "feature", &["check", field(line, "cmd")], out)?;
+    }
     Ok(())
 }
 

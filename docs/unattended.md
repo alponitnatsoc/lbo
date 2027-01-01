@@ -140,6 +140,13 @@ Claude and Codex let no session write there.
   is also so for a commit of your own: make those when the loop is done.
 - **Your request.** The text, acceptance lines and checks of each requirement count as they were when the loop started.
 
+**A request that already works** is not built. For a change of behavior, a session first writes the acceptance examples as tests, and `lbo-loop` runs
+them on the code as it is (`lbo examples`). When all pass, the requirement is parked as "already works", with the proof. When only some pass, work goes
+on and `lbo report` names those. Before such a requirement lands, `lbo-loop` asks a second model one question: does the test that failed on the old
+code show something you asked for? It sees only your request, its acceptance lines and that test with its result. It is Sonnet or gpt-6.2-sol at
+medium effort, of the other provider when that one works. When something was added that you did not ask for, the requirement is parked and you
+are told what. When no model answers, it does not land.
+
 **The checks run in a sandbox**, because an agent wrote what they run: no network, none of your credentials or env files, and no writing to the
 project, lbo's records or git's data. They get a clean checkout of the commit in a temporary folder, and a few variables such as `PATH`, `HOME` and
 `LANG`. On macOS that is `sandbox-exec`, on Linux [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt-get install bubblewrap`).

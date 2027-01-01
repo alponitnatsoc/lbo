@@ -47,6 +47,13 @@ work, before it answers. When that model does not agree, fix what it names, or a
 file. After a second no the safer option holds: undo that part, or park. An approval that the requirement keeps for the person is an
 `ASK:` from the start.
 
+**Examples first.** For `kind: behavior` the first task of a requirement writes only tests: one for each acceptance line that a command can
+test, with exactly the example in that line. Then, before any product code, `lbo.sh examples '{"1": "<command that runs only the test of line 1>", ...}'`
+has `lbo-loop` run each on the code from before; without an argument it takes each line's own check. `start` refuses a task that writes more than tests until then. When all pass, the
+requirement already works: `lbo-loop` parks it with the proof, and you go on with other work. When some pass, build only what the others need.
+At the landing a second model is asked whether the test that failed on the old code is about what the person asked for. If not, the requirement
+is parked. So never add behavior, or a case nobody named, to get a test that fails.
+
 **What counts.** `lbo-loop` keeps its own records where a session cannot write, and goes only by those. It asks the Decider and the
 reviewers (`lbo.sh ask <id> security`, `performance` or `architect`), and at `land` it runs the deciding checks itself, in a sandbox
 without network, credentials or env files, on the exact commit that would land. Then it lands that commit. So `land` can take as long as
@@ -60,7 +67,8 @@ person's branch: the loop stops when that branch moves without it.
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
 | Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
 | A `DONE` task that is not merged | Leaving it out, when no acceptance criterion needs its work or it is there in another form |
-| No check fails without the change (`<id>-red`) | Nothing: add a test that fails on the old code, or park |
+| No check fails without the change (`<id>-red`) | Nothing. When the examples of the request pass on the old code, it already works: park it, and never widen the request to get a failing test. When something that was asked for did not work and no listed check tests it, list the test of exactly that |
+| The proof is not about the request (`<id>-fits`) | Nothing: `lbo-loop` asks a second model at the landing. Take out what nobody asked for |
 | The change loses data without a data check, or deploys, publishes or pushes (`<id>-risk`) | Nothing: add the data check, or park |
 | A review finding (`<id>-review`) | Leaving it, when the finding has no path to harm in this change |
 | A failed check (`<id>-checks`) | Nothing: no model approves a failed check. Fix it or park |
