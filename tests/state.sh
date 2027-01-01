@@ -1472,7 +1472,7 @@ t_proof_tests() {   # an assertion that was there needs a yes; a wait does not
   local how
   for how in $LAND_WAYS; do
     proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 2\nassert one\nsleep 9')" waits; ok exec check-1 "$CHECK"; ok testdiff all; says "none"; says "They need no yes"; says "tests/a_test.sh: sleep 1"; lands
-    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide R01-testdiff "ok?" "APPROVE" "replaced"; lands
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide --by person R01-testdiff "ok?" "APPROVE" "replaced"; lands
   done
 }
 t_testdiff_renamed() {   # a test that is moved and weakened at once

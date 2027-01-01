@@ -437,7 +437,7 @@ cp "$P/board.json" "$T/board.keep"
 jq --arg b "$(git -C "$I" rev-parse HEAD)" '.feature.base = $b' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 (cd "$I" && printf 'assert d\nassert a\n' > src/a/tests/t.txt && git commit -qam drop-c)
 "$L" decide f1-testdiff "ok?" "b. PARK" "why" >/dev/null; "$L" testdiff all >/dev/null && fail "a PARK must not approve test lines"
-"$L" decide f1-testdiff "ok?" "a. APPROVE the lines" "why" >/dev/null
+"$L" decide --by person f1-testdiff "ok?" "a. APPROVE the lines" "why" >/dev/null
 "$L" testdiff all | grep -q '^none new' || fail "testdiff all should not ask again about approved lines"
 "$L" testdiff | grep -q '^none new' || fail "testdiff should not ask again about an approved commit"
 (cd "$I" && printf 'assert a\n' > src/a/tests/t.txt && git commit -qam drop-d)
