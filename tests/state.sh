@@ -1907,6 +1907,18 @@ t_hook_after() {   # a hook that runs after the landing, and commits something n
     if [ "$how $name" = "squash post-merge" ]; then no "it made a commit of its own" "${LAND[@]}"; else ok "${LAND[@]}"; holds docs/n.md; ok rollback R01; gone_from src/a.x; fi   # no check is about documents
   done; done
 }
+t_leftovers_edited() {   # a checkout that a failed batch kept is removed by the next one, but not when somebody changed something in it
+  local d how; left() { find "$S" -maxdepth 1 -name 'build-batch.*' | wc -l | tr -d ' '; }
+  for how in clean batch; do
+    fresh; ok backlog import '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","echo x > made.out; test ! -e src"]}]}'; ok next A; ok feature defer 2 later
+    ok tasks '[{"id":"T","title":"t","wt":"_int","writes":["src"]}]'; "$L" flow > "$T/out" 2>&1 || true; echo a > "$S/wt/_int/src"; ok commit T work; ok finish T DONE; ok flow
+    "$L" batch > "$T/out" 2>&1 || true; same 1 "$(left)" "checkouts that the failed batch kept"; d=$(find "$S" -maxdepth 1 -name 'build-batch.*')
+    "$L" $how > "$T/out" 2>&1 || true; gone_from "$d"; gone_from "$S/kept"   # only what the check made was in it
+    "$L" batch > "$T/out" 2>&1 || true; d=$(find "$S" -maxdepth 1 -name 'build-batch.*'); echo mine >> "$d/src"; echo new > "$d/notes.txt"
+    "$L" $how > "$T/out" 2>&1 || true; gone_from "$d"; same "mine new" "$(tail -1 "$S"/kept/*/src) $(cat "$S"/kept/*/notes.txt)" "the edits after $how"
+    "$L" $how > "$T/out" 2>&1 || true; same new "$(cat "$S"/kept/*/notes.txt)" "the new file after another $how"
+  done
+}
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
   proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow

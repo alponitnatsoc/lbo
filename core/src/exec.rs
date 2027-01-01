@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::check_lines::{Diffcheck, diffcheck};
+use crate::cmd::worktrees::note_left;
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
 use crate::landing::Repo;
 use crate::model::{self, text};
@@ -437,6 +438,7 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
         };
         let secs = now() - start;
         hide_in(&log);
+        note_left(state, &here_path);
         why = None;
         rc = match end {
             End::Exited(code) => code,

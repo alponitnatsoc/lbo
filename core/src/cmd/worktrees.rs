@@ -1,9 +1,11 @@
 //! The folders that lbo keeps for a project: `wt`, `set-aside`, `clean` and `try`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
@@ -34,6 +36,39 @@ fn to_stderr(command: &mut Command) -> &mut Command {
 fn unchanged(folder: &Path) -> bool {
     let mut status = git::command(folder, &["status", "--porcelain", "--untracked-files=no"]);
     status.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_or(true, |answer| answer.stdout.is_empty())
+}
+
+/// What is changed or new in this checkout, with the size and the time of each file; None when git cannot tell.
+fn loose_files(folder: &Path) -> Option<String> {
+    let mut status = git::command(folder, &["-c", "core.quotePath=false", "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]);
+    let answer = status.stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|answer| answer.status.success())?;
+    let mut text = String::new();
+    for line in answer.stdout.split(|byte| *byte == 0).filter(|line| !line.is_empty()) {
+        let about = line.get(3..).and_then(|file| fs::symlink_metadata(folder.join(OsStr::from_bytes(file))).ok());
+        let about = about.map(|about| (about.len(), about.modified().ok()));
+        text.push_str(&format!("{} {about:?}\n", String::from_utf8_lossy(line)));
+    }
+    Some(text)
+}
+
+fn left_file(state: &Path, folder: &Path) -> PathBuf {
+    state.join("logs").join(format!("left.{}", name_of(folder)))
+}
+
+/// Called after each check in a disposable checkout: what is there now is the check's, and what is different later is not.
+pub fn note_left(state: &Path, folder: &Path) {
+    let parent = fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
+    let Some(first) = folder.strip_prefix(&parent).ok().and_then(|inside| inside.components().next()) else { return };
+    let top = parent.join(first);
+    if ["build-batch.", "build-verify."].iter().any(|kind| name_of(&top).starts_with(kind)) || name_of(&top) == "full" {
+        let _ = fs::write(left_file(state, &top), loose_files(&top).unwrap_or_default());
+    }
+}
+
+/// Did somebody change something here since the last check? When git cannot tell, that counts as yes.
+fn has_edits(repo: &Repo, folder: &Path) -> bool {
+    let left = fs::read_to_string(left_file(&repo.state, folder)).unwrap_or_default();
+    loose_files(folder).is_none_or(|now| now != left && !now.is_empty())
 }
 
 /// `lbo wt <task|_int>`: the worktree of a task, made when it is not there.
@@ -122,8 +157,8 @@ pub fn set_aside(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
-/// The disposable checkouts that a failed `batch` or `verify` (`which`) kept. One with commits that no branch has moves
-/// to kept/.
+/// The disposable checkouts that a failed `batch` or `verify` (`which`) kept. One with edits, or with commits that no branch
+/// has, moves to kept/.
 pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
     let prefix = format!("build-{which}.");
     for folder in glob(&repo.state).into_iter().filter(|folder| name_of(folder).starts_with(&prefix) && folder.is_dir()) {
@@ -132,7 +167,8 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
             continue;
         }
         let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let saved = which == "red" || !repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty();
+        let saved = which == "red"
+            || (!repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty() && !has_edits(repo, &folder));
         let path = folder.to_string_lossy();
         let done = if saved {
             let removed = shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok();
@@ -143,7 +179,9 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
         } else {
             repo.set_aside(&folder, out)
         };
-        if !done {
+        if done {
+            let _ = fs::remove_file(left_file(&repo.state, &folder));
+        } else {
             eprintln!("cannot remove the old checkout {path}");
         }
     }
@@ -172,7 +210,11 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let full = repo.state.join("full");
     if full.is_dir() && !array(&repo.board(), "steps").iter().any(full_step) {
         let path = full.to_string_lossy();
-        if shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() {
+        if has_edits(&repo, &full) {
+            if !repo.set_aside(&full, out) {
+                return die(format!("could not preserve {path}; inspect it before cleaning"));
+            }
+        } else if shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() {
             out.say(format!("removed {path}"));
         }
     }

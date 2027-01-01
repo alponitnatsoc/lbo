@@ -16,7 +16,7 @@ mod land;
 mod park;
 mod rollback;
 mod next;
-mod worktrees;
+pub mod worktrees;
 mod projects;
 mod deferred;
 mod changes;

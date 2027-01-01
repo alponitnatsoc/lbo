@@ -31,7 +31,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - Commands that lbo prints work when the path of the skill has a space.
 - A suite that is listed under two command strings is named when the list is saved.
 
-### Security
+### Security and safety
 
 - A listed line that only describes a `diffcheck` is never given to a shell. Before, punctuation or backticks in it made it a command.
 - A Claude Code loop session no longer loads the repository's own settings, so a hook or a permission rule that a repository brings has no effect there.
@@ -48,6 +48,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   variable instead. While a check runs, its log is not cleaned yet.
 - A `post-merge` or `post-commit` hook that changes what lands, or adds a commit that no check has seen, is refused, and the branch goes back to
   where it was. Before, `ff` did not look, and a `squash` left the hook's commit there.
+- `lbo batch`, `lbo verify` and `lbo clean` no longer delete what you changed in the checkout of a failed run. It moves to `kept/`, as other worktrees do.
 
 ## [0.12.0] - 2027-01-01
 
