@@ -483,8 +483,8 @@ fn integrate_clean(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
     for worktree in task_worktrees(&repo.board()).iter().filter(|name| !name.is_empty()) {
         let branch = repo.branch_of(worktree);
         let folder = repo.state.join("wt").join(worktree);
-        // With one worktree for all, a finished task of an earlier session has only its branch.
-        let has_folder = !one_worktree::is_on() || folder.join(".git").exists();
+        // After a Claude session, which has one worktree for all, a finished task of an earlier one has only its branch.
+        let has_folder = folder.symlink_metadata().is_ok();
         if has_folder && (branch_in(&folder) != branch || !settled(repo, &folder)) {
             return die(format!("{worktree} needs a clean worktree on {branch}"));
         }

@@ -4,8 +4,9 @@
 //! repository's hooks, its settings or the `.git` file of a worktree, and none of them may start a program there.
 
 use std::cell::Cell;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -109,6 +110,22 @@ fn own_settings(folder: &Path) -> Vec<String> {
     }).collect()
 }
 
+/// Those of the repositories inside this one (submodules): `git status` looks into them, with their settings.
+fn nested_settings(folder: &Path, depth: u8, names: &mut Vec<String>) {
+    let mut list = process::command("git");
+    list.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C"]).arg(folder).args(["ls-files", "-s", "-z", "--full-name", "--", ":/"]);
+    let index = list.stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+    let links = index.split(|byte| *byte == 0).filter(|entry| entry.starts_with(b"160000 ")).filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1));
+    let Some(top) = fs::canonicalize(folder).ok().and_then(|folder| folder.ancestors().find(|parent| parent.join(".git").exists()).map(Path::to_path_buf)) else { return };
+    for link in links {
+        let inside = top.join(OsStr::from_bytes(link));
+        if depth < 8 && inside.join(".git").exists() {
+            names.extend(own_settings(&inside));
+            nested_settings(&inside, depth + 1, names);
+        }
+    }
+}
+
 /// The filter programs that the repository's own settings name: a checkout without them would have other content.
 pub fn own_filters(folder: &Path) -> Vec<String> {
     let mut found: Vec<String> = own_settings(folder).into_iter().filter(|name| name.starts_with("filter.") && neutral(name) == Some("")).collect();
@@ -121,8 +138,12 @@ fn silence(folder: &Path, command: &mut Command) {
     let mut set: Vec<(String, &str)> = [
         ("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("core.sshCommand", "false"), ("core.gitProxy", ""), ("core.askPass", ""), ("core.pager", "cat"),
         ("core.editor", "false"), ("sequence.editor", "false"), ("core.alternateRefsCommand", "false"), ("commit.gpgSign", "false"), ("tag.gpgSign", "false"), ("log.showSignature", "false"),
+        // maintenance that git starts by itself can run gc.recentObjectsHook
+        ("gc.auto", "0"), ("maintenance.auto", "false"), ("gc.recentObjectsHook", "false"),
     ].map(|(name, value)| (name.to_string(), value)).to_vec();
-    for name in own_settings(folder) {
+    let mut names = own_settings(folder);
+    nested_settings(folder, 0, &mut names);
+    for name in names {
         if name.starts_with("hook.") {
             // a hook of its own has a command, and is off with this
             let hook = name.rsplit_once('.').map_or(name.as_str(), |(hook, _)| hook);

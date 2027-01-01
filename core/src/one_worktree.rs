@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::context::{Ctx, Project};
 use crate::folders::Folders;
-use crate::landing::{Repo, branch_in, fed, name_of, shown};
+use crate::landing::{Repo, branch_in, fed, in_paths, name_of, shown, writes_in};
 use crate::model::{Board, TaskStatus};
 use crate::out::Out;
 use crate::store::{Change, Store};
@@ -108,11 +108,18 @@ impl Repo<'_> {
             if let Some(real) = git::read(folder, &["rev-parse", "--path-format=absolute", "--git-path", "index"]) {
                 let _ = fs::copy(real, &index);
             }
+            // What was staged and then edited again is saved nowhere else either: as the commit before the last one.
+            let staged = crate::process::read(git::command(folder, &["write-tree"]).env("GIT_INDEX_FILE", &index));
             let with_index = |args: &[&str]| crate::process::read(git::command(folder, args).env("GIT_INDEX_FILE", &index));
             let tree = with_index(&["add", "-A", "--", ":/", &not_claudes()]).and_then(|_| with_index(&["write-tree"]));
             let _ = fs::remove_file(&index);
             let Some(tree) = tree else { return false };
-            let Some(saved) = git::read(folder, &["commit-tree", &tree, "-p", &head, "-m", &format!("What was not saved in {}", if on.is_empty() { "the worktree" } else { &on })]) else { return false };
+            let mut parent = head.clone();
+            if let Some(staged) = staged.filter(|staged| *staged != tree && git::read(folder, &["rev-parse", "HEAD^{tree}"]).as_ref() != Some(staged)) {
+                let Some(saved) = git::read(folder, &["commit-tree", &staged, "-p", &head, "-m", "What was staged"]) else { return false };
+                parent = saved;
+            }
+            let Some(saved) = git::read(folder, &["commit-tree", &tree, "-p", &parent, "-m", &format!("What was not saved in {}", if on.is_empty() { "the worktree" } else { &on })]) else { return false };
             commit = saved;
         }
         if commit != head || !self.is_on_a_branch(folder) {
@@ -281,15 +288,36 @@ fn bring_tasks(repo: &Repo, board: &Value, out: &mut Out) -> Result<(), Failure>
         let branch = repo.branch_of(&repo.wt_of(&id));
         let is_there = repo.rev(&format!("refs/heads/{branch}^{{commit}}")).is_some();
         let mut note = None;
-        if is_there && !repo.holds(&branch, &repo.integration()) && !plain(&folder, &["merge", "-q", "--no-edit", "--no-ff", "-m", &format!("Merge the work of {id} so far"), &branch]) {
-            let _ = plain(&folder, &["merge", "--abort"]);
-            let n = (1..).find(|n| repo.rev(&format!("refs/heads/lbo-old/{}/{n}/{id}", repo.fid)).is_none()).unwrap_or(1);
-            let old = format!("lbo-old/{}/{n}/{id}", repo.fid);
-            if repo.rename_branch(&branch, &old).is_err() {
-                return die(format!("git could not rename {branch} to {old}"));
+        if is_there && !repo.holds(&branch, &repo.integration()) {
+            let patterns = writes_in(board, &repo.wt_of(&id));
+            let range = format!("{}...{branch}", repo.integration());
+            let files = git::read(&repo.root, &["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", &range, "--"]);
+            let outside: Option<Vec<String>> = files.map(|files| files.lines().filter(|file| !in_paths(file, &patterns)).map(str::to_string).collect());
+            let why = match outside {
+                None => Some("cannot be compared with the integration branch".to_string()),
+                Some(outside) if !outside.is_empty() => Some(format!("changes files that it may not write ({})", outside.join(", "))),
+                Some(_) if !git::ok(&repo.root, &["merge-tree", "--write-tree", &repo.integration(), &branch]) => Some(format!("conflicts with {}", repo.integration())),
+                Some(_) => None,
+            };
+            if let Some(why) = why {
+                let n = (1..).find(|n| repo.rev(&format!("refs/heads/lbo-old/{}/{n}/{id}", repo.fid)).is_none()).unwrap_or(1);
+                let old = format!("lbo-old/{}/{n}/{id}", repo.fid);
+                if repo.rename_branch(&branch, &old).is_err() {
+                    return die(format!("git could not rename {branch} to {old}"));
+                }
+                out.say(format!("{id}: its work so far {why}, and is kept: {old}"));
+                note = Some(format!("Its work so far is on {old} and {why}: look at it there (git show), and bring over what is right."));
+            } else {
+                // A merge that somebody began is theirs to finish, and git merges nothing over files that are not committed.
+                let waits = git::ok(&folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]) || repo.unsaved(&folder) != Some(false);
+                if waits || !plain(&folder, &["merge", "-q", "--no-edit", "--no-ff", "-m", &format!("Merge the work of {id} so far"), &branch]) {
+                    if !waits {
+                        let _ = plain(&folder, &["merge", "--abort"]);
+                    }
+                    out.say(format!("{id}: its work so far is on {branch}, and not merged yet: the worktree has work that is not committed"));
+                    note = Some(format!("Its work so far is on {branch}, not merged yet: when what is in the worktree is committed, git merge {branch}"));
+                }
             }
-            out.say(format!("{id}: its work so far conflicts with {}, and is kept: {old}", repo.integration()));
-            note = Some(format!("Its work so far is on {old} and conflicts with the integration branch: look at it there (git show), and bring over what is right."));
         }
         let Some(task) = now.task_mut(&id).filter(|task| task.status != TaskStatus::Done) else { continue };
         task.wt = Some("_int".to_string());

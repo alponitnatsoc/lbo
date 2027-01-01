@@ -34,6 +34,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   program, or a linked worktree, a Claude loop says why it can't start.
 - **Git in the loop's driver runs nothing that a session left behind:** no hooks, and no programs named in the repository's own git settings.
   It uses no folder that leads to another repository.
+- **Comparing failures keeps the file's name:** an error about another file is another failure, also in a temporary folder.
 - **A check that was already broken.** When a check fails in `lbo verify`, lbo runs it once on the code from before the change, in a
   folder of its own, and says whether it failed in the same way: the same exit code and the same failures, leaving out times, temporary
   paths and addresses. A run that didn't end, or output that names no failure, counts as not the same. What it saw is kept in

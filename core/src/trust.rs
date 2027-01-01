@@ -219,6 +219,10 @@ impl Repo<'_> {
         // A branch that is not there and that no closing step saw: the person may have merged it and deleted it, so what
         // counts is whether their branch moved since the requirement began there. Without that record it was never built.
         let merged = || {
+            // lbo notes when it makes the branch: without one, what moved theirs was something else
+            if self.traced("next").is_some() && self.traced("made").is_none() {
+                return true;
+            }
             let began = self.traced("next").map(|next| field(&next, "commit").to_string()).filter(|commit| !commit.is_empty());
             began.is_none_or(|began| self.tree_of(&began) == self.tree_of("HEAD"))
         };

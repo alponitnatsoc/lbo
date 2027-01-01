@@ -71,8 +71,23 @@ pub fn note_left(state: &Path, folder: &Path) {
 
 /// Did somebody change something here since the last check? When git cannot tell, that counts as yes.
 fn has_edits(repo: &Repo, folder: &Path) -> bool {
+    if has_own_commits(repo, folder) {
+        return true;
+    }
     let left = fs::read_to_string(left_file(&repo.state, folder)).unwrap_or_default();
     loose_files(folder).is_none_or(|now| now != left && !now.is_empty())
+}
+
+/// Commits made in a clone are in its own folder alone, and would go with it.
+fn has_own_commits(repo: &Repo, folder: &Path) -> bool {
+    if !one_worktree::is_clone(folder) {
+        return false;
+    }
+    let listed = [&["rev-parse", "HEAD"][..], &["for-each-ref", "--format=%(objectname)"], &["log", "-g", "--format=%H", "HEAD"]].map(|args| git::read(folder, args).unwrap_or_default());
+    let mut commits: Vec<&str> = listed.iter().flat_map(|text| text.lines()).collect();
+    commits.sort_unstable();
+    commits.dedup();
+    commits.iter().any(|commit| repo.rev(&format!("{commit}^{{object}}")).is_none())
 }
 
 /// `lbo wt <task|_int>`: the worktree of a task, made when it is not there.
@@ -282,6 +297,9 @@ pub fn try_version(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode
         }
         if !unchanged(&folder) {
             return die(changed());
+        }
+        if has_own_commits(&repo, &folder) {
+            return if repo.set_aside_with(&folder, true, out) { Ok(ExitCode::SUCCESS) } else { die(format!("could not preserve the commits in {path}")) };
         }
         if is_clone {
             fs::remove_dir_all(&folder).map_err(|e| Failure::new(1, format!("cannot remove {path}: {e}")))?;

@@ -35,11 +35,23 @@ const MARKS: [&str; 14] = ["fail", "error", "panic", "assert", "not ok", "except
 /// Ends of a word that is a duration.
 const UNITS: [&str; 7] = ["ms", "s", "sec", "secs", "seconds", "min", "m"];
 
+/// The part of a path below one of these folders, or below a temporary folder, whose name is another one on each run.
+fn below<'a>(path: &'a str, folders: &[&str]) -> Option<&'a str> {
+    let ours = folders.iter().filter(|folder| !folder.is_empty()).filter_map(|folder| path.find(folder).map(|at| &path[at + folder.len()..]));
+    if let Some(rest) = ours.min_by_key(|rest| rest.len()) {
+        return Some(rest);
+    }
+    let after = |mark: &str| path.find(mark).map(|at| &path[at + mark.len()..]);
+    let inside = after("/var/folders/").map(|rest| rest.splitn(4, '/').nth(3).unwrap_or_default()).or_else(|| after("/tmp/")).or_else(|| after("/private/var/"))?;
+    Some(inside.find('/').map_or("", |at| &inside[at..]))
+}
+
 /// A word as it is on every run: durations, clock times, addresses and the folders it ran in are left out.
 fn steady(word: &str, folders: &[&str]) -> String {
     let bare = word.trim_matches(|c: char| "()[]{},;:'\"".contains(c));
-    if folders.iter().any(|folder| !folder.is_empty() && bare.contains(folder)) || ["/tmp/", "/var/folders/", "/private/var/"].iter().any(|tmp| bare.contains(tmp)) {
-        return "<path>".to_string();
+    if let Some(rest) = below(bare, folders) {
+        // Which file it was counts; the line in it moves with any other change.
+        return format!("<path>{}", rest.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':').to_lowercase());
     }
     if bare.starts_with("0x") && bare.len() > 2 && bare[2..].chars().all(|c| c.is_ascii_hexdigit()) {
         return "<addr>".to_string();
@@ -130,6 +142,14 @@ mod tests {
         assert!(same_way((0, ""), (1, new), &[]).unwrap_err().contains("broke"));
         assert!(same_way((1, ""), (1, ""), &[]).unwrap_err().contains("can't tell"));
         assert!(same_way((1, "here /w/a failed\n"), (1, "here /w/b failed\n"), &["/w/a", "/w/b"]).is_ok());
+        // another file is another failure, also in a temporary folder
+        let at = |file: &str| format!("error: {file} is wrong\n");
+        for (old, new) in [("/tmp/x.1/in-a", "/tmp/x.2/in-a"), ("/w/a/src/f.c:12:3", "/w/b/src/f.c:14:3"), ("/var/folders/a/b/T/r1/in-a", "/private/var/folders/a/b/T/r2/in-a")] {
+            assert!(same_way((1, &at(old)), (1, &at(new)), &["/w/a", "/w/b"]).is_ok(), "{old}");
+        }
+        for (old, new) in [("/tmp/build/in-a", "/tmp/build/in-b"), ("/w/a/src/f.c", "/w/b/src/g.c")] {
+            assert!(same_way((1, &at(old)), (1, &at(new)), &["/w/a", "/w/b"]).is_err(), "{old}");
+        }
         let rust = |left: &str| format!("assertion `left == right` failed at src/a.rs:9\n  left: {left}\n right: 2\n");
         assert!(same_way((101, &rust("1")), (101, &rust("3")), &[]).unwrap_err().contains("new way"));
         assert_eq!(failures("a ok\n12:01:33 error at 0xdeadbeef\n", &[]).into_iter().collect::<Vec<_>>(), vec!["<time> error at <addr>".to_string()]);

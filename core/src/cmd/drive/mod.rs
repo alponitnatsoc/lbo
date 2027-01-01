@@ -624,8 +624,13 @@ impl<'a> Driver<'a> {
     fn integration_worktree(&mut self) -> Step<PathBuf> {
         let project = self.project()?;
         let held = lock::count();
+        lock::state(&self.ctx.home).or_else(|failure| fail(1, failure.message))?;
+        if self.running() != Some(0) {
+            lock::release_since(held);
+            return fail(2, "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY");
+        }
         let mut said = Out::collect();
-        let made = lock::state(&self.ctx.home).and_then(|()| one_worktree::prepare(self.ctx, &project, &mut said));
+        let made = one_worktree::prepare(self.ctx, &project, &mut said);
         lock::release_since(held);
         for line in said.take().lines() {
             self.say(format!("loop: {line}"))?;

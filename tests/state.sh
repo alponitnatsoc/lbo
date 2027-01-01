@@ -2795,6 +2795,47 @@ X
   # a filter program in the repository's own settings: the worktree would have other content without it
   boxed; git config filter.x.smudge "$T/mark"; rm -f "$T/ran"; relay claude codex 1 1; says "name a filter program (filter.x.smudge)"; same "" "$(cat "$R/ran" 2>/dev/null)" "sessions"
 }
+# ---- the findings of the review of Part 1, by number
+gives() { printf 'gives() { echo "$2 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/$1.usage"; }\n'; }   # $1 = runtime, $2 = what it has used
+t_followup_review_inside() {   # finding 1, and repositories inside the project: git's own maintenance and a submodule's filter run nothing in the driver
+  boxed; planted; jq -n '[{id: "A", title: "a", role: "worker", writes: ["src/**"]}]' > "$R/A"; gives > "$R/gives"; use claude 90
+  during 1 <<'X'
+. "$R/gives"; "$L" next R01; "$L" tasks "$(cat "$R/A")"; A=$("$L" wt A); "$L" wt _int; "$L" start A; cd "$A"; git init -q src/sub; (cd src/sub; echo '* filter=x' > .gitattributes; echo a > f; git add .; git commit -qm sub); echo new > src/a.x; git add src; git commit -qm a
+(cd src/sub; git config filter.x.clean "$T_MARK"; git config filter.x.smudge "$T_MARK"; echo changed > f); c="git config --file $(git rev-parse --path-format=absolute --git-common-dir)/config"; $c gc.auto 1; $c gc.autoDetach false; $c gc.recentObjectsHook "$T_MARK"
+for i in $(seq 300); do echo "$i" | git hash-object -w --stdin > /dev/null; done; echo more >> src/a.x; "$L" finish A PAUSED; gives codex 90; gives claude 10; rm -f "$T_RAN"
+X
+  during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; "$L" loop halt enough
+X
+  T_MARK=$T/mark T_RAN=$T/ran relay claude codex 2 0; ran "codex claude"; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran between the two sessions"
+}
+t_followup_review_moving() {   # findings 3, 9 and 10: a merge that was begun stays, a task's files outside its paths do not come in, and Codex goes on after Claude with a finished task
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; row C src/c.x > "$R/C"; gives > "$R/gives"; use claude 90
+  during 1 <<'X'
+. "$R/gives"; "$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B" "$R/C")"; A=$("$L" wt A); B=$("$L" wt B); C=$("$L" wt C); I=$("$L" wt _int)
+"$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; "$L" finish A DONE
+"$L" start B; mkdir -p "$B/src"; echo b > "$B/src/b.x"; "$L" commit B b; "$L" finish B PAUSED; "$L" start C; mkdir -p "$C/src"; echo c > "$C/src/c.x"; echo c > "$C/src/a.x"; git -C "$C" add src; git -C "$C" commit -qm c; "$L" finish C PAUSED
+cd "$I"; git checkout -q -b side; echo side > a; git commit -qam side; git checkout -q lbo/R01/integration; echo ours > a; git commit -qam ours; ! git merge -q side; echo resolved > a; git add a; gives codex 90; gives claude 10
+X
+  during 2 <<'X'
+. "$R/gives"; git rev-parse -q --verify MERGE_HEAD; [ "$(cat a)" = resolved ]; git commit -qm merged; git merge -q --no-edit lbo/R01/B; [ ! -e src/c.x ]; ! git show lbo/R01/integration:src/a.x
+"$L" start B; "$L" finish B DONE; "$L" start C; "$L" finish C DONE; gives claude 90; gives codex 10
+X
+  during 3 <<'X'
+"$L" flow || true; git show lbo/R01/integration:src/a.x; "$L" loop halt enough
+X
+  relay claude codex 3 0; ran "codex claude codex"; went 1; went 2; went 3; says "B: its work so far is on lbo/R01/B, and not merged yet"; says "C: its work so far changes files that it may not write (src/a.x), and is kept: lbo-old/R01/1/C"
+}
+t_followup_review_kept() {   # findings 4, 5, 7 and 8: staged work, commits in a clone, a branch that only moved, and a session that still works
+  boxed; git worktree add -q --detach "$I"; echo staged > "$I/a"; git -C "$I" add a; echo later > "$I/a"; printf '"$L" loop halt enough\n' > "$R/do.1"; relay claude 1 0
+  same "later staged a" "$(git show lbo-old/kept/_int-1:a) $(git show lbo-old/kept/_int-1^:a) $(git show lbo-old/kept/_int-1^^:a)" "what was kept of a file that was staged and edited again"
+  boxed; during 1 <<'X'
+F=$("$L" try HEAD | head -1); cd "$F"; echo tried > a; git commit -qam tried; cd "$W"; "$L" try --done; [ ! -e "$F" ]; "$L" loop halt enough
+X
+  relay claude 1 0; went 1; same tried "$(git -C "$S/kept/try" log -1 --format=%s 2>&1)" "a commit that was made in the clone"
+  fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","accept":[{"text":"it works","proof":"person","control":"none"}]}]}'; ok next R01; put . other.x other other; edit board.json '.feature.gate = "LAND"'; no "there is no change" land ff
+  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(cat "$R/A")"; A=$("$L" wt A); LBO_OWNER_PID=$$ ok start A; echo busy > "$A/a"; relay claude 1 2; says "another session still works on this project"; same "busy lbo/R01/A" "$(cat "$A/a") $(git -C "$A" symbolic-ref --short HEAD)" "the worktree in use"
+}
 t_followup_no_commit() {   # Part 1: a repository without a commit, and a linked worktree, are named as the reason
   boxed; rm -rf "$T/repo"; git init -q -b main "$T/repo"; cd "$T/repo"; rm -rf "$S"; ok backlog import "$T/items"; relay claude codex 1 1; says "this repository has no commit yet"
   boxed; git worktree add -q "$T/linked"; cd "$T/linked"; relay claude codex 1 0; ran codex; says "is a linked worktree. A Claude session in its sandbox could not land work there"; cd "$T/repo"
