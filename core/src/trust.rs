@@ -374,11 +374,11 @@ impl Repo<'_> {
     // ---- on the person's branch --------------------------------------------------------------------
 
     /// A landing that was interrupted after a hook had changed it: git does not find the branch in `to`, and merging it
-    /// again would only conflict. Is something of the work there?
+    /// again would only conflict. Is all of the work there? A part of it is no landing.
     pub fn landed_by_halves(&self, work: &str, to: &str) -> bool {
         let landing = self.landing(&self.fid);
         let before = format!("{}^", landing.after);
-        landing.state == LandingState::CannotTell && self.traces(&before, work, &before, to)
+        landing.state == LandingState::CannotTell && self.is_all_in(&before, work, &before, to)
     }
 
     /// With `manual` landing the person merges, into the branch on which the requirement began. Until then the work is
