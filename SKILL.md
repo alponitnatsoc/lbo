@@ -15,6 +15,7 @@ In place of a goal the argument may be:
   turn it into a requirement, check it against the project map, confirm, and save it to the
   backlog. Nothing is built.
 - `plan <source>`: import an existing list of requirements into the backlog.
+- `audit`: read the existing code and propose a baseline project map for the person to confirm.
 - `map <objectives or document>`: record the product's top-level objectives and existing features.
 - `next [id]`: start the next backlog item, or the one named. `resume`: continue the active one.
 - `run <role> [item]`: run one role as a single step (for example `run validator`, `run security R07`).
@@ -51,8 +52,11 @@ then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
 
 ## 1. Start-up
 
-For inspection only, run the requested command and stop. For a new project use `lbo.sh init`.
-Run `lbo.sh check` and `lbo.sh setup` at install or upgrade, or to repair missing role files.
+For inspection only, run the requested command and stop. Set up a project with `lbo init` in
+the terminal. For `audit` or the first `add` in a project with code but no map, follow the
+onboarding reference before planning any changes. Use any confirmed map and backlog already
+in the project state. Ask about changed scope or a concrete conflict in project instructions.
+Run `lbo.sh check` to verify installation. Use `lbo.sh setup` for the first install or to repair role files.
 `lbo.sh doctor` diagnoses readiness. For interactive work set `lbo.sh loop mode interactive`
 and `lbo.sh loop runtime codex` or `claude` once. The headless driver sets both itself.
 `lbo.sh path` locates the external state directory. A read-only sandbox that prevents

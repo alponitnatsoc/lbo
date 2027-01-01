@@ -4,6 +4,11 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ## [Unreleased]
 
+- `init` distinguishes a fresh project, an existing codebase and existing LBO state. It lists project agent instructions by path and records your audit and review choices.
+- `doctor --providers` checks CLI installation and authentication. It works outside Git and needs no open agent session.
+- Personal config overrides inherit installed defaults. Legacy files get a backup and generated agents refresh at a safe startup boundary.
+- Map refresh is serialized with other state writers. Coverage flags missing requirements, and worktree views use the main checkout's project state.
+
 ### Added
 
 - **[Commands](docs/commands.md): a guide with every command,** what it does, when you need it, an example and what to do when it refuses. `lbo help <command>` shows the same.

@@ -18,10 +18,10 @@ Which version you run, and from where: `lbo version`.
 |---|---|---|
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
 | `jq` | All state is JSON, and the scripts read it with `jq` | `jq --version` |
-| `perl` | Unattended loop and test runner | `perl -v` |
+| `perl` | Role refresh, provider checks, unattended loop and test runner | `perl -v` |
 | `graphify` (optional) | Local code graph, so agents look code up instead of reading files | `graphify --help` |
 | Rust 1.101+ (optional) | Only to build [lbo's Rust program](#the-rust-program) from a clone; ready-made files need no Rust | `cargo --version` |
-| Claude Code and/or Codex | The runtimes | `claude --version`, `codex --version` |
+| Claude Code or Codex | Agent sessions and unattended runs | `lbo doctor --providers` |
 
 graphify is used **in code-only mode**. The skill only ever runs `graphify update`, graphify's git
 hook, `graphify extract --code-only`, and read-only lookups. All of these parse code locally and
@@ -29,6 +29,15 @@ make no model call, so they cost no quota. The `/graphify` skill, `graphify labe
 extraction are for documents and images; this workflow never runs them. To opt in, install it separately with `uv tool install graphifyy` or `pipx install graphifyy`. Code graphs built by LBO live in the external project state. Empty results do not exclude dependencies.
 
 ## Install
+
+You can prepare and inspect a project before installing an agent. To run agent work,
+install either [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex/cli).
+Use `claude auth login` for Claude or `codex login` to sign in with ChatGPT, then run
+`lbo doctor --providers`. The check runs without a provider session and reports the
+authentication method exposed by the provider. Workspace or subscription entitlement
+can still be unknown. Headless runs with known API-key or gateway access require
+`lbo-loop --allow-alternative-auth`; this keeps subscription runs from switching billing modes.
+
 
 **With Homebrew** (macOS or Linux):
 
@@ -84,10 +93,10 @@ Claude Code's status line then shows `lbo needs its Rust program: run lbo setup`
 lbo setup --settings      # from a clone, before `lbo` is on your PATH: scripts/lbo.sh setup --settings --bin
 ```
 
-This does four things, and is safe to run again at any time:
+This prepares your installation. Run it again when the loop is stopped:
 
-- Creates `~/.agent-orchestrator/` with a default `config.json`.
-- Installs the eleven role agents into `~/.claude/agents/` and `~/.codex/agents/`, each with its
+- Creates `~/.agent-orchestrator/` with an initially empty settings overlay in `config.json`.
+- Installs or refreshes the generated role agents into `~/.claude/agents/` and `~/.codex/agents/`, each with its
   model, effort level, turn limit, and "do not" contract.
 - Links the skill into `~/.claude/skills/` and `~/.agents/skills/`.
 - With `--settings`: lets Claude Code read and write `~/.agent-orchestrator/` without prompting,
@@ -102,7 +111,8 @@ folder itself; see [unattended runs](unattended.md#codex).
 ### Settings
 
 `config.json` is the one file here that you edit by hand. Open `~/.agent-orchestrator/config.json` and set your plan per
-runtime:
+runtime. The installed template supplies defaults for keys that are absent, including nested
+keys under each runtime. An explicit entry keeps your choice across upgrades.
 
 | You have | `plan_scale` | `max_parallel` |
 |---|---|---|
@@ -149,66 +159,68 @@ these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, 
 
 ## Project setup, once per repository
 
-From inside the repo:
-
 ```bash
-lbo init      # set the project up
-lbo doctor    # see whether it is ready, any time
+lbo init
+lbo doctor
 ```
 
-`init` creates external project state. `doctor`, `report` and `status` do not
-onboard a new repository. To opt into a graph use `lbo graph update`. Only `lbo graph hook`
-requests automatic rebuilds. Existing hooks survive upgrades.
+`init` prepares external state and offers choices for an existing codebase. It checks
+project instruction and configuration paths without opening their contents. Use
+`lbo init --keep-agent-files` to record that they should stay. Use
+`lbo init --review-agent-files` to ask the agent to propose any replacements for your approval.
 
 ### A new project
 
-1. `git init`, then make one commit. An empty one is enough:
-   `git commit --allow-empty -m "init"`. Worktrees need a commit to start from.
-2. `lbo init`. It makes the project's state folder and changes nothing in the repository.
-3. Start: `/lbo <what to build>`.
-
-What happens: your goal goes through `add` first if the project has a backlog or a map; otherwise it
-becomes the first item of a new backlog. If the
-goal is open, with no stated scope, one bounded Architect call writes the spec. The first task
-is a single scaffold task that creates the skeleton, manifests, and test setup.
+Run `git init` if needed, then `lbo init`. You can set up the project before its first
+commit. Make a commit before the first task, using `git commit --allow-empty -m init`
+for an empty repo. Start with `/lbo add <goal>` in Claude or `$lbo add <goal>` in Codex.
 
 ### A project already in progress
 
-1. Commit or stash your uncommitted work. Agents work in worktrees cut from the last commit and
-   cannot see anything uncommitted. `doctor` warns you when there is any.
-2. If the unfinished work is on a branch, check that branch out. The feature starts from whatever
-   is checked out.
-3. `lbo init`. It makes the project's state folder. A code graph is optional: `lbo graph update` builds one from the
-   existing code (seconds to a minute, no model use).
-4. Start: `/lbo <what is left to do>`. Describe the remaining work, not
-   the whole project.
+- **Existing code without a map.** Run `lbo init --audit`, then `/lbo audit` or `$lbo audit`
+  in a signed-in agent. It reads the code and tests and proposes a baseline map for your
+  confirmation. Or run `lbo init --incremental`. The first `add` inspects the affected
+  code and asks about material gaps before drafting.
+- **An older LBO installation.** Keep your state and inspect it with `lbo map` and
+  `lbo status`. Use `lbo map refresh` to update links and statuses from the backlog.
+  Audit when the product context is missing or stale.
+- **LBO alongside project instructions.** Keep local files by default when prompted.
+  If an agent finds a conflict, it shows the files and proposed changes for your review.
 
-What happens: the existing structure is adopted, not redesigned. A requirement that states its
-scope, files and validations needs no Architect call at all. Tests that already fail are noted
-the first time the validations run, so they are not treated as regressions later. To give the
-skill the bigger picture, run `map` once with the product's objectives and `plan` with your
-list of requirements.
+Tasks start from committed content. If the checkout is dirty or detached, use
+`lbo doctor` to identify the issue and choose the branch and commit that should be used.
+
+Linked Git worktrees share the main checkout's state. Separate clones have separate
+state, even when their remotes match. After a directory move, check the state location
+before initializing another backlog. In CI, pass the `init` choices explicitly.
+Graphify is optional. Only `lbo graph hook` requests automatic graph rebuilds.
 
 ## Updating, and what an update never touches
 
+Stop `lbo-loop` runs before updating the installation. Open a fresh agent session
+after the update so it loads the current instructions.
+
 | You installed with | Type |
 |---|---|
-| Homebrew | `brew upgrade lbo`, then `lbo setup` |
-| A clone | `git pull` in its folder, then `lbo setup` |
+| Homebrew | `brew upgrade lbo` |
+| A clone | Check out the desired release, then run `lbo setup` to rebuild the Rust program when needed |
 
-Then `lbo version` shows the new number, and `lbo check` says `ok`. Do it while no `lbo-loop` runs, and open a new agent session
-afterwards: a session keeps the instructions it began with.
+`lbo version` shows which installation is on your PATH. First setup creates the skill links
+and role files. Later `init`, `next`, `flow` in a terminal and startup of `lbo-loop` refresh
+previously generated roles when the loop is idle. `lbo setup` can also refresh them
+explicitly. `lbo check` reports files that differ. If you edited a generated role and want
+the new template, move your copy aside before running setup.
 
-What lbo brings and what is yours are in different places:
-
-| What | Where | An update |
+| What | Where | Update behavior |
 |---|---|---|
-| lbo's own rules, role instructions and default values | The folder of lbo itself | Replaces them. Keep nothing of yours there |
-| The role agents | `~/.claude/agents/lbo-*.md`, `~/.codex/agents/lbo-*.toml` | `lbo setup` makes them new from lbo's rules and your `config.json`. A change made by hand in these files is lost |
-| Your settings for all projects: plan, models, limits, roles | `~/.agent-orchestrator/config.json` | Never touches it |
-| The rules and settings of one project: what must always hold, how work lands, which roles run, its checks | `map.json` and `backlog.json` in `~/.agent-orchestrator/projects/<project>/` | Never touches them |
-| The project's own conventions | `CLAUDE.md` or `AGENTS.md` in its repository | Never touches them |
+| Defaults and role templates | Installed LBO directory | The new installation supplies them |
+| Personal settings | `~/.agent-orchestrator/config.json` | Saved keys override installed defaults |
+| Project state and rules | `~/.agent-orchestrator/projects/` | Reused as they are |
+| Project agent instructions | Files in the repository such as `AGENTS.md` | Kept as they are |
 
-Because `config.json` is never changed, it also does not get new default values: a setting it does not have works with lbo's default, but the models
-it names stay until you change them. To see where yours differs: `diff <(jq -S . ~/.agent-orchestrator/config.json) <(jq -S . <lbo's folder>/templates/config.json)`;
-`lbo version` names the folder.
+The first migration of a legacy config saves `config.json.lbo-bak` (or a numbered
+backup if it already exists). A setting without reliable provenance remains an
+override. Remove a key you want to inherit from the installed template. If you still
+have the original settings template, use `lbo setup --config-baseline <file>` to back up
+the current file and have keys equal to that template inherit installed defaults.
+This applies to models, runtime plans, quotas and role settings.

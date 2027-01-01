@@ -13,7 +13,7 @@ Every command, with what it does, when you need it and an example. `lbo help <co
 
 ## Two places to type
 
-lbo has two sets of commands. Some words are in both, and they do not do the same.
+Run the skill inside Claude Code or Codex when you want an agent to interpret a request or build a requirement. Run `lbo` in a shell to inspect or manage the project state directly.
 
 ```mermaid
 flowchart LR
@@ -37,7 +37,7 @@ flowchart LR
 | Use it to | Ask for something, have it built, answer questions | See progress, record an answer, undo, set up |
 | `next` | Starts a requirement **and builds it** | Only puts it on the board. Nobody builds it until an agent takes it up |
 | `map` | Records objectives: a model reads your document and asks for your yes | Shows the map, or brings it in line with the backlog |
-| `status`, `report`, `coverage` | The same text, printed in the conversation | The same, laid out for your window |
+| `status`, `report`, `coverage` | Printed in the conversation | Laid out for your window |
 
 Both must be used inside the project's repository. You can use the terminal while an agent works.
 
@@ -128,29 +128,33 @@ lbo check
 
 ### `init`
 
-Prepares this repository: makes its folder under `~/.agent-orchestrator/projects/`. It changes nothing in the repository itself.
-
-**When:** once for each repository, new or existing.
+Prepare external state for a Git project. Existing code prompts you to choose a baseline
+audit or incremental discovery. Existing project agent files are listed by path.
 
 ```bash
-cd ~/code/my-app
 lbo init
+lbo init --audit --keep-agent-files
+lbo init --incremental --review-agent-files
 ```
 
-**If it says** `not inside a git repository`: go into the repository, or run `git init` and make one commit first.
+Use `/lbo audit` in Claude or `$lbo audit` in Codex for a confirmed baseline map.
+Incremental discovery happens in the agent on the first `add`. Review mode proposes
+instruction changes for your approval. Initialization works without an agent or a first
+commit.
 
 ### `doctor`
 
-Says whether this project is ready, with the command that fixes each problem. It changes nothing.
-
-**When:** after `init`, and as the first step when something is off.
+Shows Git, state, project context, agent instruction paths and provider readiness.
+Use `--providers` outside Git or before opening an agent session.
 
 ```bash
 lbo doctor
+lbo doctor --providers
 ```
 
-**How to read it:** the last line says `ready: yes` or `ready: no`. Lines above it list requirements that cannot start yet because nothing
-says how to check them, and work that is saved nowhere else.
+A missing provider comes with an install route. A signed-out provider shows its own
+login command. On a project scan, `ready` describes local project readiness and
+the provider section describes whether model work can run.
 
 ### `version`
 
@@ -166,7 +170,7 @@ lbo version
 
 ### `help`
 
-All commands by purpose, or one command in detail.
+Lists commands by purpose and shows where to type the Claude Code and Codex skill commands. Give a command name to see its arguments and examples.
 
 ```bash
 lbo help
@@ -176,6 +180,8 @@ lbo help rollback
 ## See where things stand
 
 These only read. Use them at any time, also while an agent works.
+
+The terminal views adapt to your window. Set `NO_COLOR=1` to disable colour or `LBO_PLAIN=1` to use the same text as a pipe. Shell redirects and pipes use plain text by default.
 
 ### `status`
 
@@ -192,7 +198,7 @@ lbo status
 
 ### `dash`
 
-The same as a live view: tasks, running checks with test counts, quota, questions for you and recent decisions. `q` leaves it.
+Shows tasks, running checks with test counts, quota, questions for you and recent decisions. In an interactive terminal with a separate screen buffer, it refreshes there. Press `q` or Ctrl-C to return to your shell and scrollback. To get a complete snapshot for scrolling or piping, use `--once`. Pipes and terminals without a separate screen buffer print one snapshot automatically.
 
 **When:** to keep an eye on a run in a second window.
 
@@ -235,8 +241,7 @@ Each objective of the product, how much of it is done, and the state of every fe
 lbo coverage
 ```
 
-**How to read it:** the state comes from the backlog. `no req` is a feature that is planned, with no requirement that builds it: ask for it
-with `/lbo add`.
+**How to read it:** the state comes from the backlog. `no req` means a planned feature has no requirement yet. `missing` means the map names a requirement absent from the backlog.
 
 ### `map`
 
@@ -255,7 +260,7 @@ before each change is kept in `map.json.bak`.
 
 ### `roles`
 
-Which roles work on a requirement, why, and with which model on Claude Code and on Codex.
+Shows which roles work on a requirement, why, and which models they use in Claude Code and Codex. Pipes keep the existing optional-role rows for scripts and agents.
 
 **When:** to see what a requirement will use before it starts, or to check your settings.
 

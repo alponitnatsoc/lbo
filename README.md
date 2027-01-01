@@ -49,7 +49,7 @@ lbo setup --settings                    # role agents for Claude Code and Codex,
 | First | `git init`, then `git commit --allow-empty -m "init"`: agents need one commit to start from | Commit or put away your changes: agents see only what is committed. Check out the branch to work from |
 | Then | `lbo init` | `lbo init`. Nothing in your repository changes |
 | See if it is ready | `lbo doctor` | `lbo doctor` |
-| Tell it what the product is | Not needed yet | In the agent: `/lbo map <what it is for, or a document>`. New requests are then checked against what works today |
+| Tell it what the product is | Not needed yet | Choose `lbo init --audit`, then `/lbo audit` in the agent, or choose `--incremental` to inspect existing work on the first request |
 | A list of work you have already | | In the agent: `/lbo plan <the list>` |
 | Start | In the agent: `/lbo <what to build>` | In the agent: `/lbo add <the first change>`, then `/lbo next` |
 
@@ -72,8 +72,7 @@ cd lbo && scripts/lbo.sh setup --settings --bin
 lbo needs its Rust program to change its state. Homebrew installs it ready-made; in a clone, `setup` builds or downloads it
 ([details](docs/setup.md#the-rust-program)).
 
-**You have an older version?** `brew upgrade lbo` (in a clone: `git pull`), then `lbo setup`. Your settings and your projects are kept apart from lbo and stay as
-they are ([what an update touches](docs/setup.md#updating-and-what-an-update-never-touches)).
+**You have an older version?** Use `brew upgrade lbo`. For a clone, check out the new release and run `lbo setup` when its binary needs rebuilding. Your settings and project data live outside the installation ([what an update touches](docs/setup.md#updating-and-what-an-update-never-touches)).
 
 ## Commands: two places to type
 
@@ -90,6 +89,7 @@ flowchart LR
 | `/lbo next` | Builds the next one |
 | `/lbo resume` | Goes on in a new session |
 | `/lbo map <objectives>` | Records what the product is for |
+| `/lbo audit` | Reads existing code and proposes a baseline project map |
 
 | In your terminal | |
 |---|---|

@@ -54,7 +54,7 @@ class Lbo < Formula
 
   def caveats
     <<~EOS
-      Run `lbo setup` now and after every `brew upgrade lbo`, so Claude Code and Codex use this version.
+      Run `lbo setup` for the first installation. After an upgrade, open a new agent session.
       Graphify is optional. Normal search works without it.
     EOS
   end

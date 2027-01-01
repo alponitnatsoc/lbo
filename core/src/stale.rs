@@ -28,7 +28,7 @@ enum Place {
 }
 
 pub fn run(folders: &Folders, limit: Option<&str>, out: &mut String) -> Result<ExitCode, Failure> {
-    let limit = limit_from(limit, &folders.config())?;
+    let limit = limit_from(limit, folders)?;
     let now = Seconds::now();
     let checks = checks::running(folders, now);
     let board: Board = Board::read(folders)?;
@@ -45,10 +45,10 @@ pub fn run(folders: &Folders, limit: Option<&str>, out: &mut String) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-fn limit_from(argument: Option<&str>, config: &Path) -> Result<Minutes, Failure> {
+fn limit_from(argument: Option<&str>, folders: &Folders) -> Result<Minutes, Failure> {
     let limit = match argument {
         Some(argument) => argument.to_string(),
-        None => match model::read::<Value>(config)?.get("stale_minutes") {
+        None => match model::read_config::<Value>(folders)?.get("stale_minutes") {
             None | Some(Value::Null) => "20".to_string(),
             Some(value) => text(value),
         },

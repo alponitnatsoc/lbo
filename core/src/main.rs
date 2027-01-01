@@ -18,6 +18,7 @@ mod intake;
 mod ledger;
 mod locate;
 mod model;
+mod onboarding;
 mod paths;
 mod process;
 mod quota;
@@ -86,6 +87,9 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         "backlog" => intake::backlog(folders, &args, out)?,
         "map-seed" => intake::map_seed(folders, out)?,
         "map-set" => intake::map_set(folders, &args, out)?,
+        "map-preview" => intake::map_preview(folders, out)?,
+        "map-refresh" => intake::map_refresh(folders, out)?,
+        "onboard" => onboarding::record(folders, &args)?,
         "decide" => decisions::decide(folders, &args, out)?,
         "loop" => driver::run(folders, &args, out)?,
         "reading" => driver::reading(folders, &args, out)?,

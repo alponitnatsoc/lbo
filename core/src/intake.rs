@@ -726,12 +726,15 @@ pub fn map_set(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
     if !path.is_file() {
         return refuse(format!("there is no new map to install: {} does not exist. The map in use did not change; see it: lbo.sh map. For a new one, say in the agent: /lbo map <objectives or a document>", path.display()));
     }
+    if args.option("unattended").is_some() {
+        return refuse(format!("installing a map needs the person's confirmation{}", args.way_out()));
+    }
+    let store = Store::open(folders)?;
     let draft: Value = model::read(&path)?;
     if !["objectives", "features"].iter().all(|field| draft.get(field).is_some_and(Value::is_array)) {
         return refuse(format!("{} is not a map (needs objectives and features arrays)", path.display()));
     }
-    let map: ProjectMap = model::read(&path)?;
-    let store = Store::open(folders)?;
+    let map: ProjectMap = model::parse(draft.to_string().as_bytes(), "the map draft")?;
     let mut change = Change::default();
     if let Ok(previous) = fs::read_to_string(folders.map()) {
         change = change.text(folders.project.join("map.json.bak"), previous);
@@ -742,5 +745,80 @@ pub fn map_set(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         let _ = fs::remove_file(&path);
     }
     let _ = writeln!(out, "map installed: {} objectives, {} features, {} rules", map.objectives.len(), map.features.len(), map.nfr.len());
+    Ok(())
+}
+
+/// Work from one map and backlog snapshot. Explicit feature assignments also
+/// get linked when the same requirement already serves another feature.
+fn map_with_backlog(map: &mut ProjectMap, backlog: &Backlog) -> (Vec<String>, Vec<String>) {
+    let mut changes = Vec::new();
+    let mut warnings = Vec::new();
+    let by_id: BTreeMap<_, _> = backlog.items.iter().map(|item| (item.id.as_str(), item)).collect();
+    let mut linked: BTreeSet<String> = map.features.iter().flat_map(|feature| feature.reqs.iter().cloned()).collect();
+    for item in backlog.items.iter().filter(|item| !matches!(item.status, Some(ItemStatus::Removed | ItemStatus::Replaced))) {
+        let target = item.feature.clone().unwrap_or_else(|| format!("F-{}", item.id));
+        if let Some(feature) = map.features.iter_mut().find(|feature| feature.id == target) {
+            if !feature.reqs.contains(&item.id) && (item.feature.is_some() || !linked.contains(&item.id)) {
+                feature.reqs.push(item.id.clone());
+                linked.insert(item.id.clone());
+                changes.push(format!("{} belongs to {target}, which does not name it", item.id));
+            }
+        } else if item.feature.is_some() || !linked.contains(&item.id) {
+            map.features.push(MapFeature {
+                id: target, name: item.title.clone(), status: Some("planned".to_string()), reqs: vec![item.id.clone()],
+                modules: item.writes.clone(), objectives: Vec::new(), other: Map::new(),
+            });
+            linked.insert(item.id.clone());
+            changes.push(format!("{} has no feature: {}", item.id, shown(&item.title)));
+        }
+    }
+    for feature in &mut map.features {
+        let requirements: Vec<_> = feature.reqs.iter().filter_map(|id| by_id.get(id.as_str())).collect();
+        if requirements.len() != feature.reqs.len() {
+            warnings.extend(feature.reqs.iter().filter(|id| !by_id.contains_key(id.as_str()))
+                .map(|id| format!("{} names {id}, which is missing from the backlog", feature.id)));
+            continue;
+        }
+        let ids = feature.reqs.join(", ");
+        if feature.status.as_deref() == Some("planned") && requirements.iter().any(|item| item.has_landed())
+            && requirements.iter().all(|item| item.has_landed() || matches!(item.status, Some(ItemStatus::Removed | ItemStatus::Replaced))) {
+            feature.status = Some("implemented".to_string());
+            changes.push(format!("{} is planned, but {ids} landed", feature.id));
+        } else if feature.status.as_deref() == Some("implemented") && !requirements.is_empty()
+            && requirements.iter().all(|item| item.status == Some(ItemStatus::RolledBack)) {
+            feature.status = Some("planned".to_string());
+            changes.push(format!("{} is implemented, but {ids} was rolled back", feature.id));
+        }
+    }
+    (changes, warnings)
+}
+
+pub fn map_preview(folders: &Folders, out: &mut String) -> Result<(), Failure> {
+    let mut map: ProjectMap = model::read(&folders.map())?;
+    let current = json!(map);
+    let (said, warnings) = map_with_backlog(&mut map, &Backlog::read(folders)?.unwrap_or_default());
+    let _ = writeln!(out, "{}", json!({ "map": current, "said": said, "warnings": warnings }));
+    Ok(())
+}
+
+pub fn map_refresh(folders: &Folders, out: &mut String) -> Result<(), Failure> {
+    let store = Store::open(folders)?;
+    let path = folders.map();
+    let previous = fs::read_to_string(&path).map_err(|error| Failure::new(1, format!("{}: {error}", path.display())))?;
+    let mut map: ProjectMap = model::parse(previous.as_bytes(), "map.json")?;
+    let (changes, warnings) = map_with_backlog(&mut map, &Backlog::read(folders)?.unwrap_or_default());
+    if changes.is_empty() {
+        let _ = writeln!(out, "no automatic difference: nothing to change");
+    } else {
+        let backup = folders.project.join("map.json.bak");
+        store.save(Change::default().text(backup.clone(), previous).json(path, &map)?)?;
+        for item in changes {
+            let _ = writeln!(out, "  settled: {item}");
+        }
+        let _ = writeln!(out, "the map before this is in {}", backup.display());
+    }
+    for warning in warnings {
+        let _ = writeln!(out, "  review: {warning}");
+    }
     Ok(())
 }

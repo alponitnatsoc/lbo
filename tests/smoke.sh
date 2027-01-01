@@ -8,8 +8,8 @@ export LC_ALL=C
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
-commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`. add, resume, plan and run only say where to type them
-  grep -o '^  [a-z][a-z|-]*)' "$L" | grep -v '^  add|resume|plan|run)' | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
+commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`. add, audit, resume, plan and run only say where to type them
+  grep -o '^  [a-z][a-z|-]*)' "$L" | grep -v '^  add|audit|resume|plan|run)' | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
 }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
@@ -308,7 +308,14 @@ jq '.loop.status = "DONE"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 "$L" ref ../SKILL >/dev/null 2>&1 && fail "ref should only print reference files"
 # Permission rules match the path as typed: the skill link and the script's own path both need one
 mkdir -p "$T/cc/skills" "$T/fake"; ln -sfn "$SKILL" "$T/cc/skills/lbo"
-printf '#!/bin/sh\necho session-ran "$@"\n' > "$T/fake/claude"; chmod +x "$T/fake/claude"
+cat > "$T/fake/claude" <<'SH'
+#!/bin/sh
+case "$*" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}' ;;
+  *) echo session-ran "$@" ;;
+esac
+SH
+chmod +x "$T/fake/claude"
 perm() { jq -n '{permissions: {allow: $ARGS.positional}}' --args "$@" > "$T/cc/settings.json"
   jq '.loop.status = "RUN"' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
   PATH="$T/fake:$PATH" CLAUDE_CONFIG_DIR="$T/cc" LBO_SLEEP_CMD=true "$SKILL/scripts/loop.sh" claude 1 2>&1 || true; }

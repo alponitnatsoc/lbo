@@ -122,12 +122,24 @@ status '.loop.mode == "interactive" and .loop.autonomy == "halt" and (.tasks[] |
 # being read, the relay must leave that decision in place and dispatch no model session.
 cat > "$T/bin/claude" <<'SH'
 #!/bin/sh
-case "$*" in "auth status") exit 0 ;; "-p /usage --output-format json") echo '{"result":"Current session: 1% used"}' ;; *) exit 2 ;; esac
+case "$*" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}' ;;
+  "-p /usage --output-format json") echo '{"result":"Current session: 1% used"}' ;;
+  *) exit 2 ;;
+esac
 SH
 cat > "$T/bin/codex" <<'SH'
 #!/bin/sh
 set -eu
 case $1 in
+  login)
+    [ "$2" = status ] || exit 2
+    case ${T_CODEX_AUTH:-} in
+      unavailable) echo 'Error checking login status: private account data' >&2; exit 1 ;;
+      signed-out) echo 'Not logged in' >&2; exit 1 ;;
+    esac
+    echo 'Logged in using ChatGPT' >&2
+    ;;
   app-server)
     while IFS= read -r line; do
       case $line in *rateLimits/read*) break ;; esac
@@ -146,6 +158,24 @@ PATH=$T/bin:$PATH run 0 codex claude 2
 contains 'HALT stopped during usage'
 [ -e "$T/server-exited" ] && [ ! -e "$T/ran-unexpectedly" ] || fail "quota polling stalled or dispatched after HALT"
 status '.loop.status == "HALT"'
+
+# An unavailable preferred provider is skipped before trying to start a session. A direct run
+# with a signed-out provider fails with the sign-in command, before taking ownership of the board.
+cat > "$T/session" <<'SH'
+#!/bin/sh
+exec "$L" loop done fallback
+SH
+"$L" loop run >/dev/null
+PATH=$T/bin:$PATH T_CODEX_AUTH=unavailable run 0 codex claude 1
+contains 'codex could not confirm authentication (status check failed)'
+contains 'claude works now'
+contains 'DONE fallback'
+! grep -q 'private account data' "$T/out" || fail 'relay exposed provider diagnostics'
+"$L" loop run >/dev/null
+PATH=$T/bin:$PATH T_CODEX_AUTH=signed-out LBO_CMD='' run 2 codex 1
+contains 'codex is not logged in'
+contains 'codex login'
+status '.loop.mode == "interactive" and .loop.status == "RUN"'
 
 # However a session is stopped, all that it started ends with it, also what ignores the first signal. Then the lock is free.
 cat > "$T/session" <<'SH'

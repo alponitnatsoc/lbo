@@ -28,7 +28,7 @@ struct Books {
 impl Books {
     fn read(folders: &Folders, now: Seconds) -> Result<Books, Failure> {
         let board = Board::read(folders)?;
-        let config: Config = model::read(&folders.config())?;
+        let config: Config = model::read_config(folders)?;
         let runtime = Runtime::find(folders, &config, None, &board)?;
         let ledger = Ledger::read(folders, &runtime, now)?;
         Ok(Books { board, config, runtime, ledger })

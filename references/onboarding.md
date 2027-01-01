@@ -4,34 +4,52 @@ Read this on first use of a project, when `lbo.sh doctor` says `ready: no`, or f
 
 ## First use of a project
 
-Run `lbo.sh init` once to create external state. It installs no hooks. Use normal search
-by default. `lbo.sh graph` reports optional graph status. `lbo.sh graph update` refreshes
-it locally. Install `lbo.sh graph hook` only on an explicit request.
+Run `lbo init` from a Git working tree. It prepares external state and lists project
+instruction files by path. It works before a provider is installed or signed in.
 
-`doctor` reports `project: new` (5 tracked files or fewer) or `project: existing`.
+| Situation | First step |
+|---|---|
+| Empty repository or starter documents | Add the goal in the agent. Make a first commit before starting a task. |
+| Existing code, no confirmed map | Choose `lbo init --audit` or `lbo init --incremental`. An unanswered choice can be resumed later. |
+| State from an older LBO installation | Keep the backlog, decisions, and map. Use `lbo map` and refresh derived links when needed. Audit again only if the map is missing or no longer explains the product. |
+| Existing project instructions or tool configuration | Choose `lbo init --keep-agent-files` or `lbo init --review-agent-files`. For review, compare the instructions with the task and propose a diff for explicit approval. |
 
-**New project.** The repo needs one commit, even an empty one; ask the user to make it. There is
-no graph yet. If the goal is open, one Architect call writes the spec (`references/team.md`).
-The first task is always a single *scaffold task* that owns the skeleton, manifests, and test
-harness. If useful and installed, run `lbo.sh graph-int` so later tasks can use the graph.
+`lbo doctor --providers` checks installed CLIs and authentication from the terminal, with no
+running provider session. Install and sign in to either Claude Code or Codex using its own
+CLI. Local setup and inspection are available before that.
 
-**Existing project.** Adopt what is there; do not redesign it.
+## Baseline audit in the agent
 
-- Uncommitted changes are invisible to agents, because worktrees start from the last commit. If
-  `doctor` warns about them, ask the user to commit or stash, or to confirm they are unrelated.
-- Work half-done on a branch: have the user check that branch out, so `next` starts from
-  its tip. Import only the remaining work.
-- Follow the project's own conventions file if it has one (`AGENTS.md`, `CLAUDE.md`, or one the
-  user names). Give Workers its path in the task's `done_when` or the goal; do not read it yourself.
-- Known failing tests: if the user reports any, or the first VERIFY finds failures in code the
-  feature did not touch, record their names with
-  `lbo.sh feature baseline "<test>" ...` once the requirement is active. Do not spend a full suite
-  run up front just to find them.
+Run `/lbo audit` in Claude or `$lbo audit` in Codex. Read the current README, manifests,
+entry points, relevant tests and project instruction files. Use the current commit to
+identify observable features, likely goals, applicable rules, and unknowns. Validate
+assumptions against tests or a second source in the repository. Ask only questions that
+change the map or what can safely be built.
 
-**Optional graphs.** The *base graph* in the repo follows the user's checkout. graphify's hook does
-not fire for commits made in worktrees, so `lbo.sh graph-int` builds an *integration graph* in
-the state directory from the `_int` worktree. Consider it after a task that adds or moves symbols
-later tasks depend on. `lbo.sh g` reads the integration graph when it exists.
+Propose `drafts/map.json` using the project-map format in the requirements reference. Trace
+observed features to paths and existing backlog IDs when available. A feature already
+observed in the code can be marked implemented without inventing a backlog item. Keep
+uncertain features and unconfirmed goals visible. Preserve imported backlog entries and
+their status. Show the proposed baseline to the person, then install the confirmed draft
+with `lbo map-set`. The baseline audit leaves source and tool configuration untouched.
+
+## Incremental discovery in the agent
+
+On the first `add` without a map, inspect the affected code, tests and local conventions.
+Summarize what already exists, what the change could affect and any gaps that need a
+decision. Take the relevant information into the requirement draft. If a map would help
+later requirements, propose one limited to the confirmed scope. The person can request
+a full audit at any time.
+
+A dirty checkout can contain work beyond the committed baseline. Confirm whether it
+belongs in the task and let the person commit it or choose the correct branch. A linked
+worktree shares state with the main checkout. A fresh clone or moved directory has its
+own path-based identity, so verify the state location with `lbo path` before creating a
+parallel backlog. In CI and noninteractive shells use the explicit `init` options.
+
+Graphify is optional. `lbo.sh graph update` builds a local graph outside the repository.
+`lbo.sh graph hook` is explicit. `lbo.sh graph-int` builds the graph of an integration worktree.
+Targeted search works immediately.
 
 ## Importing a backlog (`plan <source>`)
 

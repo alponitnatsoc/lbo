@@ -36,6 +36,7 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     if args.option("session").is_some() && board.is_halted() {
         return refuse(format!("the loop is halted ({}), so a session of lbo-loop starts nothing. End this session", board.run.note.as_deref().unwrap_or_default()));
     }
+    crate::onboarding::require_baseline(folders)?;
     let Some(mut backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     if let Some(on_board) = board.active() {
         let is_active = backlog.item(on_board).is_none_or(|item| item.status == Some(ItemStatus::Active));

@@ -89,7 +89,7 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
 }
 
 fn books(folders: &Folders, board: &Board, now: Seconds) -> Result<(Runtime, Ledger), Failure> {
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     let runtime = Runtime::find(folders, &config, None, board)?;
     let ledger = Ledger::read(folders, &runtime, now)?;
     Ok((runtime, ledger))
@@ -100,7 +100,7 @@ fn save(folders: &Folders, store: &Store, board: &Board, runtime: &Runtime, ledg
 }
 
 fn switch_runtime(folders: &Folders, board: &mut Board, name: &str) -> Result<(), Failure> {
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     let current = board.run.runtime.as_deref().unwrap_or("claude");
     let wanted = Runtime::find(folders, &config, Some(name), board)?;
     if wanted.name() != current && quota::is_any_running(board) {
@@ -226,7 +226,7 @@ fn relay(folders: &Folders, store: &Store, mut board: Board, order: &[&str], out
         return Ok(());
     }
     let now = Seconds::now();
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     let current = Runtime::find(folders, &config, None, &board)?.name().to_string();
     let mut change = Change::default();
     let mut found = Vec::new();
@@ -336,7 +336,7 @@ pub fn reading(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         Err(_) if keep => return Ok(()), // the next refresh of the status line records it
         store => store?,
     };
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     // Only a reading for "the runtime in use" needs the board: the status line runs outside any project too.
     let runtime = match args.option("runtime") {
         Some(name) => Runtime::named(folders, &config, name)?,
@@ -364,7 +364,7 @@ pub fn reading(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
 /// What `start` counts as used, for the parts of lbo written in shell: the percentage, how it is known, and until when it
 /// counts (in seconds since 1970, or nothing).
 pub fn used(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     let runtime = match args.option("runtime") {
         Some(name) => Runtime::named(folders, &config, name)?,
         None => Runtime::find(folders, &config, None, &Board::read(folders)?)?,
@@ -378,7 +378,7 @@ pub fn used(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
 
 /// The runtime in use and its ledger file, for the parts of lbo written in shell.
 pub fn runtime(folders: &Folders, out: &mut String) -> Result<(), Failure> {
-    let config: Config = model::read(&folders.config())?;
+    let config: Config = model::read_config(folders)?;
     let runtime = Runtime::find(folders, &config, None, &Board::read(folders)?)?;
     let _ = writeln!(out, "{}\n{}", runtime.name(), folders.ledger(&runtime).display());
     Ok(())

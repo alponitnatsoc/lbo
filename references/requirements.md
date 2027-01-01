@@ -27,7 +27,7 @@ changed as a side effect.
 - No map yet: `lbo.sh map-seed` builds one from the backlog (one feature per requirement, links
   from `deps`). Then ask the user for the goal in one or two sentences and for any rule that
   must always hold (those become `nfr` entries). Write a copy of the map with both added to
-  `drafts/map.json` and install it with `lbo.sh map-set`. Do not build the map by reading code.
+  `drafts/map.json` for confirmation and install it with `lbo.sh map-set`. For discovery from existing code, use the `audit` workflow in the [onboarding reference](onboarding.md).
 - **`map <objectives or a source document>`** fills in what the backlog does not say. A backlog
   usually covers only current work, while the product already has features and goals beyond it.
   Save the person's objectives, verbatim, to `drafts/map.request.md` (with the path of any
