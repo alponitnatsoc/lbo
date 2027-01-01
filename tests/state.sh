@@ -2295,6 +2295,39 @@ t_rules_doctor() {   # not ready while Claude Code may not read the skill's file
   reads "{\"permissions\":{\"additionalDirectories\":[$all]}}" '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"
   rm "$T/claude/skills/lbo"; reads '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"   # Claude Code does not use the skill
 }
+t_rules_findings() {   # what the review of these rules found
+  local check="grep -q 'lbo.sh status' src/a.x" command long brief
+  # a check is printed as it is saved, also when it names lbo: its exact text is what the proof goes by
+  proving "$check"; put "$I" src/a.x "run lbo.sh status" b; export LBO_LOOP_SESSION=1
+  no "$L exec check-1 'grep -q '\\''lbo.sh status'\\'' src/a.x'" land ff; command=$(grep "exec check-1" "$T/out" | head -1)
+  (cd "$I" && eval "$command") > "$T/out" 2>&1 || fail "it does not run: $command"; ok land ff; unset LBO_LOOP_SESSION
+  # a listed wrapper: its brief names the full path, and the board keeps what was saved
+  proving "lbo.sh exec unit 'test -s src/a.x'"; export LBO_LOOP_SESSION=1; ok brief R01 verifier; brief=$(head -1 "$T/out"); checks=$((checks + 1)); grep -qF "$L exec unit 'test -s src/a.x'" "$brief" || fail "the brief names the wrapper by its path"
+  is "$S/board.json" '.feature.checks[0] == "lbo.sh exec unit '"'test -s src/a.x'"'"'; unset LBO_LOOP_SESSION
+  # after a long answer the rules would be cut: they wait for the next one, and it says so
+  fresh; ok backlog import "$ITEMS"; long=$(head -c 30000 /dev/zero | tr '\0' x); edit backlog.json ".items[0].title = \"$long\""; export LBO_LOOP_SESSION=1
+  ok next R01; says "$long"; given no "$T/out" starting; says "$L ref starting"; ok ref starting; given yes "$T/out" starting
+  "$L" nonsense > "$T/out" 2>&1 || true; says "$L help"; unset LBO_LOOP_SESSION
+  # two strings for one suite, also when they are set later or quoted in another way; arguments that differ are no twins
+  fresh; ok backlog import "$ITEMS"; ok backlog set R02 '{"checks":["Tests/run.sh","bash Tests/run.sh"]}'; says "run the same file"; ok backlog set R02 '{"title":"x"}'; no_says "run the same file"
+  ok backlog set R02 "$(jq -n --arg a "'Tests/My Suite.sh'" --arg b 'bash "Tests/My Suite.sh"' '{checks: [$a, $b]}')"; says "run the same file"
+  ok backlog set R02 "$(jq -n --arg a "Tests/run.sh 'a  b'" --arg b "sh Tests/run.sh 'a b'" '{checks: [$a, $b]}')"; no_says "run the same file"
+}
+t_rules_parallel() {   # work in parallel has its rules from the start, and two briefs at once bring them once
+  local i n; clis; fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; ok feature path parallel; begins claude 1; given yes "$T/args" team; given no "$T/args" starting
+  export LBO_LOOP_SESSION=1
+  for i in 1 2 3 4 5; do
+    rm -f "$S/logs/told"; "$L" brief R01 architect > "$T/one" 2>&1 & "$L" brief R01 merger > "$T/two" 2>&1 & wait
+    n=$(cat "$T/one" "$T/two" | grep -c "^The rules for what comes now") || true; same 1 "$n" "times that the rules came"
+  done; unset LBO_LOOP_SESSION
+}
+t_rules_doctor_exact() {   # the folders that are needed, exactly, are enough; what is suggested has no version
+  local -x CLAUDE_CONFIG_DIR="$T/claude" LBO_SKILL_DIR; local brew=$T/brew all; fresh; ok backlog import "$ITEMS"; ok next R01
+  mkdir -p "$brew/Cellar/lbo/9.9.9/libexec" "$brew/opt" "$T/claude/skills"; for all in "$SKILL"/*; do ln -s "$all" "$brew/Cellar/lbo/9.9.9/libexec/"; done
+  ln -sfn ../Cellar/lbo/9.9.9 "$brew/opt/lbo"; LBO_SKILL_DIR=$brew/opt/lbo/libexec; ln -sfn "$LBO_SKILL_DIR" "$T/claude/skills/lbo"
+  printf '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"additionalDirectories":["%s","%s","%s","%s"]}}\n' "$brew/Cellar/lbo/9.9.9/libexec" "$brew/opt/lbo/libexec" "$T/claude/skills/lbo" "$LBO_HOME" > "$T/claude/settings.json"; doctor; no_says "cannot-read"
+  printf '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"additionalDirectories":["%s"]}}\n' "$brew/opt/lbo/libexec" > "$T/claude/settings.json"; doctor; says "\"$brew/Cellar/lbo\""; no_says "9.9.9\""
+}
 t_diffcheck_alone() {   # without an argument: refused, with the command that sessions meant
   proving; no "The whole requirement, and serial tasks: lbo.sh diffcheck _int" diffcheck; ok diffcheck _int; says "OK: 1 files"; no_alone "serial tasks: $L diffcheck _int" diffcheck
 }

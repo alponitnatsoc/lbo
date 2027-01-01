@@ -198,7 +198,8 @@ fn unread_by_claude(ctx: &Ctx, root: &Path) -> Vec<String> {
     let Ok(real) = link.canonicalize() else { return Vec::new() }; // Claude Code does not use the skill
     let read = |file: PathBuf| fs::read(file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).unwrap_or(Value::Null);
     let managed = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
-    let own = [read(home.join("settings.json")), read(Path::new(managed).join("managed-settings.json"))];
+    let mut own = vec![read(home.join("settings.json")), read(Path::new(managed).join("managed-settings.json"))];
+    own.extend(glob(&Path::new(managed).join("managed-settings.d")).into_iter().filter(|file| file.extension().is_some_and(|end| end == "json")).map(read));
     let of_project = [read(root.join(".claude/settings.json")), read(root.join(".claude/settings.local.json"))];
     let blocks = |settings: &Value| settings.pointer("/permissions/blockReadsOutsideWorkingDirectories") == Some(&Value::Bool(true));
     if !own.iter().chain(&of_project).any(blocks) {
@@ -209,8 +210,8 @@ fn unread_by_claude(ctx: &Ctx, root: &Path) -> Vec<String> {
     let mut allowed: Vec<PathBuf> = added.map(|folder| folder.strip_prefix("~/").map_or_else(|| PathBuf::from(folder), |rest| Path::new(&person).join(rest))).collect();
     allowed.push(root.to_path_buf());
     let mut missing: Vec<String> = Vec::new();
-    for folder in [without_version(&real), without_version(&ctx.skill_dir), link, ctx.home.clone()] {
-        let name = folder.display().to_string();
+    for folder in [real, ctx.skill_dir.clone(), link, ctx.home.clone()] {
+        let name = without_version(&folder).display().to_string();
         if !allowed.iter().any(|open| folder.starts_with(open)) && !missing.contains(&name) {
             missing.push(name);
         }

@@ -42,8 +42,8 @@ pub fn main(program: Program, mut given: impl Iterator<Item = String>) -> ExitCo
 pub fn complain(failure: &Failure) -> ExitCode {
     if !failure.message.is_empty() {
         let message = format!("lbo: {}", failure.message);
-        let message = if std::io::stderr().is_terminal() { as_typed(&message) } else { rules::for_session(&message) };
-        eprintln!("{message}");
+        let message = if std::io::stderr().is_terminal() { as_typed(&message) } else { message };
+        eprintln!("{}", rules::for_session(&message));
     }
     ExitCode::from(failure.code)
 }

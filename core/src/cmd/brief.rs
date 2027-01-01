@@ -12,6 +12,7 @@ use crate::json::Json;
 use crate::landing::{Repo, array, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{contract, given, raw};
+use crate::rules::for_session;
 use crate::{Failure, git, model, process};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
@@ -79,7 +80,7 @@ fn verifier_commands(repo: &Repo, board: &Value, integration: &str, lbo: &str, t
     let tree = repo.tree_of(integration);
     let (mut to_run, mut have, mut wait) = (Vec::new(), String::new(), String::new());
     for check in repo.needed_checks() {
-        let shown = format!("  {}", check.run);
+        let shown = format!("  {}", for_session(&check.run));
         let passed = (!tree.is_empty()).then(|| repo.passed(&check, &tree, None));
         if passed.as_ref().is_some_and(|p| p.ok) {
             line(&mut have, shown);

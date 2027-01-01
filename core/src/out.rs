@@ -10,16 +10,22 @@ pub struct Out {
     collected: Option<String>,
     terminal: bool,
     broken: bool,
+    written: usize,
 }
 
 impl Out {
+    /// How much was printed so far, in bytes.
+    pub fn written(&self) -> usize {
+        self.written
+    }
+
     pub fn stdout() -> Out {
-        Out { collected: None, terminal: std::io::stdout().is_terminal(), broken: false }
+        Out { collected: None, terminal: std::io::stdout().is_terminal(), broken: false, written: 0 }
     }
 
     /// Keeps the text for `take`, as a pipe would get it.
     pub fn collect() -> Out {
-        Out { collected: Some(String::new()), terminal: false, broken: false }
+        Out { collected: Some(String::new()), terminal: false, broken: false, written: 0 }
     }
 
     pub fn take(self) -> String {
@@ -46,6 +52,7 @@ impl Out {
             Some(collected) => collected.push_str(text.as_ref()),
             None => {
                 let text = for_session(text.as_ref());
+                self.written += text.len();
                 let mut stdout = std::io::stdout();
                 self.broken |= stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()).is_err();
             }
@@ -57,6 +64,7 @@ impl Out {
         match &mut self.collected {
             Some(collected) => collected.push_str(&String::from_utf8_lossy(bytes)),
             None => {
+                self.written += bytes.len();
                 let mut stdout = std::io::stdout();
                 self.broken |= stdout.write_all(bytes).and_then(|()| stdout.flush()).is_err();
             }

@@ -3,11 +3,13 @@
 //! the full path of lbo.sh, since permission rules match a command as it is typed.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use serde_json::Value;
 
+use crate::config::lock_file;
 use crate::context::Ctx;
 use crate::landing::{array, field};
 use crate::out::Out;
@@ -39,9 +41,55 @@ fn is_command(word: &str) -> bool {
     list.filter_map(|line| line.strip_prefix("#   lbo.sh ")).any(|line| line.split([' ', '\t']).next() == Some(word))
 }
 
-/// `lbo.sh` without a folder, and `lbo` before the name of a command, become `path`.
+/// `lbo.sh` without a folder, and `lbo` before the name of a command, become `path`. The check that an `exec` command
+/// names in quotes stays as it is: its exact text is what the proof goes by.
 fn as_called(text: &str, path: &str) -> String {
     let mut called = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(" exec ") {
+        let line = after.split('\n').next().unwrap_or_default();
+        let is_call = ["lbo.sh", "lbo.sh'", "lbo"].iter().any(|name| before.ends_with(name));
+        let check = line.find(['\'', '"']).filter(|_| is_call).and_then(|at| Some((at, after.get(at..)?)));
+        let (at, check) = check.map_or((0, 0), |(at, quoted)| (at, quoted_word(quoted)));
+        match before.strip_suffix("lbo").filter(|front| !front.ends_with(|c: char| c.is_alphanumeric() || "/_.-$".contains(c))) {
+            Some(front) => {
+                rewrite(front, path, &mut called);
+                called.push_str(path);
+            }
+            None => rewrite(before, path, &mut called),
+        }
+        called.push_str(" exec ");
+        let (options, more) = after.split_at_checked(at).unwrap_or(("", after));
+        let (check, more) = more.split_at_checked(check).unwrap_or(("", more));
+        called.push_str(options);
+        called.push_str(check);
+        rest = more;
+    }
+    rewrite(rest, path, &mut called);
+    called
+}
+
+/// The length of the shell word in quotes that the text begins with: `'it'\\''s'` is one.
+fn quoted_word(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let quote = bytes.first().copied().unwrap_or(b'\'');
+    let mut at = 1;
+    while let Some(byte) = bytes.get(at) {
+        if *byte == b'\\' && quote == b'"' {
+            at += 1;
+        } else if *byte == quote {
+            if quote == b'\'' && bytes.get(at..at + 4) == Some(b"'\\''") {
+                at += 3;
+            } else {
+                return at + 1;
+            }
+        }
+        at += 1;
+    }
+    text.len()
+}
+
+fn rewrite(text: &str, path: &str, called: &mut String) {
     let mut rest = text;
     while let Some((before, after)) = rest.split_once("lbo") {
         called.push_str(before);
@@ -58,7 +106,7 @@ fn as_called(text: &str, path: &str) -> String {
             rest = after;
         }
     }
-    called + rest
+    called.push_str(rest);
 }
 
 // ---- which rules ---------------------------------------------------------------------------------
@@ -102,6 +150,9 @@ pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
     let mut names = if is_unattended { vec!["unattended"] } else { Vec::new() };
     let board = read_board(state);
     names.extend(if is_idle(&board) { Some("starting") } else { stage(&board) });
+    if !is_idle(&board) && board.get("feature").is_some_and(|feature| field(feature, "path") == "parallel") {
+        names.push("team");
+    }
     let mut text = include_str!("../text/session.txt").replace("{lbo}", &lbo);
     let mut had = String::new();
     for name in names {
@@ -113,6 +164,9 @@ pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
     let _ = fs::write(told(state), had);
     as_called(&text, &lbo)
 }
+
+/// What Claude Code shows of a command that succeeded is 30,000 characters; of more, only the beginning.
+const SHOWN: usize = 28_000;
 
 /// After a command of a session that succeeded: the rules of the step that begins with it. Not after one that failed,
 /// since an agent's shell may cut what a failed command says to a third of what it shows otherwise.
@@ -134,15 +188,26 @@ pub fn after(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) {
         "feature" if (word(0), word(1)) == ("path", "parallel") => "team",
         _ => "",
     };
+    if name.is_empty() {
+        return;
+    }
+    // Held to the end: of two briefs made at the same time, one brings the rules.
+    let held = lock_file(&told(&state)).and_then(|file| file.lock().map(|()| file));
     let had = fs::read_to_string(told(&state)).unwrap_or_default();
-    if name.is_empty() || had.lines().any(|line| line == name) {
+    if had.lines().any(|line| line == name) {
         return;
     }
     if command != "ref" {
         let Some(rules) = rules(ctx, name) else { return };
+        if out.written() + rules.len() > SHOWN {
+            out.say(format!("Before you go on, read the rules for what comes now: lbo.sh ref {name}"));
+            return;
+        }
         out.text(format!("\nThe rules for what comes now. They come once in a session; to read them again: lbo.sh ref {name}\n{rules}"));
     }
-    let _ = fs::write(told(&state), format!("{had}{name}\n"));
+    if let Ok(mut file) = held {
+        let _ = writeln!(file, "{name}");
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +219,9 @@ mod tests {
     fn commands_get_the_path() {
         let called = |text: &str| as_called(text, "/s/lbo.sh");
         assert_eq!(called("run: lbo.sh next; `lbo.sh gate` (lbo decisions open)\n"), "run: /s/lbo.sh next; `/s/lbo.sh gate` (/s/lbo.sh decisions open)\n");
+        assert_eq!(called("  lbo.sh exec a 'grep '\\''lbo.sh next'\\'' x' (lbo.sh gate)\n"), "  /s/lbo.sh exec a 'grep '\\''lbo.sh next'\\'' x' (/s/lbo.sh gate)\n");
+        assert_eq!(called("lbo exec a \"lbo.sh next \\\" lbo.sh next\"; lbo.sh gate"), "/s/lbo.sh exec a \"lbo.sh next \\\" lbo.sh next\"; /s/lbo.sh gate");
+        assert_eq!(called("lbo.sh exec <name> <command>\nlbo.sh gate"), "/s/lbo.sh exec <name> <command>\n/s/lbo.sh gate");
         for same in ["/opt/lbo.sh exec x", "'/a b/lbo.sh' exec x", "/lbo audit", "$lbo resume", "branch lbo/R01/T1", "lbo works", "lbo-loop", "lbo.sh.bak", "~/.claude/skills/lbo next", "naïve"] {
             assert_eq!(called(same), same);
         }

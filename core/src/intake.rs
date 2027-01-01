@@ -38,19 +38,39 @@ pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<()
     Ok(())
 }
 
+/// The words of a simple command, without their quotes.
+fn shell_words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    let mut letters = command.chars();
+    while let Some(c) = letters.next() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None | Some('"'), '\\') => word.get_or_insert_default().extend(letters.next()),
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
 /// A suite that is listed under two command strings (`Tests/run.sh`, `bash Tests/run.sh`) runs twice, since a check counts by
 /// its exact command.
 pub fn same_suite(checks: &[String]) -> Option<String> {
     let what = |check: &str| {
-        let mut words: Vec<&str> = check.split_whitespace().collect();
+        let mut words = shell_words(check);
         let runs = words.first().is_some_and(|word| RUNNERS.contains(&word.rsplit('/').next().unwrap_or(word)));
         if runs && words.get(1).is_some_and(|word| !word.starts_with('-')) {
             words.remove(0);
         }
         if let Some(first) = words.first_mut() {
-            *first = first.strip_prefix("./").unwrap_or(first);
+            *first = first.strip_prefix("./").unwrap_or(first).to_string();
         }
-        words.join(" ")
+        words
     };
     let twin = checks.iter().enumerate().find_map(|(at, check)| Some((checks.iter().take(at).find(|other| *other != check && what(other) == what(check))?, check)));
     twin.map(|(one, other)| format!("  warning: two checks run the same file, so it runs twice: {one}   and   {other}   Keep one of them: lbo.sh backlog set <id> '{{\"checks\": [...]}}'"))
@@ -575,11 +595,16 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
             change = change.json(folders.board(), &board)?;
         }
     }
+    // what the board lists counts too, with what was found while building
+    let twice = new_checks.then(|| same_suite(&new.checks).or_else(|| if added.is_empty() { None } else { same_suite(&board.feature.checks) })).flatten();
     let changed_deps = item.deps != new.deps;
     *item = new;
     if changed_deps { check_dependencies(&backlog)?; }
     store.save(change.json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id}: set {changed}");
+    if let Some(twice) = twice {
+        let _ = writeln!(out, "{twice}");
+    }
     for check in added {
         let _ = writeln!(out, "  also a check of the work that is going on: {check}");
     }

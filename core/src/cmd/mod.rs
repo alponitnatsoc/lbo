@@ -36,6 +36,7 @@ pub use drive::run as drive;
 use crate::Failure;
 use crate::context::Ctx;
 use crate::out::Out;
+use crate::rules::for_session;
 
 /// `args` are the words after the command.
 pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
@@ -97,7 +98,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         ))),
         _ => {
             eprintln!("lbo: unknown command '{command}'");
-            eprintln!("run lbo help for the list, or lbo help <command> for one");
+            eprintln!("{}", for_session("run lbo help for the list, or lbo help <command> for one"));
             Ok(ExitCode::from(2))
         }
     }
