@@ -1068,11 +1068,11 @@ impl<'a> Driver<'a> {
         Ok(has_room(&figures.five) && has_room(&figures.week))
     }
 
-    /// The second look's model: `models.look`, of its own. Until the owner allows the switch, a project without it keeps the
-    /// t3 model it had; the default of last resort is never the largest model.
+    /// The second look's model: `models.look`, of its own. Without it, Opus or Sol: never the t3 model, which is the
+    /// largest one, kept for one narrow question at a time.
     fn look_model(&self, runtime: &str) -> String {
-        let named = |path: String| given(&self.setup.settings, &path).map(raw).filter(|model| !model.is_empty());
-        named(format!("/models/look/{runtime}")).or_else(|| named(format!("/models/t3/{runtime}"))).unwrap_or_else(|| looks::look_default(runtime).to_string())
+        let named = given(&self.setup.settings, &format!("/models/look/{runtime}")).map(raw).filter(|model| !model.is_empty());
+        named.unwrap_or_else(|| looks::look_default(runtime).to_string())
     }
 
     fn look_command(&self, runtime: &str, model: &str, asked: &Decision, packet: &looks::Packet, round: usize) -> Vec<String> {
@@ -1084,7 +1084,7 @@ impl<'a> Driver<'a> {
             return command;
         }
         let setting = |path: &str| given(&self.setup.settings, path).map(raw).filter(|effort| !effort.is_empty());
-        let effort = setting("/models/look/effort").or_else(|| setting("/models/t3/effort")).unwrap_or_else(|| "high".to_string());
+        let effort = setting("/models/look/effort").unwrap_or_else(|| "high".to_string());
         if runtime == "claude" {
             // It writes and runs nothing, whatever the person's settings allow, and every read is denied: the packet is all it gets.
             let mut command = words(&["claude", "-p", &prompt, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob"]);

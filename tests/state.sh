@@ -2057,9 +2057,10 @@ t_followup_not_enough() {   # proves 2.3: one more packet with what was named; t
   weaker "$RISKY"; looks_more 1 "the callers"; looks_more 2 "the callers, still"; session 3 'echo went-on > "$R/third"'; relay claude 3 0
   says "still needs: the callers, still"; says "It waits for you"; holds "$R/third"; ok decisions open; says R01-testdiff; no "R01-testdiff" land ff
 }
-t_followup_look_model() {   # proves 2.4 in part: the look's model is a setting of its own (its default waits for the owner)
+t_followup_look_model() {   # proves 2.4: the look's model is a setting of its own; without it Opus or Sol, never the t3 model, also in an older config
   weaker "$RISKY"; setting '.models.look = {"codex": "look-model-x", "effort": "medium"}'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"
   says "look-model-x"; says 'model_reasoning_effort="medium"'; no_says "gpt-6.3-astra"
+  weaker "$RISKY"; setting 'del(.models.look)'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says "gpt-6.2-sol"; says 'model_reasoning_effort="high"'; no_says "gpt-6.3-astra"
 }
 staged() {   # R01 changes the file $2 and weakens a test, low risk by what it says, at the stage settings $1; the Decider says yes
   with_looks; proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; [ -z "$1" ] || ok backlog project "$1"
@@ -2113,7 +2114,7 @@ t_look_critical() {   # a critical yes counts after the top model of the other p
   done
 }
 t_look_reads_only() {   # the second look can change nothing, and runs on the top model
-  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says 'extends=":read-only"'; no_says ":workspace"; says '"~/.ssh"="deny"'; says "gpt-6.3-astra"; says 'model_reasoning_effort="high"'; no_says "--add-dir"
+  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says 'extends=":read-only"'; no_says ":workspace"; says '"~/.ssh"="deny"'; says "gpt-6.2-sol"; says 'model_reasoning_effort="high"'; no_says "--add-dir"
   with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime codex; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
   looks 1 AGREE; relay codex 2 0; cp "$R/look.1" "$T/out"; says "Read,Grep,Glob"; no_says Bash; no_says "Write"; no_says acceptEdits; says opus; says "--setting-sources"
 }
@@ -2162,7 +2163,7 @@ confirmable() {   # R01 has landed with a critical approval that the person has 
 }
 t_review_shows() {   # in plain words, the riskiest first, with what comes of it when it is wrong
   confirmable; ok decide R01-name "which name?" "b. short" "it is easier to read"; ok review; says "R01-testdiff   R01 one"; says "Critical:  it could do damage: users could see the data of others"; says "Question:  May the line go?"; says "Chosen:    APPROVE"
-  says "Why:       because of AGREE"; says "If wrong:  numbers could repeat. It can be undone: lbo.sh rollback R01"; says "Looked at by codex gpt-6.3-astra"; says "Built on it since: R02"; says "R01-name: b. short"
+  says "Why:       because of AGREE"; says "If wrong:  numbers could repeat. It can be undone: lbo.sh rollback R01"; says "Looked at by codex gpt-6.2-sol"; says "Built on it since: R02"; says "R01-name: b. short"
   checks=$((checks + 1)); [ "$(grep -n "Critical:" "$T/out" | cut -d: -f1)" -lt "$(grep -n "Low risk:" "$T/out" | cut -d: -f1)" ] || fail "the critical one comes first"
 }
 t_review_keep() {   # a confirmation is for what was approved, and ends the question

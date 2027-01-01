@@ -15,7 +15,8 @@
   "models": {
     "t1": {"claude": "haiku", "codex": "gpt-6-luna", "effort": "low"},
     "t2": {"claude": "sonnet", "codex": "gpt-6.2-sol", "effort": "medium"},
-    "t3": {"claude": "opus", "codex": "gpt-6.3-astra", "effort": "high"}
+    "t3": {"claude": "opus", "codex": "gpt-6.3-astra", "effort": "high"},
+    "look": {"claude": "opus", "codex": "gpt-6.2-sol", "effort": "high"}
   },
   "turns": {"architect": 8, "worker": 60, "verifier": 15, "merger": 30}
 }
