@@ -25,7 +25,7 @@ use crate::folders::Folders;
 use crate::model::Decision;
 use crate::context::{Ctx, Project, cksum};
 use crate::out::Out;
-use crate::{Failure, cmd, config, git, lock, looks, model, one_worktree, owner, process, rules, runtime, secrets, sys};
+use crate::{Failure, cmd, config, git, install, lock, looks, model, one_worktree, owner, process, rules, runtime, secrets, sys};
 
 /// The run ends with this exit code; what had to be said has been said.
 struct Quit(u8);
@@ -417,7 +417,36 @@ impl<'a> Driver<'a> {
     }
 
     /// What must hold before the driver takes the project.
+    /// Each tool loads the skill by its name. Another copy there would give the session other instructions than this program goes by.
+    fn one_copy(&self) -> Step {
+        if env("LBO_CMD").is_some() {
+            return Ok(());
+        }
+        let root = self.ctx.root().map_err(|_| Quit(2))?;
+        for runtime in &self.setup.order {
+            let prompt = prompt_for(runtime)?;
+            let is_end = |rest: &str| !rest.starts_with(|next: char| next.is_ascii_alphanumeric() || "-_/".contains(next));
+            let loads = match runtime.as_str() {
+                "claude" => prompt.trim_start().strip_prefix("/lbo").is_some_and(is_end),
+                _ => prompt.match_indices("$lbo").any(|(at, name)| is_end(prompt.get(at + name.len()..).unwrap_or_default())),
+            };
+            if !loads {
+                continue;
+            }
+            for place in install::skill_places(runtime, &root) {
+                if let Some(other) = install::other_copy(self.ctx, &place) {
+                    return fail(2, format!(
+                        "loop: {runtime} would load another copy of lbo than the one that runs, so it would follow other instructions:\n  the skill:   {} ({})\n  the program: {}\n  Use one of them. This one: {}   The other one: start its own loop, {}",
+                        place.display(), other.display(), self.ctx.skill_dir.display(), install::use_this_copy(self.ctx, &place), other.join("scripts/loop.sh").display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn checks(&mut self) -> Step {
+        self.one_copy()?;
         let accounts = format!("/runtimes/{}/accounts", self.runtime);
         if length(given(&self.setup.settings, &accounts)) > 0 {
             // removed in 0.8.1
