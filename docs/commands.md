@@ -484,8 +484,7 @@ Builds the graph of the requirement being built, and reports modules that import
 
 ## What the agents run
 
-You do not need these in normal use. They are here for when you want to follow a run, or work by hand. Commands that change the state
-need [lbo's Rust program](setup.md#the-rust-program).
+You do not need these in normal use. They are here for when you want to follow a run, or work by hand.
 
 ### `next`
 

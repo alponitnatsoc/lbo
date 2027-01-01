@@ -12,7 +12,7 @@
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-skill-d97757)
 ![Codex](https://img.shields.io/badge/Codex-skill-111111)
 ![Shell](https://img.shields.io/badge/shell-bash%203.2%2B-4EAA25)
-![Rust](https://img.shields.io/badge/Rust-state%20program-B7410E)
+![Rust](https://img.shields.io/badge/Rust-1.101%2B-B7410E)
 
 An agent skill for **Claude Code** and **OpenAI Codex** that turns what you ask for, in your own words, into finished and
 tested code. It schedules work around your subscription and automates verification and local delivery.
@@ -33,7 +33,7 @@ All its state lives in `~/.agent-orchestrator/`, outside your repositories. It n
 
 ## Quick start
 
-You need `git`, `jq`, and Claude Code or Codex ([details](docs/setup.md#what-you-need)).
+You need `git`, `bash`, and Claude Code or Codex ([details](docs/setup.md#what-you-need)).
 
 **1. Install it, once on your computer.** In your terminal:
 
@@ -69,8 +69,8 @@ git clone --branch v0.11.0 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
 
-lbo needs its Rust program to change its state. Homebrew installs it ready-made; in a clone, `setup` builds or downloads it
-([details](docs/setup.md#the-rust-program)).
+lbo is a Rust program that two short shell scripts start. Homebrew installs it ready-made; in a clone, `setup` builds or
+downloads it ([details](docs/setup.md#the-rust-program)).
 
 **You have an older version?** Use `brew upgrade lbo`. For a clone, check out the new release and run `lbo setup` when its binary needs rebuilding. Your settings and project data live outside the installation ([what an update touches](docs/setup.md#updating-and-what-an-update-never-touches)).
 

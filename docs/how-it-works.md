@@ -194,9 +194,8 @@ flowchart LR
 
 ## How state is written
 
-The `lbo` script finds the project and does the work with git and the agents. The Rust program, `lbo-core`, makes every change to
-the state files and has the rules for them; [without it](setup.md#the-rust-program), commands that change the state refuse to run.
-The shell part writes only a new project's first files, the briefs and the check logs.
+The `lbo` script only starts the Rust program, [`lbo-core`](setup.md#the-rust-program), which finds the project, does the work with
+git and the agents, and makes every change to the state files by the rules it holds for them.
 
 ```mermaid
 flowchart LR

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Look up one part of a file instead of reading the whole file. For work on lbo itself; it reads the files as they
-# are now, uncommitted changes included, and changes nothing. The code graph cannot see the commands of lbo.sh,
-# because they are branches of a `case` and not functions.
+# are now, uncommitted changes included, and changes nothing. It also finds what a code graph does not see, such as
+# the branches of a shell `case`.
 #   tools/code.sh list FILE...          the parts of each file: lines, size in bytes, name
 #   tools/code.sh show FILE NAME|LINE   print one part, by its name or by a line number inside it
 # Parts are commands and functions (shell), items and methods (Rust), headings (Markdown), and the comment

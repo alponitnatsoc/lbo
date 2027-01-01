@@ -65,7 +65,7 @@ Targeted search works immediately.
 It saves nothing when an item is wrong or already there, and warns about a missing `deps` item or
 requirement text. To correct an item later: `lbo.sh backlog set <id> '{"size": "S"}'`.
 
-- Make the file with a command (`jq`, or a short script), not by reading the source. Extract per
+- Make the file with a command (a short script, or `jq` if it is installed), not by reading the source. Extract per
   item: id, title, allowed files (`writes`), validation commands (`checks`), and any stated
   effort level. Write each item's full text to `reqs/<id>.md` with the same command, without
   printing it. You never need to read those files; Workers do.

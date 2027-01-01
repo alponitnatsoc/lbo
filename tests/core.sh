@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Compares `status`, `report` and `stale` with saved recordings of the shell version, on small sample projects.
+# Compares `status`, `report` and `stale` with saved recordings of the shell version that wrote them, on small sample projects.
 #   tests/core.sh             check the Rust program (core/target/release/lbo-core, or $LBO_CORE) against the recordings
-#   tests/core.sh --shell     check the shell version against the same recordings
-#   tests/core.sh --record    write the recordings again from the shell version
 # ONLY=status (or report, stale) limits it to one command.
 # jq before 1.8 exits 2 on damaged JSON, later versions 5; both are recorded as 5.
 # Compared: standard output, exit code, and which logs/*.run records are left. Error text is not compared.
@@ -12,8 +10,9 @@ export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd -P); L=$SKILL/scripts/lbo.sh; REC=$SKILL/tests/core
-mode=${1:-}; core=${LBO_CORE:-$SKILL/core/target/release/lbo-core}
-case $mode in --shell|--record) core="" ;; "") [ -x "$core" ] || { echo "build it first: cargo build --release --locked --manifest-path core/Cargo.toml" >&2; exit 1; } ;; *) echo "usage: tests/core.sh [--shell|--record]" >&2; exit 2 ;; esac
+[ $# = 0 ] || { echo "usage: tests/core.sh" >&2; exit 2; }
+export LBO_CORE=${LBO_CORE:-$SKILL/core/target/release/lbo-core}
+[ -x "$LBO_CORE" ] || { echo "build it first: cargo build --release --locked --manifest-path core/Cargo.toml" >&2; exit 1; }
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill "$live" 2>/dev/null || true; rm -rf "$T"' EXIT
 sleep 600 & live=$!; disown
 sleep 0 & dead=$!; wait "$dead"
@@ -112,22 +111,20 @@ c_bad_backlog() { echo '{"items":[{"id":"R01",]}' > "$S/backlog.json"; echo a > 
 c_bad_decisions() { backlog <<<'{"items":[{"id":"R01","status":"DONE"}]}'; echo '{"id":"a",' > "$S/decisions.jsonl"; }
 
 CASES="empty no_backlog no_feature running stale steps checks orphan finished nothing_finished bad_board empty_board bad_backlog bad_decisions"
-bad=0; n=0; meant=0; [ "$mode" != --record ] || mkdir -p "$REC"
+bad=0; n=0; meant=0
 for c in $CASES; do
   for cmd in status report stale "stale 5" "stale x"; do
     case $cmd in ${ONLY:-}*) ;; *) continue ;; esac
-    export LBO_HOME=$T/home; rm -rf "$LBO_HOME"; S=$(LBO_CORE="" "$L" path); NOW=$(date +%s); "c_$c"
+    export LBO_HOME=$T/home; rm -rf "$LBO_HOME"; S=$("$L" path); NOW=$(date +%s); "c_$c"
     out=$T/out; f=$REC/$c.$(echo "$cmd" | tr ' ' '-').txt; rc=0
     # shellcheck disable=SC2086
-    LBO_NOW=$NOW LBO_CORE=$core "$L" $cmd > "$out" 2>"$T/err" || rc=$?
+    LBO_NOW=$NOW "$L" $cmd > "$out" 2>"$T/err" || rc=$?
     { echo "exit $rc"; for r in "$S"/logs/*.run; do [ ! -e "$r" ] || echo "left $(basename "$r")"; done; } >> "$out"
     sed -e "s|$S|STATE|g" -e "s|$LBO_HOME|HOME|g" -e "s|-- -$live|-- -GROUP|g" -e 's/^exit 2$/exit 5/' "$out" > "$out.txt"; n=$((n + 1))
     # On purpose, the Rust program reports an unreadable board as an error where the shell version says all is well.
-    if [ -z "$mode" ]; then case "$c $cmd" in "empty_board status"|"empty_board stale"|"empty_board stale 5"|"bad_board stale"|"bad_board stale 5")
-      if [ "$(cat "$out.txt")" = "exit 5" ] && grep -q 'board.json is damaged' "$T/err"; then meant=$((meant + 1)); continue; fi ;; esac; fi
-    if [ "$mode" = --record ]; then cp "$out.txt" "$f"
-    elif ! diff "$f" "$out.txt" > "$T/diff"; then bad=$((bad + 1)); echo "DIFFERENT: $c, lbo.sh $cmd (< recorded, > now)"; sed 's/^/  /' "$T/diff" "$T/err"; fi
+    case "$c $cmd" in "empty_board status"|"empty_board stale"|"empty_board stale 5"|"bad_board stale"|"bad_board stale 5")
+      if [ "$(cat "$out.txt")" = "exit 5" ] && grep -q 'board.json is damaged' "$T/err"; then meant=$((meant + 1)); continue; fi ;; esac
+    if ! diff "$f" "$out.txt" > "$T/diff"; then bad=$((bad + 1)); echo "DIFFERENT: $c, lbo.sh $cmd (< recorded, > now)"; sed 's/^/  /' "$T/diff" "$T/err"; fi
   done
 done
-if [ "$mode" = --record ]; then echo "recorded $n"; exit 0; fi
 echo "$((n - bad - meant)) of $n the same as the recordings, $meant different on purpose (unreadable board), $bad wrong"; [ "$bad" -eq 0 ]

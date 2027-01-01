@@ -530,11 +530,10 @@ t_owner_language() {   # `ps` prints dates in the language of the shell; a live 
   LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
 }
 t_requeue_stopped() {   # stopped after the git work and before the state is saved
-  local real=$LBO_CORE f
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
+  local f
   for f in tests/main_test.py src/a.x; do
-    parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
+    # A folder where the new board is written first: the save fails, with the git work already done.
+    parked "$f"; mkdir "$S/board.json.tmp"; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; says "cannot write"; done; rmdir "$S/board.json.tmp"
     is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff
   done
 }
@@ -1738,12 +1737,12 @@ no_alone() { local -x LBO_LOOP_SESSION=1; no "$@"; }   # in a session that lbo-l
 ok_alone() { local -x LBO_LOOP_SESSION=1; ok "$@"; }
 risky() { proving; ok feature check "$SLOW"; ok backlog set R01 '{"data_risk":"none"}'; }   # R01 with a second, slow check that may wait
 landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands PARTIAL; }   # R01 has landed without it
-listed() {   # $1 = yes or no, $2 = text: do status and report have it, in the Rust and in the shell version?
-  local x c has
-  for x in "$LBO_CORE" ""; do for c in status report; do
-    checks=$((checks + 1)); LBO_CORE=$x "$L" $c > "$T/out" 2>&1 || true; has=no; ! grep -qF -- "$2" "$T/out" || has=yes
-    [ $has = "$1" ] || fail "$c (${x:-shell version}) has '$2': $has, not $1"
-  done; done
+listed() {   # $1 = yes or no, $2 = text: do status and report have it?
+  local c has
+  for c in status report; do
+    checks=$((checks + 1)); "$L" $c > "$T/out" 2>&1 || true; has=no; ! grep -qF -- "$2" "$T/out" || has=yes
+    [ $has = "$1" ] || fail "$c has '$2': $has, not $1"
+  done
 }
 full_run() {   # the full run as its brief says it; $1 = what the check must end with
   local f cmd rc=0; f=$("$L" brief full verifier 2> "$T/out") || { fail "brief full verifier"; return; }; ok start full verifier
@@ -1861,7 +1860,7 @@ t_deferred_run_end() {   # an unattended run does not end before the full run, a
 }
 t_full_beside() {   # called from the checkout, the full run works in its own folder; a check that hangs there is seen
   landed_early ff; ok brief full verifier; ok start full verifier; ok exec y 'pwd -P'; says "running in $S/full"
-  ok exec bg true; ( cd "$S/full" && exec "$L" exec long 'sleep 3' ) > /dev/null & sleep 1; no "still running in full" finish full verifier DONE; ok stale 0; says "CHECKING full/verifier"; LBO_CORE="" ok stale 0; says "CHECKING full/verifier"; wait; ok finish full verifier DONE
+  ok exec bg true; ( cd "$S/full" && exec "$L" exec long 'sleep 3' ) > /dev/null & sleep 1; no "still running in full" finish full verifier DONE; ok stale 0; says "CHECKING full/verifier"; wait; ok finish full verifier DONE
 }
 t_unattended_yes() {   # a session of the loop, or one that goes on as an unattended run, cannot say yes as the person
   proving; no_alone "cannot record a yes as --by person" decide --by person R01-files q APPROVE w; no_alone "cannot record a yes as --by owner" decide --by owner R01-files q APPROVE w

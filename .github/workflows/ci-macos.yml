@@ -41,9 +41,7 @@ jobs:
       - run: cargo build --release --locked --manifest-path core/Cargo.toml
       - run: cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings
       - run: cargo test --release --locked --manifest-path core/Cargo.toml
-      - name: The shell version still gives the recorded output
-        run: tests/core.sh --shell
-      - name: The Rust program gives the same output
+      - name: Status, report and stale give the recorded output
         run: tests/core.sh
       - name: The commands that change state do what 0.8.1 did
         run: tests/writers.sh
