@@ -638,7 +638,8 @@ fn item_row(line: &str) -> Option<(&str, &str, &str)> {
     let (id, rest) = some_word(line.strip_prefix("  ")?)?;
     let (state, rest) = some_word(rest.strip_prefix("  ")?)?;
     let capitals = state.bytes().all(|c| c.is_ascii_uppercase() || c == b'_');
-    Some((id, state, rest.strip_prefix("  ")?)).filter(|_| capitals)
+    let title = rest.strip_prefix("  ")?;
+    capitals.then_some((id, state, title))
 }
 
 /// `<id> <method>` and seven numbers, apart by blanks.
