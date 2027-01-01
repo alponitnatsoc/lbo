@@ -187,13 +187,13 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             continue;
         }
         if repo.baseline_approved(check, &tip, passed.failed) {
-            let seen = if repo.failed_before(&check.check, &tree) { "" } else { " (lbo has not seen it fail this way before the change)" };
+            let seen = if repo.failed_before(&check.check, &tip) { "" } else { " (lbo has not seen it fail this way before the change)" };
             out.say(format!("check {index}: recorded baseline exception{seen}"));
             continue;
         }
         if let Err(code) = run_check(repo, check, &folder, &format!("check-{index}"), out)? {
             if repo.passed(check, &tree, None).failed {
-                let before = compare_before(repo, check, index, &tree, &folder, out)?;
+                let before = compare_before(repo, check, index, (&tree, &tip), &folder, out)?;
                 out.say(before.trim_start_matches('\n'));
             }
             return Err(Stop::Code(code));
@@ -281,7 +281,7 @@ fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
 
 /// A check that failed on the new content runs once on the code from before the change, in a folder of its own. Only
 /// when it failed there in the same way may the person approve it; what lbo saw is kept in logs/before.jsonl.
-fn compare_before(repo: &Repo, check: &Check, index: usize, tree: &str, folder: &Path, out: &mut Out) -> Result<String, Stop> {
+fn compare_before(repo: &Repo, check: &Check, index: usize, (tree, tip): (&str, &str), folder: &Path, out: &mut Out) -> Result<String, Stop> {
     let Some(command) = check.cmd.as_deref().filter(|command| !command.is_empty()) else { return Ok(String::new()) };
     let Some((from, _)) = repo.before_change() else { return Ok(String::new()) };
     let last = records_in(&repo.state.join("logs/runs.jsonl")).into_iter().rev().find(|run| field(run, "cmd") == command && field(run, "tree") == tree);
@@ -310,8 +310,8 @@ fn compare_before(repo: &Repo, check: &Check, index: usize, tree: &str, folder: 
         Ok(()) => ("same", format!("it failed in the same way before {} (exit {rc_old}), log: {log}", repo.fid)),
         Err(why) => (if why.contains("can't tell") { "unclear" } else { "different" }, why),
     };
-    repo.record_before(&crate::before::Before { req: &repo.fid, check: &check.check, new: tree, old: &old, rc_new, rc_old, result, why: why.clone() })?;
-    // Until the owner allows the tests that expect the old rule to change, this is what lbo saw, and approving is as before.
+    repo.record_before(&crate::before::Before { req: &repo.fid, check: &check.check, new: tree, commit: tip, old: &old, rc_new, rc_old, result, why: why.clone() })?;
+    // Until the owner allows the last test that expects the old rule to change, this is what lbo saw, and approving is as before.
     Ok(if result == "same" { format!("\n  {why}") } else { format!("\n  Not the same failure as before {}: {why}", repo.fid) })
 }
 

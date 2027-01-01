@@ -250,7 +250,17 @@ pub fn close(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let waiting = repo.left_checks();
     let met = repo.met_lines(&at);
     let deferred = serde_json::to_string(&repo.deferred_at(&fid, &at)).unwrap_or_default();
-    let mut options = vec![("met", met.as_str()), ("deferred", deferred.as_str()), ("landing", at.as_str())];
+    let tree = repo.tree_of(&at);
+    let failing: Vec<(String, bool)> = repo
+        .needed_checks()
+        .into_iter()
+        .filter_map(|check| {
+            let passed = repo.passed(&check, &tree, None);
+            (!passed.ok && repo.baseline_approved(&check, &at, passed.failed)).then(|| (check.check.clone(), repo.failed_before(&check.check, &at)))
+        })
+        .collect();
+    let failing = serde_json::to_string(&failing).unwrap_or_default();
+    let mut options = vec![("met", met.as_str()), ("deferred", deferred.as_str()), ("landing", at.as_str()), ("already-failing", failing.as_str())];
     if let Some((not_passed, not_run)) = &waiting {
         options.extend([("not-passed", not_passed.as_str()), ("not-run", not_run.as_str())]);
     }

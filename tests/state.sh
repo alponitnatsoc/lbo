@@ -1324,6 +1324,7 @@ t_close_lock() {   # close holds the lock while it looks at git: it waits for ot
 
 # ---- proof at landing -----------------------------------------------------------------------------
 CHECK='test -s src/a.x'; LAND_WAYS="ff squash manual"
+BROKEN='echo "error: the clock test is broken"; false'   # a check that names its failure, and fails before the change too
 proving() {   # R01 has one commit in _int and its task is done; its check, $1 or $CHECK, has not run
   fresh; mkdir -p "$T/marks"; rm -f "$T"/marks/*; put . tests/a_test.sh "$(printf 'setup 1\nassert one\nsleep 1')" tests; I=$S/wt/_int
   jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
@@ -1545,8 +1546,8 @@ EOF
 t_proof_known_failing() {   # a check that failed before too can never pass: a recorded yes for this content lets it land
   local how
   for how in $LAND_WAYS; do
-    proving false; way $how; no "" exec check-1 false; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
-    ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
+    proving "$BROKEN"; way $how; no "" exec check-1 "$BROKEN"; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
+    "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"; ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
     git -C "$I" revert --no-edit HEAD > /dev/null; lands
   done
 }
@@ -2451,10 +2452,10 @@ t_graph_empty() {   # an empty answer of the graph says that it proves nothing, 
 
 # ---- proof you can trust: nobody approves their own work, and each rule fails on 0.12.0 --------------
 t_trust_failed_check() {   # only the person's yes lets a failed check land
-  proving false; way ff; no "" exec check-1 false; ok decide --check false R01-checks "land with it?" APPROVE "it failed before"; no "only the person's own yes counts" land ff
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; ok decide --check "$BROKEN" R01-checks "land with it?" APPROVE "it failed before"; no "only the person's own yes counts" land ff
   ok start R01-checks decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-checks.md"; ok finish R01-checks decider DONE; no "only the person's own yes counts" land ff
-  no_alone "cannot approve R01-checks itself" decide --check false R01-checks q APPROVE w; no_alone "cannot approve R01-checks itself" decide --by decider --check false R01-checks q APPROVE w
-  ok decide --by person --check false R01-checks "land with it?" APPROVE "it failed before"; ok land ff
+  no_alone "cannot approve R01-checks itself" decide --check "$BROKEN" R01-checks q APPROVE w; no_alone "cannot approve R01-checks itself" decide --by decider --check "$BROKEN" R01-checks q APPROVE w
+  "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"; ok decide --by person --check "$BROKEN" R01-checks "land with it?" APPROVE "it failed before"; ok land ff
 }
 t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a failed check runs on the code from before the change, and lbo says whether it failed in the same way
   proving 'echo "error: the clock is wrong at 12:01:33 (0.02s)"; false'; no "the same way before R01" verify
@@ -2463,6 +2464,17 @@ t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a 
   is "$S/logs/before.jsonl" '.result == "different"'
   proving 'test ! -s src/a.x || { echo "error: broken"; false; }'; no "the change broke it" verify
   proving 'echo fine; exit 3'; no "names no failure, so lbo can't tell" verify; is "$S/logs/before.jsonl" '.result == "unclear"'
+  proving 'echo "error: one"; test -s src/a.x || echo "error: two"; false'; no "in the same way before R01" verify   # fewer than before, none new
+}
+t_followup_already_failing() {   # proves 4.6: the report names a check that was already failing, and its fix goes on the backlog once
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"
+  ok decide --by person --check "$BROKEN" R01-checks q APPROVE w; ok land ff; ok gate next; ok close
+  says "finished, with a test that was already failing: $BROKEN"; says "added R01-fix1: Fix the check that was already failing"
+  is "$S/backlog.json" '[.items[] | select(.id == "R01-fix1" and .found_in == "R01" and .status == "PENDING")] | length == 1'
+  ok report; says "failing  R01: finished, with a test that was already failing: $BROKEN"
+  ok next R02; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/c.x"]}]'; ok wt _int; put "$I" src/c.x c c; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
+  no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R02"; ok decide --by person --check "$BROKEN" R02-checks q APPROVE w; ok land ff; ok gate next; ok close
+  says "already failing"; no_says "added"; is "$S/backlog.json" '[.items[] | select(.fixes_check != null)] | length == 1'
 }
 t_followup_orchestrator_tests() {   # proves 1.5: with the person there, the orchestrator's yes to changed tests does not count; theirs does
   local by

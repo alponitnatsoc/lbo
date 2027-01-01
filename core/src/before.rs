@@ -17,6 +17,8 @@ pub struct Before<'a> {
     pub check: &'a str,
     /// The tree it failed on, and the tree of the code before the change.
     pub new: &'a str,
+    /// The commit whose content failed; a later change to documents only keeps it, as for every approval.
+    pub commit: &'a str,
     pub old: &'a str,
     pub rc_new: i64,
     pub rc_old: i64,
@@ -64,8 +66,8 @@ pub fn failures(log: &str, folders: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Did the check fail in the same way on the old code as on the new: the same exit code and the same failures? The
-/// reason when not, or when lbo can't tell.
+/// Did the check fail in the same way on the old code as on the new: the same exit code, and every failure of now was
+/// there before (fewer is fine, a new one is not)? The reason when not, or when lbo can't tell.
 pub fn same_way(old: (i64, &str), new: (i64, &str), folders: &[&str]) -> Result<(), String> {
     let (rc_old, log_old) = old;
     let (rc_new, log_new) = new;
@@ -87,9 +89,7 @@ pub fn same_way(old: (i64, &str), new: (i64, &str), folders: &[&str]) -> Result<
         let shown: Vec<&str> = new_ones.iter().take(3).map(|line| line.as_str()).collect();
         return Err(format!("it fails in a new way now: {}", shown.join(" | ")));
     }
-    if now != before {
-        return Err("fewer failures than before, so it is not the same failure: fix the rest, or park".to_string());
-    }
+    // Fewer failures than before is the same failure, as long as none is new: the change fixed part of it.
     Ok(())
 }
 
@@ -98,12 +98,13 @@ impl Repo<'_> {
         append(&self.state.join("logs/before.jsonl"), before)
     }
 
-    /// Did lbo see this check fail in the same way before the change, for exactly the content of `tree`?
-    pub fn failed_before(&self, check: &str, tree: &str) -> bool {
-        let last = records_in(&self.state.join("logs/before.jsonl"))
-            .into_iter()
-            .rev()
-            .find(|seen: &Value| field(seen, "req") == self.fid && field(seen, "check") == check && field(seen, "new") == tree);
+    /// Did lbo see this check fail in the same way before the change, for the content of `tip` (documents aside)?
+    pub fn failed_before(&self, check: &str, tip: &str) -> bool {
+        let tree = self.tree_of(tip);
+        let last = records_in(&self.state.join("logs/before.jsonl")).into_iter().rev().find(|seen: &Value| {
+            let same = field(seen, "new") == tree || (!field(seen, "commit").is_empty() && self.same_content(field(seen, "new"), field(seen, "commit"), &tree).is_ok());
+            field(seen, "req") == self.fid && field(seen, "check") == check && same
+        });
         last.is_some_and(|seen| field(&seen, "result") == "same")
     }
 }
@@ -117,6 +118,8 @@ mod tests {
         let old = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.03s)\nfailures: b at /tmp/x1/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 0.31s\n";
         let new = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.05s)\nfailures: b at /tmp/y2/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 1.2s\n";
         assert_eq!(same_way((1, old), (1, new), &[]), Ok(()));
+        let fewer = "running 3 tests\ntest a ... ok\ntest result: FAILED. 2 passed; 1 failed; finished in 1.2s\n";
+        assert_eq!(same_way((1, &format!("{old}test c ... FAILED\n")), (1, fewer), &[]), Ok(()));
         let more = format!("{new}test c ... FAILED\n");
         assert!(same_way((1, old), (1, &more), &[]).unwrap_err().contains("new way"));
         assert!(same_way((1, old), (2, new), &[]).unwrap_err().contains("exit 1"));
