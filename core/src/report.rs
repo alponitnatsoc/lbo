@@ -115,7 +115,8 @@ fn show_finished(item: &Item, out: &mut String) {
 }
 
 fn show_decisions(decisions: &[Decision], out: &mut String) {
-    let taken = decisions.iter().filter(|decision| decision.by.as_deref() != Some("person")).count();
+    // A question is not decided yet, and a second look only agrees or not with what the Decider decided.
+    let taken = decisions.iter().filter(|decision| !decision.is_by_person() && !decision.waits_for_person() && !looks::is_by_judge(decision)).count();
     let limited = decisions.iter().filter(|decision| decision.limit.as_deref() != Some("none")).count();
     // A question waits until a later record with the same id answers it, so only the last record of each id counts.
     let latest: BTreeMap<&Option<String>, &Decision> =
