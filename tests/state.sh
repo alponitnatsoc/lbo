@@ -1895,6 +1895,18 @@ t_squash_hook() {   # a hook changes what is committed, after the checks have pa
   is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; rm .git/hooks/pre-commit; ok land squash one
   proving; ok exec x "$CHECK"; hook pre-commit 'mkdir -p docs; echo b > docs/n.md; git add docs'; ok land squash one   # no check is about documents
 }
+t_hook_after() {   # a hook that runs after the landing, and commits something no check has seen: the branch goes back to where it was
+  local was how name
+  for how in ff squash; do for name in post-merge post-commit; do
+    [ "$how $name" != "ff post-commit" ] || continue   # a merge that only moves the branch makes no commit
+    proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); land_as $how
+    hook $name '[ ! -e .git/once ] || exit 0; : > .git/once; echo broken > src/a.x; git add src/a.x; git commit -qm hook'
+    no "a hook changed files while git" "${LAND[@]}"; [ "$how $name" = "squash post-merge" ] || says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'
+    rm ".git/hooks/$name"; ok "${LAND[@]}"; same a "$(cat src/a.x)" "what landed"
+    proving; ok exec x "$CHECK"; land_as $how; hook $name '[ ! -e .git/once ] || exit 0; : > .git/once; mkdir -p docs; echo b > docs/n.md; git add docs; git commit -qm docs'
+    if [ "$how $name" = "squash post-merge" ]; then no "it made a commit of its own" "${LAND[@]}"; else ok "${LAND[@]}"; holds docs/n.md; ok rollback R01; gone_from src/a.x; fi   # no check is about documents
+  done; done
+}
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
   proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow

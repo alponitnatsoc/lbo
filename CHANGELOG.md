@@ -46,6 +46,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - Keys, tokens, passwords and private keys are taken out of what lbo saves: check logs, requests, drafts, decisions, findings and review diffs. It knows
   common kinds of keys, values behind such names, and the values of variables named like a secret. A check with one in its text is refused: name a
   variable instead. While a check runs, its log is not cleaned yet.
+- A `post-merge` or `post-commit` hook that changes what lands, or adds a commit that no check has seen, is refused, and the branch goes back to
+  where it was. Before, `ff` did not look, and a `squash` left the hook's commit there.
 
 ## [0.12.0] - 2027-01-01
 

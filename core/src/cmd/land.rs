@@ -116,10 +116,10 @@ fn refused(repo: &Repo, tip: &str, here: &str, was_untracked: &[Vec<u8>]) -> Res
     die(format!("git refused the commit of {fid}, and a hook (or you, meanwhile) changed files. {here} is as it was; the changes are in git stash, as \"lbo land {fid}\". Commit what the hook changes on {}, then land again", repo.integration()))
 }
 
-/// A hook changed the files of the squash commit: moves the branch back to `before`. Gives the files that the hook had
+/// A hook changed what was landed, in its commit or with commits of its own: moves the branch back to `before`. Gives the files that the hook had
 /// put into the commit and that stay on disk; None when git could not take the commit back.
 fn take_back(repo: &Repo, before: &str, after: &str, tip: &str) -> Option<Vec<Vec<u8>>> {
-    if repo.rev(&format!("{after}^")).as_deref() != Some(before) {
+    if !repo.holds(before, after) {
         return None;
     }
     let found = swept(repo, &[before, after], tip);
@@ -261,6 +261,14 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
             let was_untracked = names(&repo, &["ls-files", "-z", "--others", "--exclude-standard"]);
             shown(&mut repo.git(&["merge", "-q", "--squash", &tip]))?;
             stop_at("staged");
+            // git runs `post-merge` here, before there is a commit: one that commits takes the staged landing with it.
+            let after = git::run(&repo.root, &["rev-parse", "HEAD"])?;
+            if after != before {
+                let Some(stayed) = take_back(&repo, &before, &after, &tip) else {
+                    return die(format!("a hook committed while git merged {fid} ({after}), and git could not take it back. Look at: git show {after}"));
+                };
+                return die(format!("a hook changed files while git merged {fid}: it made a commit of its own. {here} is as it was. See: git show {}. Commit what the hook changes on {integration}, run the checks there, then land again{}", short(&after), left_on_disk(&stayed)));
+            }
             let mut commit = repo.git(&["commit", "-q", "-m"]);
             commit.arg(OsStr::from_bytes(msg.as_bytes()));
             if !commit.status().is_ok_and(|status| status.success()) {
@@ -271,17 +279,18 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     stop_at("merged");
     // A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
     let after = git::run(&repo.root, &["rev-parse", "HEAD"])?;
-    if want == "squash"
+    if after != tip
         && let Err(differs) = repo.same_content(&repo.tree_of(&after), &after, &repo.tree_of(&tip))
         && !repo.needed_checks().is_empty()
     {
-        // A hook changed the files while it committed, and no check has run on that. Nothing is lost: it is the commit.
+        // A hook changed the files while git committed or merged, or added a commit, and no check has run on that. Nothing
+        // is lost: git still has the commits.
+        let did = if want == "squash" { "committed" } else { "merged" };
         let Some(stayed) = take_back(&repo, &before, &after, &tip) else {
-            return die(format!("a hook changed files in the commit of {fid} ({after}), no check has run on that, and git could not take it back. Look at: git diff {tip} {after}"));
+            return die(format!("a hook changed files when git {did} {fid} ({after}), no check has run on that, and git could not take it back. Look at: git diff {tip} {after}"));
         };
-        let stayed: Vec<String> = stayed.iter().map(|file| String::from_utf8_lossy(file).into_owned()).collect();
-        let stayed = if stayed.is_empty() { String::new() } else { format!(". Left on disk, untracked, as the hook had put them into the commit: {}", stayed.join(", ")) };
-        return die(format!("a hook changed files while git committed {fid}, and no check has run on that:{differs}. {here} is as it was. See: git diff {} {}. Commit what the hook changes on {integration}, run the checks there, then land again{stayed}", short(&tip), short(&after)));
+        let stayed = left_on_disk(&stayed);
+        return die(format!("a hook changed files while git {did} {fid}, and no check has run on that:{differs}. {here} is as it was. See: git diff {} {}. Commit what the hook changes on {integration}, run the checks there, then land again{stayed}", short(&tip), short(&after)));
     }
     if after != tip {
         tag(&repo, &plan, &after)?;
@@ -298,6 +307,11 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     repo.proof_note(&after, out);
     repo.agent_note(out);
     Ok(ExitCode::SUCCESS)
+}
+
+fn left_on_disk(files: &[Vec<u8>]) -> String {
+    let files: Vec<String> = files.iter().map(|file| String::from_utf8_lossy(file).into_owned()).collect();
+    if files.is_empty() { String::new() } else { format!(". Left on disk, untracked, as the hook had put them into the commit: {}", files.join(", ")) }
 }
 
 fn short(commit: &str) -> &str {
