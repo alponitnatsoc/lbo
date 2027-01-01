@@ -558,6 +558,7 @@ jq '.feature.id = "f3" | .feature.base = "'"$landed"'" | .tasks = [{"id":"R1","t
 I3=$("$L" wt _int)
 LBO_OWNER_PID=$$ "$L" start R1 >/dev/null; "$L" recover --check | grep -qx 'ok: no orphaned work' || fail "work whose session is alive is not orphaned"
 "$L" finish R1 READY >/dev/null
+sleep 1   # recover counts commits from the second the task started; the commits above must be older
 sleep 30 & dp=$!; LBO_OWNER_PID=$dp "$L" start R1 >/dev/null; kill "$dp"; wait "$dp" 2>/dev/null || true
 "$L" status | grep -q '^ORPHAN R1: its session ended' || fail "status should show orphaned work"
 "$L" recover | grep -q '^recovered R1 (its session ended): READY' || fail "recover should return orphaned work with no commits to READY"
