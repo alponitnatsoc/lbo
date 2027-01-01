@@ -5,7 +5,7 @@
 | Symptom | Fix |
 |---|---|
 | `doctor` says `ready: no` | Run the commands it lists under `to fix:`. `lbo init` does the project's part and prints what is still missing |
-| `this needs lbo's Rust program, which is missing or older than its source` | Nothing was changed. Run `lbo setup` (Homebrew: `brew reinstall lbo`). [What works without it](setup.md#the-rust-program) |
+| `this needs lbo's Rust program, which is missing or older than its source` | Nothing was changed. Run `lbo setup` (Homebrew: `brew reinstall lbo`). [More about the program](setup.md#the-rust-program) |
 | `graph: stale` warning | `lbo graph update` (code only, no model). Lookups also refresh a stale graph on their own, and `lbo graph hook` keeps it fresh on every commit |
 | Agents not found, or wrong model | `lbo setup` (also after editing `config.json`) |
 | Permission prompts on `~/.agent-orchestrator` | `lbo setup --settings` |

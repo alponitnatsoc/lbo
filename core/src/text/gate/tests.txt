@@ -1,0 +1,2 @@
+  do: lbo.sh brief {fid} validator; lbo.sh start {fid} validator; dispatch lbo-validator; lbo.sh finish {fid} validator <status>
+      show the person the add, rewrite and remove entries of findings/tests-{fid}.json; what they approve is one Worker task (not a fix round)

@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::Failure;
 use crate::folders::Folders;
+use crate::lock;
 use crate::model;
 use crate::process::is_gone;
 
@@ -250,7 +251,7 @@ fn lock_path(home: &Path) -> PathBuf {
 /// False when the lbo command that called this one already holds it.
 pub fn take_lock(home: &Path, pid: u32, patience: Duration) -> Result<bool, Failure> {
     let lock = lock_path(home);
-    let shared = std::env::var("LBO_LOCK").ok();
+    let shared = lock::shared_with_caller(home);
     let deadline = Instant::now() + patience;
     fs::create_dir_all(home).map_err(|e| cannot_write(home, &e))?;
     loop {

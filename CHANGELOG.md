@@ -2,6 +2,23 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2027-01-01
+
+lbo is now one Rust program, and two ways of losing files are fixed.
+
+### Changed
+
+- **lbo is now a Rust program.** `scripts/lbo.sh` and `scripts/loop.sh` only find it and start it; commands, messages and state
+  files are the same. Running lbo no longer needs `jq`, `perl` or `awk`, and the Homebrew formula no longer depends on them.
+- The program is required for the commands. Without it only `help`, `setup`, `check` and `version` answer, and `help` says
+  what `setup` needs; `status`, `report` and `stale` no longer fall back to a shell version. In a clone, run `lbo setup` after updating.
+
+### Fixed
+
+- A squash landing that is refused no longer deletes untracked files that a git hook swept into its commit, and neither does
+  `rollback` of a landing that committed them.
+- `lbo setup --settings` leaves a Claude `settings.json` that it cannot read as it is, instead of emptying it.
+
 ## [0.11.0] - 2026-12-31
 
 Clearer terminal output, guided project onboarding and safer upgrades.

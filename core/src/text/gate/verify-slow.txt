@@ -1,0 +1,1 @@
+      a slow check that is not about this change may wait for the full run of the batch, when the risk allows it: lbo.sh feature defer <n> "<why>" (lbo.sh ref closing, "Tests by risk")

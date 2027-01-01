@@ -17,8 +17,7 @@ Which version you run, and from where: `lbo version`.
 | Dependency | Why | Check |
 |---|---|---|
 | `git` 2.31+ | Worktrees and branches for every task | `git --version` |
-| `jq` | All state is JSON, and the scripts read it with `jq` | `jq --version` |
-| `perl` | Role refresh, provider checks, unattended loop and test runner | `perl -v` |
+| `bash` 3.2+ | Starts lbo, and runs your checks | `bash --version` |
 | `graphify` (optional) | Local code graph, so agents look code up instead of reading files | `graphify --help` |
 | Rust 1.101+ (optional) | Only to build [lbo's Rust program](#the-rust-program) from a clone; ready-made files need no Rust | `cargo --version` |
 | Claude Code or Codex | Agent sessions and unattended runs | `lbo doctor --providers` |
@@ -67,8 +66,8 @@ command that updates your install (`LBO_NO_UPDATE_CHECK=1` turns that off).
 
 ### The Rust program
 
-lbo is a shell script and a small Rust program, `lbo-core`. **The Rust program is required:** it makes every change to
-the board, the backlog, the map, the decision log and the quota ledger. You never call it yourself; `lbo` does.
+lbo is a Rust program, `lbo-core`. `lbo` and `lbo-loop` are short shell scripts that find it and start it. **The Rust
+program is required.** You never call it yourself; `lbo` does. It needs no `jq`, `perl` or `awk`.
 
 - **Homebrew** installs it ready-made.
 - **In a clone**, `lbo setup` builds it from the clone's source when Rust 1.101 or later is installed, and otherwise
@@ -76,16 +75,17 @@ the board, the backlog, the map, the decision log and the quota ledger. You neve
   `LBO_NO_CORE=1` turns both off.
 - **After a change to `core/`**, by you or by `git pull`, run `lbo setup` again: a build older than its source is not used.
 
-`lbo doctor` shows it in the line `Rust program:`, with its path. When it is missing or older than its source,
-`doctor` says `ready: no -> rust-program-missing` and `lbo check` fails. Then:
+`lbo doctor` shows it in the line `Rust program:`, with its path. When it is missing or older than its source, every
+command says so, says how to install it and changes nothing, and `lbo-loop` does not start. Only these still answer:
 
-| Without the Rust program | Commands |
+| Command | Without the Rust program |
 |---|---|
-| Refuse to run, change nothing, and say how to install it | `next`, `tasks`, `feature`, `start`, `finish`, `handoff`, `recover`, `gate next`, `gate skip`, `close`, `land`, `park`, `rollback`, `request`, `impact`, `accept`, `backlog`, `map-seed`, `map-set`, `decide`, `loop`, `usage`, and `lbo-loop` |
-| Use a slower shell version | `status`, `report`, `stale` |
-| Work as usual, because they only read the state or do other work | The rest, such as `gate`, `roles`, `watch`, `decisions`, `projects`, `brief`, `exec` and `commit`. `dash` leaves out the quota |
+| `lbo setup` | Builds or downloads it, then sets up |
+| `lbo check` | Fails, and says that the program is what is missing |
+| `lbo help` | Says what `setup` needs and lists the commands, without the terminal layout |
+| `lbo version`, `lbo --version` | Say which version you run |
 
-Claude Code's status line then shows `lbo needs its Rust program: run lbo setup` and records no usage.
+Claude Code's status line records no usage until then.
 
 ## Machine setup, once
 

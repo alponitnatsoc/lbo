@@ -1,0 +1,3 @@
+Commit command (only the Allowed Write Paths, on the branch above): {lbo} commit {id} '<message>'
+  To make files executable, instead of chmod, add at its end: --executable <file> ...   (works with no other change too)
+Work already committed in this requirement: {lbo} diff writes it to a file and prints the path

@@ -1,0 +1,16 @@
+Usage
+  lbo-loop [claude|codex] [max_iterations] [--unattended]
+  lbo-loop <preferred-runtime> <fallback-runtime> [max_iterations] [--unattended]
+
+Run from an initialized Git repository. With no runtime argument, use the
+project's selected runtime. The default limit is 40 iterations.
+
+  lbo-loop codex 5               Run up to five sessions with Codex
+  lbo-loop claude codex 10       Prefer Claude Code and switch when needed
+  lbo-loop codex --unattended   Allow the Decider to resolve eligible questions
+
+Install and sign in to each provider you want to use. Known API-key and gateway
+access require --allow-alternative-auth. Run lbo doctor --providers
+for provider status and sign-in guidance. Claude Code headless sessions also
+need permission to run the LBO script. Unattended mode needs fast-forward or
+squash landing and a project map with objectives.

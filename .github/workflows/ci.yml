@@ -68,10 +68,7 @@ jobs:
         run: cargo clippy --release --locked --manifest-path core/Cargo.toml -- -D warnings
       - if: steps.scope.outputs.full != 'false'
         run: cargo test --release --locked --manifest-path core/Cargo.toml
-      - name: The shell version still gives the recorded output
-        if: steps.scope.outputs.full != 'false'
-        run: tests/core.sh --shell
-      - name: The Rust program gives the same output
+      - name: Status, report and stale give the recorded output
         if: steps.scope.outputs.full != 'false'
         run: tests/core.sh
       - name: The commands that change state do what 0.8.1 did

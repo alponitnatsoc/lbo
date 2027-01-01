@@ -17,6 +17,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// For a command that the front end runs in this process.
+    pub fn given(options: BTreeMap<String, String>, words: Vec<String>) -> Args {
+        Args { options, words }
+    }
+
     pub fn parse(mut given: impl Iterator<Item = String>) -> Result<Args, Failure> {
         let mut options = BTreeMap::new();
         while let Some(word) = given.next() {

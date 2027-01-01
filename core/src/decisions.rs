@@ -6,7 +6,8 @@ use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{Args, file_text};
-use crate::folders::{Folders, git};
+use crate::folders::Folders;
+use crate::git::read as git;
 use crate::model::{self, Backlog, Board, Decision, ItemStatus, number};
 use crate::store::{Change, Store};
 use crate::time::Seconds;

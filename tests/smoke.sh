@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test: runs the helper scripts against a throwaway home directory and repo.
-# Needs Git and jq. Run the full smoke test with the Rust program already built.
+# Needs Git and jq. The full smoke test needs the Rust program built; --docs-only reads only files.
 #   tests/smoke.sh [--docs-only]
 set -eu
 export LC_ALL=C
@@ -8,8 +8,8 @@ export LC_ALL=C
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
-commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`. add, audit, resume, plan and run only say where to type them
-  grep -o '^  [a-z][a-z|-]*)' "$L" | grep -v '^  add|audit|resume|plan|run)' | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
+commands() {   # every command of lbo: the names in the arms of `pub fn run`, `"name" =>` or `"one" | "two" =>`. add, audit, resume, plan and run only say where to type them
+  sed -n '/^pub fn run(/,/_ => {/p' "$SKILL/core/src/cmd/mod.rs" | sed -n 's/^        \("[^=]*\)=>.*/\1/p' | grep -v '^"add"' | grep -o '"[a-z][a-z-]*"' | tr -d '"' | sort -u
 }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
@@ -28,10 +28,11 @@ head -1 "$SKILL/SKILL.md" | grep -q '^---$' && grep -q '^name: lbo$' "$SKILL/SKI
 for ref in $(grep -o 'references/[a-z-]*\.md' "$SKILL/SKILL.md" | sort -u); do [ -f "$SKILL/$ref" ] || fail "missing $ref"; done
 pass "syntax, templates, frontmatter"
 
-# Documentation must match the scripts. Fix the docs (or the script) rather than relaxing a check.
+# Documentation must match the program. Fix the docs (or the program) rather than relaxing a check.
 D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); guide=$(cat "$D/docs/commands.md")
 people=$(cat "$D"/README.md "$D"/CONTRIBUTING.md "$D"/AGENTS.md "$D"/docs/*.md)
 cmds=$(commands)
+[ -n "$cmds" ] || fail "no command found in core/src/cmd/mod.rs"
 for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
   printf '%s\n' "$cmds" | grep -qx "$c" || fail "docs: 'lbo.sh $c' is mentioned but is not a command"
 done
@@ -42,7 +43,7 @@ done
 out=$(grep -nE '(^|[^/a-z])(lbo|loop)\.sh' "$D"/README.md "$D"/docs/*.md | grep -v 'where one says `lbo.sh status`' || true)
 [ -z "$out" ] || fail "docs: write lbo or lbo-loop, not the name of the script: $out"
 for c in $cmds; do
-  sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
+  grep -Eq "^#   lbo\.sh $c( |\$)" "$D/core/text/commands.txt" || fail "docs: lbo.sh $c is missing from core/text/commands.txt"
   grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" <<<"$agent" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
   grep -qxF "### \`$c\`" <<<"$guide" || fail "docs: docs/commands.md has no section for $c"
 done
@@ -52,7 +53,9 @@ for f in "$D"/references/*.md; do
   grep -q "$n" "$D/CONTRIBUTING.md" || fail "docs: $n is not in the repository layout of CONTRIBUTING.md"
 done
 for k in $(jq -r 'keys[]' "$D/templates/config.json"); do grep -q "\`$k\`" "$D/docs/setup.md" || fail "docs: config key $k is not explained in docs/setup.md"; done
-for r in $(grep '^ROLES=' "$L" | cut -d'"' -f2); do
+roles=$(sed -n '/^pub const ROLES/,/];/p' "$D/core/src/roles.rs" | grep -o '"[a-z]*"' | tr -d '"')
+[ -n "$roles" ] || fail "no role found in core/src/roles.rs"
+for r in $roles; do
   grep -qi "^| .*$r" "$D/docs/how-it-works.md" && grep -qi "^| .*$r" "$D/references/roles.md" || fail "docs: role $r is missing from a roles table (docs/how-it-works.md, references/roles.md)"
 done
 v=$(grep -m1 'version:' "$D/SKILL.md" | tr -dc '0-9.')
@@ -73,14 +76,14 @@ for f in "$D"/*.md "$D"/docs/*.md; do
     [ -z "$at" ] || anchors "$to" | grep -qx -- "$at" || fail "docs: ${f#"$D"/} links to $link, but that heading does not exist"
   done
 done
-pass "documentation matches the scripts"
+pass "documentation matches the program"
 case ${1:-} in --docs-only) exit 0 ;; "") ;; *) fail "usage: tests/smoke.sh [--docs-only]" ;; esac
 
 mkdir -p "$T/bin"; ln -s "$L" "$T/bin/lbo"
 "$T/bin/lbo" help | grep -q 'loop-budgeted orchestration v' || fail "lbo started through a link should find the skill"
 helped=$("$L" help)
 for c in $cmds; do
-  printf '%s\n' "$helped" | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
+  printf '%s\n' "$helped" | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to GROUPS in core/src/cmd/help.rs)"
 done
 "$L" help exec | grep -q '^lbo exec \[-n N\]' || fail "lbo help <command>"
 for c in $("$L" help | sed -n 's/^  \([a-z][a-z-]*\)  .*/\1/p' | grep -v '^lbo-loop$'); do [ "$("$L" help "$c" | sed -n '/^$/,$p' | grep -c .)" -gt 0 ] || fail "lbo help $c should explain it"; done
@@ -99,6 +102,9 @@ done
 grep -q '^model: opus$' "$HOME/.claude/agents/lbo-architect.md" || fail "architect tier"
 grep -q '^maxTurns: 60$' "$HOME/.claude/agents/lbo-worker.md" || fail "worker turn cap from config"
 grep -q '^model_reasoning_effort = "low"$' "$HOME/.codex/agents/lbo-verifier.toml" || fail "verifier effort"
+mkdir -p "$T/badcc"; echo '{"permissions": ' > "$T/badcc/settings.json"; cp "$T/badcc/settings.json" "$T/badcc.was"
+for _ in 1 2; do out=$(CLAUDE_CONFIG_DIR="$T/badcc" "$L" setup --settings 2>&1) || fail "setup --settings with an unreadable settings file"; done
+cmp -s "$T/badcc.was" "$T/badcc/settings.json" && grep -q 'as it is' <<<"$out" || fail "setup --settings should leave an unreadable settings file as it is"
 pass "setup and check"
 
 # A clone gets its Rust program from setup: built when cargo works, else the release's file if its checksum matches.
@@ -113,18 +119,25 @@ csetup "$T/none" 2>/dev/null | grep -q 'could not download' || fail "setup shoul
 csetup "$T/rel" | grep -q 'does not match its checksum' && [ ! -e "$T/clone/core/download" ] || fail "setup should refuse a file with a wrong checksum"
 for f in "$rel"/*.tar.gz; do { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256"; done
 csetup "$T/rel" | grep -q 'download is incompatible' && [ ! -e "$T/clone/core/download" ] || fail "setup should refuse an incompatible core"
-printf '#!/bin/sh\ncase "$1" in interface) echo lbo-onboarding-v1 ;; *) echo ready-made ;; esac\n' > "$T/pack/lbo-core"
+iface=$("${LBO_CORE:-$SKILL/core/target/release/lbo-core}" interface) || fail "build the Rust program first"
+printf '#!/bin/sh\ncase "$1" in interface) echo %s ;; *) echo ready-made ;; esac\n' "$iface" > "$T/pack/lbo-core"
 for f in "$rel"/*.tar.gz; do
   tar -C "$T/pack" -czf "$f" lbo-core licenses
   { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256"
 done
 csetup "$T/rel" | grep -q "downloaded the Rust program for v$v" && [ "$("$T/clone/core/download/$v/lbo-core")" = ready-made ] || fail "setup should install the ready-made file"
 csetup "$T/none" | grep -q 'could not download' && fail "setup should keep an installed program"
-printf '#!/bin/sh\nd=$(dirname "$6")/target/release; mkdir -p "$d"; echo built > "$d/lbo-core"; chmod +x "$d/lbo-core"\n' > "$T/cargo/cargo"
+printf '#!/bin/sh\nd=$(dirname "$6")/target/release; mkdir -p "$d"; cp "%s" "$d/lbo-core"\n' "$T/pack/lbo-core" > "$T/cargo/cargo"   # the built one answers `interface` too
 rm -r "$T/clone/core/download"; csetup "$T/none" | grep -q "building the Rust program" && [ -x "$T/clone/core/target/release/lbo-core" ] || fail "setup should build with cargo when it is there"
 sleep 1; touch "$T/clone/core/Cargo.lock"; csetup "$T/none" | grep -q "building the Rust program" || fail "setup should build again when the source is newer"
 csetup "$T/none" | grep -q "building the Rust program" && fail "setup should not build again without a change"
 "$L" setup >/dev/null   # the links and agents of the folder under test
+nocore() { LBO_CORE="" "$L" "$@"; }
+out=$(nocore help) || fail "help should work without the program"
+grep -q "lbo.sh setup" <<<"$out" && grep -q '^  lbo status ' <<<"$out" || fail "help without the program should say what setup needs and list the commands"
+out=$(nocore help land) && grep -q '^  lbo land ' <<<"$out" && ! grep -q '^  lbo status ' <<<"$out" || fail "help <command> without the program"
+nocore help nosuch >/dev/null 2>&1 && fail "help of an unknown command without the program should fail"
+nocore status >/dev/null 2>&1 && fail "status should still need the program"
 pass "the Rust program in a clone"
 
 # A release's files are never replaced, archive and checksum stay a pair, and `check` wants all eight. gh is a stub:
@@ -393,8 +406,9 @@ view impact --files shared.txt; seen '^Requirements that change the same files';
 view roles; seen 'Claude +Codex'; seen 'worker +for every requirement +sonnet +gpt'
 view projects; seen '^  loop '; view doctor; seen 'ready: '; view decisions open; seen '^no decisions'
 LBO_VIEW=1 "$L" impact NOPE > "$T/view" 2>&1 && fail "the view should keep the exit code of the command"; seen 'no draft'
-printf 'a new line\nloop: odd\n' | jq -nRr --arg view status --arg id "" --argjson w 0 --slurpfile b /dev/null --arg B "" --arg D "" --arg G "" --arg Y "" --arg R "" --arg Z "" -f "$SKILL/scripts/view.jq" > "$T/view" 2>&1 || true
+cp "$P/board.json" "$T/board.keep"; "$L" loop note $'first\na new line' >/dev/null; view status
 seen '^a new line$'   # a line that the view does not know is shown as it is
+cp "$T/board.keep" "$P/board.json"
 for c in wt brief commit try rollback park exec diffcheck impact; do "$L" $c > "$T/view" 2>&1 && fail "$c without arguments"; seen '^lbo: usage: '; done
 LBO_VIEW='' "$L" help | sed -n 's/^  \([a-z][a-z-]*\)  */&/p' | grep -v '^  lbo-loop' | awk 'length($0) > 104 { print; bad = 1 } END { exit bad }' > "$T/view" || fail "help lines should be short: $(cat "$T/view")"
 (cd / && "$L" path >/dev/null 2>&1) && fail "path should fail outside a git repo"
@@ -547,6 +561,7 @@ jq '.feature.id = "f3" | .feature.base = "'"$landed"'" | .tasks = [{"id":"R1","t
 I3=$("$L" wt _int)
 LBO_OWNER_PID=$$ "$L" start R1 >/dev/null; "$L" recover --check | grep -qx 'ok: no orphaned work' || fail "work whose session is alive is not orphaned"
 "$L" finish R1 READY >/dev/null
+sleep 1   # recover counts commits from the second the task started; the commits above must be older
 sleep 30 & dp=$!; LBO_OWNER_PID=$dp "$L" start R1 >/dev/null; kill "$dp"; wait "$dp" 2>/dev/null || true
 "$L" status | grep -q '^ORPHAN R1: its session ended' || fail "status should show orphaned work"
 "$L" recover | grep -q '^recovered R1 (its session ended): READY' || fail "recover should return orphaned work with no commits to READY"
@@ -580,13 +595,13 @@ pass "target repo left clean"
 pass "onboarding without graph hooks"
 
 # The index for people and agents who change lbo: its parts cover the whole file, and one command can be printed alone.
-for f in scripts/lbo.sh tests/smoke.sh SKILL.md core/src/model.rs; do
+for f in scripts/lbo.sh tests/smoke.sh SKILL.md core/src/model.rs core/src/cmd/worktrees.rs; do
   [ "$("$SKILL/tools/code.sh" list "$SKILL/$f" | awk 'NR > 1 { sub("b", "", $2); t += $2 } END { print t }')" -eq "$(wc -c < "$SKILL/$f")" ] \
     || fail "tools/code.sh list does not cover all of $f"
 done
-out=$("$SKILL/tools/code.sh" show "$SKILL/scripts/lbo.sh" clean)
-case $out in *"rm -rf \"\$s/graph-int\""*) ;; *) fail "tools/code.sh show should print the clean command" ;; esac
-case $out in *"statusline)"*) fail "tools/code.sh show printed more than the clean command" ;; esac
+out=$("$SKILL/tools/code.sh" show "$SKILL/core/src/cmd/worktrees.rs" clean)
+case $out in *'remove_dir_all(repo.state.join("graph-int"))'*) ;; *) fail "tools/code.sh show should print the clean command" ;; esac
+case $out in *"fn try_version"*) fail "tools/code.sh show printed more than the clean command" ;; esac
 pass "code index"
 # tests/state.sh runs its tests in processes of their own: one that fails, ends early or is killed must fail the whole run and be named.
 mkdir -p "$T/self/tests"; cp -R "$SKILL/scripts" "$SKILL/templates" "$T/self/"

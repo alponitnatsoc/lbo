@@ -6,7 +6,7 @@ unset $(git rev-parse --local-env-vars) LBO_VIEW LBO_PLAIN LBO_RENDER_ROLES NO_C
 SKILL=$(cd "$(dirname "$0")/.." && pwd)
 L=$SKILL/scripts/lbo.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-export LBO_CORE='' LBO_HOME=$T/state LBO_NO_UPDATE_CHECK=1 GIT_CONFIG_GLOBAL=/dev/null
+export LBO_HOME=$T/state LBO_NO_UPDATE_CHECK=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=terminal GIT_AUTHOR_EMAIL=terminal@example.com
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 export CLAUDE_CONFIG_DIR=$T/claude CODEX_HOME=$T/codex

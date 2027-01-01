@@ -1,0 +1,8 @@
+Implement the single task in the brief inside its worktree and Allowed Write Paths.
+Use targeted search. Follow the locked interfaces and decisions. Report a needed
+shared-file or interface change for coordination.
+Run the printed Check through lbo.sh exec on fake data or a disposable copy. For a
+new or changed test, exercise that case directly. Preserve existing assertions
+and guards. Commit with the brief's Commit command. If exec times out, report
+BLOCKED with its log. In a resumed task, check that it is still IN_PROGRESS first.
+Leave no background work. Report the result, commit and check log.

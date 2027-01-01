@@ -1,0 +1,970 @@
+//! lbo-loop (scripts/loop.sh): runs sessions until the backlog is done or needs the person, and waits for usage windows.
+//! Run from inside the target repository. The lbo commands it needs are run as the script beside loop.sh.
+
+mod turn;
+mod usage;
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::context::{Ctx, cksum};
+use crate::out::Out;
+use crate::{Failure, cmd, config, git, model, owner, process, runtime, sys};
+
+/// The run ends with this exit code; what had to be said has been said.
+struct Quit(u8);
+
+type Step<T = ()> = Result<T, Quit>;
+
+const HELP: &str = include_str!("../../../text/loop-help.txt");
+
+pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    let here = match std::env::var_os("LBO_SKILL_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("scripts"),
+        None => ctx.source_dir.clone(),
+    };
+    match args.split_first() {
+        Some((first, rest)) if first == turn::TURN => return turn::turn(ctx, rest, out),
+        Some((first, rest)) if first == turn::SESSION => return turn::session(rest),
+        Some((first, _)) if matches!(first.as_str(), "--version" | "-v") => {
+            out.say(format!("lbo {}", ctx.version()));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some((first, _)) if matches!(first.as_str(), "--help" | "-h" | "help") => {
+            out.raw(HELP);
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    let code = match Driver::prepare(ctx, here, args, out) {
+        Ok(mut driver) => driver.run(),
+        Err(Quit(code)) => code,
+    };
+    Ok(ExitCode::from(code))
+}
+
+/// What stays the same for the whole run.
+struct Setup {
+    state: PathBuf,
+    settings: Value,
+    /// The runtimes of a relay, the preferred one first; otherwise the only one.
+    order: Vec<String>,
+    max: u64,
+    autonomy: &'static str,
+    auth_policy: &'static str,
+    prompt: String,
+    git_dir: String,
+    claude_closed: Vec<String>,
+    timeout: i64,
+    poll: String,
+}
+
+/// What this run knows of a runtime.
+#[derive(Default)]
+struct Known {
+    auth: Option<runtime::Auth>,
+    /// Why it cannot be started.
+    unusable: String,
+    /// "<until> <why>"
+    week: String,
+    failed: String,
+    said: String,
+}
+
+struct Driver<'a> {
+    ctx: &'a Ctx,
+    here: PathBuf,
+    out: &'a mut Out,
+    setup: Setup,
+    /// LBO_NOW for what this run starts, once the clock of the tests has been asked.
+    now_given: Option<String>,
+    known: BTreeMap<String, Known>,
+    runtime: String,
+    /// In a relay, the runtime that was named last in the log.
+    works: String,
+    fails: u32,
+    stale: u32,
+    turn: Option<Child>,
+    /// The lock of the role files and the lock of the project's driver.
+    locks: Vec<fs::File>,
+    marked: Option<Marked>,
+    quiet: bool,
+}
+
+/// What `left_behind` needs once the traps are set.
+struct Marked {
+    identity: String,
+    began: bool,
+}
+
+/// `echo ... >&2`; a reader that has gone ends the run.
+fn warn(text: impl AsRef<str>) -> Step {
+    match writeln!(std::io::stderr(), "{}", text.as_ref()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Err(Quit(141)),
+        _ => Ok(()),
+    }
+}
+
+fn fail<T>(code: u8, message: impl AsRef<str>) -> Step<T> {
+    warn(message)?;
+    Err(Quit(code))
+}
+
+/// A signal that arrived (`trap 'exit 130' INT` and the like).
+fn check() -> Step {
+    match sys::caught() {
+        Some(signal) => Err(Quit(128 + u8::try_from(signal).unwrap_or(15))),
+        None => Ok(()),
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn with_home(ctx: &Ctx, program: impl AsRef<OsStr>) -> Command {
+    let mut command = process::command(program);
+    command.env("LBO_HOME", &ctx.home);
+    command
+}
+
+/// `$(command)`: standard output without its last line ends, and the exit code; the rest stays as it is.
+fn capture(command: &mut Command) -> (String, i32) {
+    match command.stdin(Stdio::inherit()).stderr(Stdio::inherit()).output() {
+        Ok(answer) => (String::from_utf8_lossy(&answer.stdout).trim_end_matches('\n').to_string(), process::exit_code(answer.status)),
+        Err(_) => (String::new(), 127),
+    }
+}
+
+fn status_of(command: &mut Command) -> i32 {
+    command.status().map_or(127, process::exit_code)
+}
+
+/// A value of a JSON file, as `jq -r` prints it; empty when the file cannot be read.
+fn read_value(file: &Path) -> Value {
+    fs::read(file).ok().and_then(|content| serde_json::from_slice(&content).ok()).unwrap_or(Value::Null)
+}
+
+fn raw(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        value => value.to_string(),
+    }
+}
+
+fn given<'v>(value: &'v Value, path: &str) -> Option<&'v Value> {
+    value.pointer(path).filter(|found| !matches!(found, Value::Null | Value::Bool(false)))
+}
+
+fn length(value: Option<&Value>) -> usize {
+    match value {
+        Some(Value::Array(list)) => list.len(),
+        Some(Value::Object(map)) => map.len(),
+        Some(Value::String(text)) => text.chars().count(),
+        _ => 0,
+    }
+}
+
+fn prompt_for(runtime: &str) -> Step<String> {
+    let usual = match runtime {
+        "claude" => "/lbo resume mode=auto",
+        "codex" => "$lbo resume mode=auto",
+        _ => return fail(2, format!("loop: no way to start sessions of runtime '{runtime}'")),
+    };
+    Ok(env("LBO_PROMPT").unwrap_or_else(|| usual.to_string()))
+}
+
+/// Is there a Bash rule in these settings that matches the script?
+fn allowed(settings: &[PathBuf], script: &str) -> bool {
+    settings.iter().filter(|file| file.is_file()).any(|file| {
+        let value = read_value(file);
+        let rules = value.pointer("/permissions/allow").and_then(Value::as_array);
+        for rule in rules.into_iter().flatten() {
+            let Some(rule) = rule.as_str() else { break };
+            let pattern = if rule == "Bash" {
+                "*"
+            } else {
+                let Some(inside) = rule.strip_prefix("Bash(").and_then(|rule| rule.strip_suffix(')')) else { continue };
+                inside.strip_suffix(":*").or_else(|| inside.strip_suffix(" *")).unwrap_or(inside)
+            };
+            let matched = pattern.lines().any(|line| sys::pattern_matches(line.trim_matches([' ', '\t']).as_bytes(), script.as_bytes()));
+            if matched {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// A headless session cannot approve a command, and rules match the path as typed. The orchestrator calls lbo.sh
+/// through the skill link, agents through the path their briefs name: without a rule for both, each session stops
+/// at its first call. The text says what to add.
+fn claude_permissions(here: &Path) -> Result<(), String> {
+    let root = git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    let root = root.or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let config = env("CLAUDE_CONFIG_DIR").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"), PathBuf::from);
+    let settings = [config.join("settings.json"), root.join(".claude/settings.json"), root.join(".claude/settings.local.json")];
+    let missing: Vec<String> = [here.join("lbo.sh"), config.join("skills/lbo/scripts/lbo.sh")]
+        .iter()
+        .filter(|script| script.exists())
+        .map(|script| script.display().to_string())
+        .filter(|script| !allowed(&settings, script))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut text = "loop: headless sessions cannot approve commands, and permission rules must allow both paths of the lbo script.\n".to_string();
+    text.push_str(&format!("  Add these to permissions.allow in {}/settings.json (or the repo's .claude/settings.local.json), then run again:\n", config.display()));
+    for script in &missing {
+        text.push_str(&format!("    \"Bash({script}:*)\"\n"));
+    }
+    text.push_str("  Every check runs through lbo.sh exec and every commit through lbo.sh commit, so neither needs a rule of its own.");
+    Err(text)
+}
+
+fn report_auth(runtime: &str, auth: runtime::Auth) -> Step {
+    if auth == runtime::Auth::Subscription {
+        return Ok(());
+    }
+    warn(format!("loop: {runtime} {}", runtime::description(auth, runtime)))?;
+    runtime::guidance(runtime, auth).map_or(Ok(()), warn)
+}
+
+impl<'a> Driver<'a> {
+    /// What comes before the driver takes the project: settings, arguments, sign-in and permissions.
+    fn prepare(ctx: &'a Ctx, here: PathBuf, args: &[String], out: &'a mut Out) -> Step<Driver<'a>> {
+        let (mut autonomy, mut auth_policy, mut words) = ("halt", "subscription", Vec::new());
+        for word in args {
+            match word.as_str() {
+                "--unattended" => autonomy = "decide",
+                "--allow-alternative-auth" => auth_policy = "allow-alternative",
+                _ => words.push(word.clone()),
+            }
+        }
+        let lbo = here.join("lbo.sh");
+        let (state, code) = capture(with_home(ctx, &lbo).arg("path"));
+        if code != 0 {
+            return Err(Quit(2));
+        }
+        let state = PathBuf::from(state);
+        if let Err(failure) = cmd::setup::refresh(ctx) {
+            if !failure.message.is_empty() {
+                warn(format!("lbo: {}", failure.message))?;
+            }
+            return Err(Quit(2));
+        }
+        let agents = config::agents_shared().map_err(|_| Quit(2))?;
+        let settings = ctx.config().map_err(|_| Quit(2))?;
+
+        let first = match words.first().filter(|word| !word.is_empty()) {
+            Some(word) => word.clone(),
+            None => {
+                let (first, code) = capture(with_home(ctx, &lbo).args(["loop", "runtime"]));
+                if code != 0 {
+                    return Err(Quit(2));
+                }
+                first
+            }
+        };
+        let mut order = vec![first.clone()];
+        let mut max = words.get(1);
+        // More than one: a relay, the preferred one first.
+        if let Some(second) = max.filter(|word| !word.is_empty() && !word.contains(|c: char| c.is_ascii_digit())) {
+            order.push(second.clone());
+            max = words.get(2);
+        }
+        let max = max.map(String::as_str).filter(|word| !word.is_empty()).unwrap_or("40");
+        let digits_only = max.bytes().all(|byte| byte.is_ascii_digit());
+        let Some(max) = max.parse::<u64>().ok().filter(|max| digits_only && *max > 0) else { return fail(2, "loop: max_iterations must be a positive integer") };
+        if let [_, second] = order.as_slice() {
+            prompt_for(second)?;
+            if *second == first {
+                return fail(2, "loop: name two different runtimes, the preferred one first");
+            }
+        }
+        let prompt = prompt_for(&first)?;
+
+        // Codex's sandbox keeps .git read-only, so a session could make no worktree and no commit.
+        let (git_dir, code) = capture(git::command(Path::new("."), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).env("LBO_HOME", &ctx.home));
+        if code != 0 {
+            return Err(Quit(2));
+        }
+        // Nobody watches a loop session, so nothing from outside may reach it.
+        let mut claude_closed: Vec<String> = ["--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch"].map(str::to_string).to_vec();
+        // Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
+        let skill = fs::canonicalize(here.join("..")).unwrap_or_default().display().to_string();
+        if git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default() != skill {
+            claude_closed.push(format!("Edit(/{skill}/**)"));
+        }
+        let timeout = match env("LBO_TIMEOUT_S") {
+            Some(text) => text.parse().unwrap_or(i64::MAX),
+            None => (given(&settings, "/iteration_timeout_min").and_then(Value::as_f64).unwrap_or(90.0) * 60.0) as i64,
+        };
+        let poll = env("LBO_POLL_S").unwrap_or_else(|| "60".to_string());
+
+        let setup = Setup { state, settings, order, max, autonomy, auth_policy, prompt, git_dir, claude_closed, timeout, poll };
+        let mut driver = Driver {
+            ctx,
+            here,
+            out,
+            setup,
+            now_given: None,
+            known: BTreeMap::new(),
+            runtime: first,
+            works: String::new(),
+            fails: 0,
+            stale: 0,
+            turn: None,
+            locks: vec![agents],
+            marked: None,
+            quiet: false,
+        };
+        driver.checks()?;
+        Ok(driver)
+    }
+
+    fn is_relay(&self) -> bool {
+        self.setup.order.len() > 1
+    }
+
+    /// What must hold before the driver takes the project.
+    fn checks(&mut self) -> Step {
+        let accounts = format!("/runtimes/{}/accounts", self.runtime);
+        if length(given(&self.setup.settings, &accounts)) > 0 {
+            // removed in 0.8.1
+            warn(format!("loop: 'accounts' in {} is no longer used; this run uses the login and environment it was started with", self.ctx.config_path().display()))?;
+        }
+        if self.setup.autonomy == "decide" {
+            // Nothing may need the person: landing leaves a checkpoint, and the goals are written down.
+            let backlog = read_value(&self.setup.state.join("backlog.json"));
+            if !matches!(given(&backlog, "/land").and_then(Value::as_str), Some("ff" | "squash")) {
+                return fail(2, "loop: --unattended needs ff or squash landing, so each requirement leaves a checkpoint. Set it: lbo backlog project '{\"land\": \"squash\"}'");
+            }
+            let map = read_value(&self.setup.state.join("map.json"));
+            if length(given(&map, "/objectives")) == 0 {
+                return fail(2, "loop: --unattended needs a project map with objectives, which the Decider decides against (lbo.sh map-seed, then add them)");
+            }
+            self.say(format!("loop: unattended; decisions go to the Decider and are logged in {}/decisions.jsonl; review with lbo.sh report", self.setup.state.display()))?;
+        }
+        if !self.is_relay() && env("LBO_CMD").is_none() {
+            let auth = runtime::status(&self.runtime);
+            check()?;
+            report_auth(&self.runtime, auth)?;
+            if !runtime::ready(auth, self.setup.auth_policy) {
+                return Err(Quit(2));
+            }
+            if self.runtime == "claude" && let Err(rules) = claude_permissions(&self.here) {
+                return fail(2, rules);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the project, runs the sessions, and leaves things in order however it ends.
+    fn run(&mut self) -> u8 {
+        sys::ignore(sys::SIGQUIT); // as bash does
+        let mut catch = None;
+        let result = self.take().and_then(|identity| {
+            catch = Some(sys::catch(&[sys::SIGINT, sys::SIGTERM, sys::SIGHUP]));
+            self.marked = Some(Marked { identity: identity.clone(), began: false });
+            self.work(&identity)
+        });
+        let code = match result {
+            Err(Quit(code)) => code,
+            Ok(()) => 0,
+        };
+        self.quiet = code == 141;
+        self.leave();
+        drop(catch);
+        code
+    }
+
+    fn logs(&self, name: &str) -> PathBuf {
+        self.setup.state.join("logs").join(name)
+    }
+
+    /// The lock and marker of the one driver of this project; returns this driver's identity.
+    fn take(&mut self) -> Step<String> {
+        // The lock file stays in place. The kernel releases the lock when the driver and its active turn both end.
+        let lock = match config::try_exclusive(&self.logs("loop-driver.lock")) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return fail(2, "loop: another lbo-loop already works on this project"),
+            Err(e) => return fail(2, format!("loop: cannot lock {}: {e}", self.logs("loop-driver.lock").display())),
+        };
+        self.locks.push(lock);
+        let previous = fs::read_to_string(self.logs("loop-driver")).unwrap_or_default();
+        if let Some((pid, start)) = previous.trim_end_matches('\n').split_once('|') {
+            let numbered = !pid.is_empty() && !pid.starts_with('0') && pid.bytes().all(|byte| byte.is_ascii_digit());
+            if numbered && !start.is_empty() && owner::started(pid) == start {
+                return fail(2, format!("loop: another lbo-loop already works on this project (process {pid})"));
+            }
+        }
+        let pid = std::process::id();
+        Ok(format!("{pid}|{}", owner::started(&pid.to_string())))
+    }
+
+    fn work(&mut self, identity: &str) -> Step {
+        check()?;
+        self.recovered()?;
+        if self.is_relay() && self.running() != Some(0) {
+            return fail(2, "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY");
+        }
+        // lbo.sh asks whether this process still runs
+        let marker = self.logs("loop-driver");
+        if let Err(e) = fs::write(&marker, format!("{identity}\n")) {
+            return fail(2, format!("loop: cannot write {}: {e}", marker.display()));
+        }
+        check()?;
+        // Also clears a halt this wrapper set in an earlier run.
+        let runtime = self.runtime.clone();
+        let code = self.setl_status(&["begin", &runtime, self.setup.autonomy], false);
+        check()?;
+        if code != 0 {
+            return Err(Quit(2));
+        }
+        if let Some(marked) = &mut self.marked {
+            marked.began = true;
+        }
+        let open = self.lbo_says(&["decisions", "open"]);
+        let shown: Vec<&str> = open.lines().filter(|line| !line.starts_with("no decisions")).collect();
+        if !shown.is_empty() {
+            self.say(format!("loop: {}", shown.join("\n")))?;
+        }
+        turn::looked_at(&self.setup.state);
+        self.sessions()
+    }
+
+    fn sessions(&mut self) -> Step {
+        let mut i = 0;
+        while i < self.setup.max {
+            check()?;
+            if !self.is_relay() {
+                self.recovered()?;
+            }
+            match self.loop_status().as_str() {
+                "DONE" | "HALT" => return self.ended(),
+                "WAIT" if !self.is_relay() => {
+                    self.on_wait()?;
+                    continue;
+                }
+                _ => {}
+            }
+            if self.is_relay() && !self.relay_turn()? {
+                continue;
+            }
+            i += 1;
+            let before = self.progress()?;
+            let rc = self.run_turn()?;
+            turn::ask(&self.setup.state, &self.here, self.out);
+            self.still_read()?;
+            match self.loop_status().as_str() {
+                "DONE" | "HALT" => return self.ended(),
+                "WAIT" => {
+                    (self.fails, self.stale) = (0, 0);
+                    continue;
+                }
+                _ => {}
+            }
+            if rc != 0 {
+                self.fails += 1;
+            } else {
+                self.fails = 0;
+                for name in ["claude", "codex"] {
+                    self.known(name).failed.clear();
+                }
+            }
+            let after = self.progress()?;
+            self.stale = if before == after { self.stale + 1 } else { 0 };
+            if self.fails >= 3 && self.hand_over() {
+                continue;
+            }
+            if self.fails >= 3 || (self.fails == 0 && self.stale >= 2) {
+                let note = format!("wrapper halt: {} failed runs, {} runs with no progress", self.fails, self.stale);
+                self.setl_status(&["halt", &note], true);
+                check()?;
+                return fail(1, format!("loop: halted ({} failed, {} unchanged)", self.fails, self.stale));
+            }
+            if rc != 0 && i < self.setup.max {
+                self.sleep(60);
+                check()?;
+            }
+        }
+        fail(1, format!("loop: reached {} iterations", self.setup.max))
+    }
+
+    fn say(&mut self, line: impl AsRef<str>) -> Step {
+        self.out.raw(format!("{}\n", line.as_ref()));
+        self.still_read()
+    }
+
+    fn still_read(&self) -> Step {
+        if self.out.broken() { Err(Quit(141)) } else { Ok(()) }
+    }
+
+    fn known(&mut self, runtime: &str) -> &mut Known {
+        self.known.entry(runtime.to_string()).or_default()
+    }
+
+    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = with_home(self.ctx, program);
+        if let Some(now) = &self.now_given {
+            command.env("LBO_NOW", now);
+        }
+        command
+    }
+
+    fn lbo(&self, args: &[&str]) -> Command {
+        let mut command = self.command(self.here.join("lbo.sh"));
+        command.args(args);
+        command
+    }
+
+    /// `$(lbo.sh ... 2>/dev/null)`
+    fn lbo_says(&self, args: &[&str]) -> String {
+        let answer = self.lbo(args).stdin(Stdio::inherit()).stderr(Stdio::null()).output();
+        answer.map(|a| String::from_utf8_lossy(&a.stdout).trim_end_matches('\n').to_string()).unwrap_or_default()
+    }
+
+    fn now(&self) -> i64 {
+        match turn::words_of("LBO_CLOCK_CMD") {
+            Some(clock) => turn::clock_says(&clock, |command| {
+                command.env("LBO_HOME", &self.ctx.home);
+            })
+            .trim()
+            .parse()
+            .unwrap_or(0),
+            None => SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0)),
+        }
+    }
+
+    /// The tests' own clock, for lbo.sh too.
+    fn clock(&mut self) {
+        if env("LBO_CLOCK_CMD").is_some() {
+            self.now_given = Some(self.now().to_string());
+        }
+    }
+
+    /// Every change to the board or the ledger goes through lbo.sh, under its lock.
+    fn setl(&mut self, args: &[&str]) -> (String, i32) {
+        self.clock();
+        capture(self.lbo(&["loop"]).args(args))
+    }
+
+    /// `setl` whose output goes where the driver's does, or nowhere.
+    fn setl_status(&mut self, args: &[&str], hidden: bool) -> i32 {
+        self.clock();
+        let mut command = self.lbo(&["loop"]);
+        command.args(args);
+        if hidden {
+            command.stdout(Stdio::null());
+        }
+        status_of(&mut command)
+    }
+
+    /// `$SLEEP <seconds>`
+    fn sleep(&self, seconds: i64) -> bool {
+        let words = turn::words_of("LBO_SLEEP_CMD").unwrap_or_else(|| vec!["sleep".to_string()]);
+        let Some((program, args)) = words.split_first() else { return true };
+        status_of(self.command(program).args(args).arg(seconds.to_string())) == 0
+    }
+
+    fn board(&self) -> Value {
+        read_value(&self.setup.state.join("board.json"))
+    }
+
+    fn loop_status(&self) -> String {
+        let board = self.board();
+        if board.is_null() { String::new() } else { raw(board.pointer("/loop/status").unwrap_or(&Value::Null)) }
+    }
+
+    fn ended(&mut self) -> Step {
+        let board = self.board();
+        let text = |path: &str| raw(board.pointer(path).unwrap_or(&Value::Null));
+        self.say(format!("loop: {} {}", text("/loop/status"), text("/loop/note")))?;
+        Err(Quit(0))
+    }
+
+    /// How many tasks and steps are running; None when the board cannot be read.
+    fn running(&self) -> Option<usize> {
+        let board = self.board();
+        if board.is_null() {
+            return None;
+        }
+        let tasks = board.get("tasks").and_then(Value::as_array).into_iter().flatten();
+        let busy = tasks.filter(|task| task.get("status").and_then(Value::as_str) == Some("IN_PROGRESS")).count();
+        Some(busy + length(board.get("steps").filter(|steps| steps.is_array())))
+    }
+
+    /// What an ended session left running goes back on the board.
+    fn recovered(&mut self) -> Step {
+        if self.running() == Some(0) {
+            return Ok(());
+        }
+        self.clock();
+        let (said, _) = capture(&mut self.lbo(&["recover"]));
+        check()?;
+        for line in said.lines() {
+            if let Some(rest) = line.strip_prefix("recovered") {
+                self.say(format!("loop: recovered{rest}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compare durable work. A restarted reservation, another quota reading or an edited note does not make progress.
+    fn progress(&self) -> Step<u32> {
+        let read = |name: &str| -> Step<Value> {
+            model::read(&self.setup.state.join(name)).or_else(|failure: Failure| fail(1, failure.message))
+        };
+        let board = read("board.json")?;
+        let field = |value: &Value, path: &str| value.pointer(path).cloned().unwrap_or(Value::Null);
+        let list = |value: &Value, name: &str| value.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut tasks: Vec<String> = list(&board, "tasks")
+            .iter()
+            .map(|t| json!([field(t, "/id"), t.get("status").and_then(Value::as_str) == Some("DONE"), t.get("arch_review") == Some(&Value::Bool(true))]).to_string())
+            .collect();
+        tasks.sort();
+        let mut text = format!("{} {} {tasks:?}\n", field(&board, "/feature/id"), field(&board, "/feature/gate"));
+        if self.setup.state.join("backlog.json").is_file() {
+            let mut items: Vec<String> = list(&read("backlog.json")?, "items")
+                .iter()
+                .map(|item| {
+                    let mut missing: Vec<String> = list(item, "missing").iter().map(|m| field(m, "/id").to_string()).collect();
+                    missing.sort();
+                    json!([field(item, "/id"), field(item, "/status"), field(item, "/checkpoint/after"), missing]).to_string()
+                })
+                .collect();
+            items.sort();
+            text.push_str(&format!("{items:?}\n"));
+        }
+        let here = Path::new(".");
+        // a new repository can still have an unborn branch
+        let (head, _) = capture(&mut git::command(here, &["rev-parse", "--verify", "-q", "HEAD"]));
+        let (branches, code) = capture(&mut git::command(here, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/lbo/"]));
+        check()?;
+        if code != 0 {
+            return Err(Quit(1));
+        }
+        text.push_str(&format!("{head}\n{branches}\n"));
+        Ok(cksum(text.as_bytes()))
+    }
+
+    /// Sleeps for this long by the clock: `sleep` stands still while the Mac sleeps, and would end that much too late.
+    fn wait_for(&mut self, seconds: &str) -> Step {
+        let seconds: i64 = seconds.parse().unwrap_or(0);
+        if env("LBO_SLEEP_CMD").is_some() && env("LBO_CLOCK_CMD").is_none() {
+            let slept = self.sleep(seconds);
+            check()?;
+            return if slept { Ok(()) } else { Err(Quit(1)) };
+        }
+        let end = self.now().saturating_add(seconds);
+        loop {
+            check()?;
+            let left = end.saturating_sub(self.now());
+            if left <= 0 || self.loop_status() != "WAIT" {
+                return Ok(());
+            }
+            let slept = self.sleep(left.min(60));
+            check()?;
+            if !slept {
+                return Err(Quit(1));
+            }
+        }
+    }
+
+    /// Sleeps until the usage window resets, then goes on; another loop on this account may have woken first.
+    fn on_wait(&mut self) -> Step {
+        let (answer, rc) = self.setl(&["wake"]);
+        check()?;
+        match rc {
+            0 => {}
+            75 => return self.say("loop: another lbo command is still writing the state; trying again"),
+            _ => return Err(Quit(1)),
+        }
+        if let Some(seconds) = answer.strip_prefix("wait ") {
+            self.say(format!("loop: usage window used up, waiting {seconds}s"))?;
+            self.wait_for(seconds)
+        } else if let Some(why) = answer.strip_prefix("stop ") {
+            self.say(format!("loop: {why}"))?;
+            Err(Quit(0))
+        } else {
+            self.say(format!("loop: {}", answer.strip_prefix("run ").unwrap_or(&answer)))
+        }
+    }
+
+    /// Says it once, until it changes.
+    fn note(&mut self, runtime: &str, text: &str) -> Step {
+        if self.known(runtime).said == text {
+            return Ok(());
+        }
+        self.known(runtime).said = text.to_string();
+        if text.is_empty() { Ok(()) } else { self.say(format!("loop: {runtime} {text}")) }
+    }
+
+    fn usage_of(&mut self, runtime: &str) -> Step<Option<usage::Figures>> {
+        check()?;
+        let figures = if runtime == "claude" {
+            let args = ["-p", "/usage", "--output-format", "json"];
+            let answer = runtime::probe("claude", &args, Duration::from_secs(60), false);
+            check()?;
+            usage::claude(&answer.output, &mut || self.now())
+        } else {
+            usage::codex(self.command("codex"))
+        };
+        check()?;
+        Ok(figures)
+    }
+
+    /// Saves a runtime's figures; returns its word for `loop relay`: its name, and what stops it besides the 5-hour window.
+    fn look(&mut self, rt: &str) -> Step<String> {
+        let at = self.now();
+        check()?;
+        let auth = runtime::status(rt);
+        check()?;
+        if self.known(rt).auth != Some(auth) {
+            report_auth(rt, auth)?;
+            self.known(rt).auth = Some(auth);
+        }
+        let mut why = String::new();
+        let mut figures = None;
+        let mut rules = Ok(());
+        if runtime::ready(auth, self.setup.auth_policy) && rt == "claude" && env("LBO_CMD").is_none() {
+            rules = claude_permissions(&self.here);
+        }
+        if !runtime::ready(auth, self.setup.auth_policy) {
+            why = runtime::description(auth, rt).to_string();
+        } else if let Err(rules) = rules {
+            why = "needs permission rules for headless work".to_string();
+            if why != self.known(rt).unusable {
+                warn(rules)?;
+            }
+        } else if matches!(auth, runtime::Auth::Subscription | runtime::Auth::ManagedSubscription) {
+            figures = self.usage_of(rt)?;
+        }
+        self.known(rt).unusable = why.clone();
+        if !why.is_empty() {
+            return Ok(format!("{rt}@:{why}"));
+        }
+        match figures {
+            Some(figures) => {
+                self.note(rt, "")?;
+                if figures.five != "-" {
+                    self.clock();
+                    let reset = Some(figures.five_reset.as_str()).filter(|reset| !reset.is_empty() && *reset != "-");
+                    let mut command = self.lbo(&["usage", &figures.five]);
+                    command.args(reset).arg(rt).stdout(Stdio::null()).stderr(Stdio::null());
+                    status_of(&mut command); // a figure whose reset has passed is refused: the ledger knows better
+                    check()?;
+                }
+                self.known(rt).week.clear();
+                // The CLIs round, so 99% can be all of it. Without a reset time, look again in 15 minutes.
+                let keep = self.setup.settings.get("runtimes").and_then(|all| all.get(rt)).and_then(|plan| given(plan, "/keep_pct")).and_then(Value::as_f64).unwrap_or(0.0);
+                if figures.week.parse::<f64>().is_ok_and(|used| used >= 99.0 - keep) {
+                    let reset = if figures.week_reset == "-" { (at + 900).to_string() } else { figures.week_reset.clone() };
+                    self.known(rt).week = format!("{reset} {}% of its week is used", figures.week);
+                }
+            }
+            None => self.note(rt, "does not say its usage; lbo's own estimates count")?,
+        }
+        // What an earlier look or session showed counts until its time has passed.
+        let mut word = rt.to_string();
+        for failed in [false, true] {
+            let known = self.known(rt);
+            let kept = if failed { &mut known.failed } else { &mut known.week };
+            let (until, why) = kept.split_once(' ').unwrap_or((kept.as_str(), ""));
+            if until.is_empty() {
+                continue;
+            }
+            if until.parse::<i64>().is_ok_and(|until| until > at) {
+                word = format!("{rt}@{until}:{why}");
+            } else {
+                kept.clear();
+            }
+        }
+        Ok(word)
+    }
+
+    /// Chooses who works next; false when it waited instead.
+    fn relay_turn(&mut self) -> Step<bool> {
+        self.recovered()?;
+        let mut words = vec!["relay".to_string()];
+        for runtime in self.setup.order.clone() {
+            words.push(self.look(&runtime)?);
+        }
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (answer, rc) = self.setl(&words);
+        check()?;
+        match rc {
+            0 => {}
+            75 => {
+                self.say("loop: another lbo command is still writing the state; trying again")?;
+                return Ok(false);
+            }
+            _ => return Err(Quit(1)),
+        }
+        if let Some(why) = answer.strip_prefix("stop ") {
+            self.say(format!("loop: {why}"))?;
+            return Err(Quit(0));
+        }
+        if let Some(rest) = answer.strip_prefix("run ") {
+            let (rt, why) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+            if rt != self.works {
+                (self.fails, self.stale) = (0, 0);
+                let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+                self.say(format!("loop: {rt} works now{why}"))?;
+            } else if !why.is_empty() {
+                self.say(format!("loop: {rt} goes on, {why}"))?;
+            }
+            self.works = rt.to_string();
+            self.runtime = rt.to_string();
+            self.setup.prompt = prompt_for(rt)?;
+            return Ok(true);
+        }
+        if let Some(rest) = answer.strip_prefix("wait ") {
+            let mut parts = rest.splitn(3, ' ');
+            let (seconds, until, why) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            let moment = until.parse::<i64>().ok().map_or(String::new(), weekday_and_time);
+            self.say(format!("loop: waiting until {moment} ({why})"))?;
+            self.wait_for(seconds)?;
+            return Ok(false);
+        }
+        let why = answer.strip_prefix("none ").unwrap_or(&answer);
+        self.setl_status(&["halt", &format!("wrapper halt: no runtime can work: {why}")], true);
+        check()?;
+        fail(1, format!("loop: halted, no runtime can work: {why}"))
+    }
+
+    /// After 3 failed sessions the other one takes over; false when that is no help either.
+    fn hand_over(&mut self) -> bool {
+        if !self.is_relay() {
+            return false;
+        }
+        let runtime = self.runtime.clone();
+        let other = self.setup.order.iter().rfind(|name| **name != runtime).cloned().unwrap_or_default();
+        let known = self.known(&other);
+        if !(known.unusable.is_empty() && known.failed.is_empty()) {
+            return false;
+        }
+        let until = self.now() + 900;
+        self.known(&runtime).failed = format!("{until} its last 3 sessions failed");
+        (self.fails, self.stale) = (0, 0);
+        true
+    }
+
+    /// The command of one session.
+    fn session_command(&self) -> Vec<String> {
+        let setup = &self.setup;
+        let prompt = setup.prompt.clone();
+        if let Some(mut words) = turn::words_of("LBO_CMD") {
+            words.push(prompt);
+            return words;
+        }
+        let home = self.ctx.home.display().to_string();
+        let flags = |name: &str, usual: &str| turn::words_of(name).unwrap_or_else(|| usual.split(' ').map(str::to_string).collect());
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        if self.runtime == "claude" {
+            let mut command = words(&["claude", "-p", &prompt, "--add-dir", &home]);
+            command.extend(flags("LBO_CLAUDE_FLAGS", "--model sonnet --effort medium --permission-mode acceptEdits"));
+            command.extend(setup.claude_closed.iter().cloned());
+            command
+        } else {
+            let mut command = words(&["codex", "exec", "--add-dir", &home, "--add-dir", &setup.git_dir]);
+            command.extend(flags("LBO_CODEX_FLAGS", "--sandbox workspace-write"));
+            command.extend(words(&["--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false"]));
+            command.push(prompt);
+            command
+        }
+    }
+
+    /// Runs one session to its end; its exit code.
+    fn run_turn(&mut self) -> Step<i32> {
+        let setup = &self.setup;
+        let mut command = turn::this_program(self.ctx, turn::TURN);
+        command.env("LBO_HOME", &self.ctx.home).stdin(Stdio::null());
+        if let Some(now) = &self.now_given {
+            command.env("LBO_NOW", now);
+        }
+        // `claude -p` stops what still runs in the background 10 minutes after its last turn, so a longer check never
+        // finished. A session that hangs is stopped by the turn, at the same limit or when `stale` reports it.
+        const CEILING: &str = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS";
+        if env("LBO_CMD").is_none() && self.runtime == "claude" && env(CEILING).is_none() {
+            command.env(CEILING, setup.timeout.saturating_mul(1000).to_string());
+        }
+        for lock in &self.locks {
+            command.arg(lock.as_raw_fd().to_string());
+            sys::keep_open(&mut command, lock);
+        }
+        command.arg(&setup.state).arg(&self.here).arg(setup.timeout.to_string()).arg(&setup.poll);
+        command.args(self.session_command());
+        check()?;
+        let turn = match command.spawn() {
+            Ok(turn) => self.turn.insert(turn),
+            Err(e) => {
+                warn(format!("loop: cannot start a session: {e}"))?;
+                return Ok(127);
+            }
+        };
+        loop {
+            check()?;
+            match turn.try_wait() {
+                Ok(Some(status)) => {
+                    self.turn = None;
+                    return Ok(process::exit_code(status));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    self.turn = None;
+                    return Ok(127);
+                }
+            }
+        }
+    }
+
+    /// However the run ends, unless it is killed: the turn ends first, and the board no longer says that nobody is
+    /// there. Then checks that it deferred and that have not passed, and questions still open.
+    fn leave(&mut self) {
+        if let Some(mut turn) = self.turn.take() {
+            if let Ok(pid) = i32::try_from(turn.id()) {
+                let _ = sys::kill(pid, sys::SIGTERM);
+            }
+            let _ = turn.wait();
+        }
+        let Some(marked) = self.marked.take() else { return };
+        let marker = self.logs("loop-driver");
+        let current = fs::read_to_string(&marker).unwrap_or_default();
+        if current.trim_end_matches('\n') != marked.identity {
+            return;
+        }
+        if marked.began {
+            self.setl_status(&["mode", "interactive"], true);
+        }
+        let _ = fs::remove_file(&marker);
+        if !marked.began {
+            return;
+        }
+        for (args, nothing) in [(&["deferred"][..], "nothing is deferred"), (&["decisions", "open"][..], "no decisions")] {
+            let said = self.lbo_says(args);
+            if !said.is_empty() && !said.starts_with(nothing) && !self.quiet {
+                self.out.raw(format!("loop: {said}\n"));
+            }
+        }
+    }
+}
+
+/// `%a %H:%M` in the local time.
+fn weekday_and_time(moment: i64) -> String {
+    let Some(at) = sys::calendar(moment, None) else { return String::new() };
+    let days = (moment + at.offset).div_euclid(86_400);
+    let names = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]; // day 0 was a Thursday
+    let name = names.get(usize::try_from(days.rem_euclid(7)).unwrap_or(0)).copied().unwrap_or_default();
+    format!("{name} {:02}:{:02}", at.hour, at.minute)
+}

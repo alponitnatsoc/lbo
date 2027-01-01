@@ -2,7 +2,6 @@
 
 use std::fmt::Write;
 use std::fs;
-use std::io::Read;
 use std::process::ExitCode;
 
 use crate::Failure;
@@ -11,13 +10,11 @@ use crate::folders::Folders;
 use crate::model::{Backlog, Board, Item, ItemStatus, name, shown};
 use crate::time::{Minutes, Seconds};
 
-pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
+pub fn run(folders: &Folders, orphans: &str, out: &mut String) -> Result<ExitCode, Failure> {
     let board: Board = Board::read(folders)?;
     show_board(&board, Seconds::now(), out);
-    // lbo.sh finds orphaned work (`recover --check`) and passes its lines on.
-    std::io::stdin()
-        .read_to_string(out)
-        .map_err(|e| Failure::new(1, format!("cannot read the orphaned work: {e}")))?;
+    // The caller finds orphaned work (`recover --check`) and passes its lines on.
+    out.push_str(orphans);
     if let Some(backlog) = Backlog::read(folders)? {
         show_backlog(&backlog, out);
         show_requests(&waiting_requests(folders, &backlog), out);

@@ -7,10 +7,7 @@ class Lbo < Formula
   sha256 "@SHA256@"
   license "PolyForm-Noncommercial-1.0.0"
 
-  depends_on "jq"
-  uses_from_macos "perl"
-
-  # The Rust part of lbo, built by the Release workflow, so installing needs no Rust
+  # The program of lbo, built by the Release workflow, so installing needs no Rust
   on_macos do
     on_arm do
       resource "core" do

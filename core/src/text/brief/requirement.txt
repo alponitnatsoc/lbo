@@ -1,0 +1,2 @@
+  It may have been written for another process. Its scope, allowed files and validations apply.
+  Its process rules (sessions, subagents, commits, quota, tracking files) are replaced by this brief.

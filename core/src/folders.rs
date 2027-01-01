@@ -2,7 +2,7 @@
 //! board and work. Today both are the same path. Every path to a state file is made here.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::ledger::Runtime;
 
@@ -78,10 +78,4 @@ impl Folders {
 pub fn is_plain_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     !name.is_empty() && !name.starts_with(['.', '-']) && name.chars().all(plain)
-}
-
-/// The output of a git command in this folder; None when git fails.
-pub fn git(folder: &Path, args: &[&str]) -> Option<String> {
-    let answer = std::process::Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
-    answer.status.success().then(|| String::from_utf8_lossy(&answer.stdout).trim().to_string())
 }

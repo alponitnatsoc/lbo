@@ -119,14 +119,14 @@ kills() {
   local c d want done_first=0
   for c in "$@"; do
     "k_$c"; ok "${CMD[@]}"; want=$(picture)
-    for d in 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
+    for d in 0 0.002 0.005 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
       "k_$c"; set -m; "$L" "${CMD[@]}" > "$T/out" 2>&1 & pid=$!; set +m
       sleep "$d"; if kill -9 -- "-$pid" 2>/dev/null; then :; else done_first=$((done_first + 1)); fi; wait "$pid" 2>/dev/null || true
       "$L" "${CMD[@]}" > "$T/out" 2>&1 || true
       same "$want" "$(picture)" "$c killed after ${d}s, then run again"; clean_up_left "$c killed after ${d}s"
     done
   done
-  [ "$done_first" -lt $(($# * 8)) ] || fail "no command was killed in time"
+  [ "$done_first" -lt $(($# * 11)) ] || fail "no command was killed in time"
 }
 t_dead_lock() {   # what a killed command, also one of 0.8.1, leaves does not stop the next one
   working; sleep 0 & local gone=$!; wait
@@ -530,11 +530,10 @@ t_owner_language() {   # `ps` prints dates in the language of the shell; a live 
   LC_ALL=en_NZ.UTF-8 ok recover; is "$S/board.json" '.tasks[0].status == "IN_PROGRESS"'
 }
 t_requeue_stopped() {   # stopped after the git work and before the state is saved
-  local real=$LBO_CORE f
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\ncase "$1 $*" in "next "*--check*) ;; "next "*) exit 9 ;; esac\nexec "%s" "$@"\n' "$real" > "$T/stops"; chmod +x "$T/stops"
+  local f
   for f in tests/main_test.py src/a.x; do
-    parked "$f"; LBO_CORE=$T/stops; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; done; LBO_CORE=$real
+    # A folder where the new board is written first: the save fails, with the git work already done.
+    parked "$f"; mkdir "$S/board.json.tmp"; for _ in 1 2; do if "$L" next > "$T/out" 2>&1; then fail "a stopped next should fail"; fi; says "cannot write"; done; rmdir "$S/board.json.tmp"
     is "$S/backlog.json" '.items[0].status == "PENDING"'; is "$S/board.json" '.feature.id == ""'; ok next; says "ACTIVE R01"; kept "$T2" T2; ok wt _int; put "$S/wt/_int" src/c.x c more; ready; ok land ff
   done
 }
@@ -819,6 +818,24 @@ t_land_hooks() {
   two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops merged land squash one; no "git show $(git rev-parse HEAD)" land squash one; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; says "was interrupted"; ok close
   two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops moved land squash one; ok land; says "finished"; ok rollback R01; undone
   two_tasks; was=$(refs); git config tag.gpgSign true; git config gpg.program false; no "could not write the tag" land ff; same "$was" "$(refs)" "after a tag that failed"
+}
+t_land_keeps_swept() {   # a hook that puts an untracked file into a squash commit: refusing or taking back the commit keeps the file
+  two_tasks; ok backlog project '{"clean_repo":true}'; echo mine > CLAUDE.md; echo .env >> .git/info/exclude; echo key > .env
+  hook pre-commit "git add -A; git add -f .env; exit 1"; no "git refused the commit" land squash one
+  same "mine key" "$(cat CLAUDE.md 2>/dev/null) $(cat .env 2>/dev/null)" "the untracked files after a refused commit"
+  edit board.json '.feature.checks = ["make test"] | .feature.deferred = ["make test"]'; hook pre-commit "git add -A; git add -f .env"
+  no "a hook changed files" land squash one; same "mine key" "$(cat CLAUDE.md 2>/dev/null) $(cat .env 2>/dev/null)" "the untracked files after the commit was taken back"
+  same "?? CLAUDE.md" "$(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; same "mine key" "$(cat CLAUDE.md) $(cat .env)" "the files after landing"
+}
+t_rollback_keeps_swept() {   # a hook that put untracked files into a squash landing: rolling it back leaves them on disk, also when a rollback was stopped
+  local how at
+  for how in --reset revert; do for at in none undone; do
+    two_tasks; ok backlog project '{"clean_repo":true}'; echo mine > CLAUDE.md; printf '.env\nd ir/\n' >> .git/info/exclude; echo key > .env; mkdir -p "d ir/s"; echo é > "d ir/s/ñ x"
+    hook pre-commit "git add -A; git add -f .env 'd ir'"; ok land squash one; rm .git/hooks/pre-commit; same "" "$(git status --porcelain)" "the checkout after the landing"
+    [ $at = none ] || stops $at rollback R01 ${how#revert}
+    ok rollback R01 ${how#revert}; says "left on disk, untracked"; gone_from src/a.x; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'
+    same "mine key é" "$(cat CLAUDE.md .env "d ir/s/ñ x" | tr '\n' ' ' | sed 's/ $//')" "the swept files after rollback $how, stopped at $at"; same "?? CLAUDE.md" "$(git status --porcelain)" "the checkout"
+  done; done
 }
 t_land_refuses() {   # also without a stop: nothing to land, or nowhere to land it; no empty checkpoint is written
   two_tasks; git checkout -q --detach; no "no branch is checked out" land ff; git checkout -q main; git merge -q lbo/R01/integration; ok land ff; says "nothing to land; go on with: lbo.sh gate next"
@@ -1730,12 +1747,12 @@ no_alone() { local -x LBO_LOOP_SESSION=1; no "$@"; }   # in a session that lbo-l
 ok_alone() { local -x LBO_LOOP_SESSION=1; ok "$@"; }
 risky() { proving; ok feature check "$SLOW"; ok backlog set R01 '{"data_risk":"none"}'; }   # R01 with a second, slow check that may wait
 landed_early() { risky; way "$1"; ok feature defer 2 "only texts changed"; ok exec check-1 "$CHECK"; lands PARTIAL; }   # R01 has landed without it
-listed() {   # $1 = yes or no, $2 = text: do status and report have it, in the Rust and in the shell version?
-  local x c has
-  for x in "$LBO_CORE" ""; do for c in status report; do
-    checks=$((checks + 1)); LBO_CORE=$x "$L" $c > "$T/out" 2>&1 || true; has=no; ! grep -qF -- "$2" "$T/out" || has=yes
-    [ $has = "$1" ] || fail "$c (${x:-shell version}) has '$2': $has, not $1"
-  done; done
+listed() {   # $1 = yes or no, $2 = text: do status and report have it?
+  local c has
+  for c in status report; do
+    checks=$((checks + 1)); "$L" $c > "$T/out" 2>&1 || true; has=no; ! grep -qF -- "$2" "$T/out" || has=yes
+    [ $has = "$1" ] || fail "$c has '$2': $has, not $1"
+  done
 }
 full_run() {   # the full run as its brief says it; $1 = what the check must end with
   local f cmd rc=0; f=$("$L" brief full verifier 2> "$T/out") || { fail "brief full verifier"; return; }; ok start full verifier
@@ -1853,7 +1870,7 @@ t_deferred_run_end() {   # an unattended run does not end before the full run, a
 }
 t_full_beside() {   # called from the checkout, the full run works in its own folder; a check that hangs there is seen
   landed_early ff; ok brief full verifier; ok start full verifier; ok exec y 'pwd -P'; says "running in $S/full"
-  ok exec bg true; ( cd "$S/full" && exec "$L" exec long 'sleep 3' ) > /dev/null & sleep 1; no "still running in full" finish full verifier DONE; ok stale 0; says "CHECKING full/verifier"; LBO_CORE="" ok stale 0; says "CHECKING full/verifier"; wait; ok finish full verifier DONE
+  ok exec bg true; ( cd "$S/full" && exec "$L" exec long 'sleep 3' ) > /dev/null & sleep 1; no "still running in full" finish full verifier DONE; ok stale 0; says "CHECKING full/verifier"; wait; ok finish full verifier DONE
 }
 t_unattended_yes() {   # a session of the loop, or one that goes on as an unattended run, cannot say yes as the person
   proving; no_alone "cannot record a yes as --by person" decide --by person R01-files q APPROVE w; no_alone "cannot record a yes as --by owner" decide --by owner R01-files q APPROVE w

@@ -58,7 +58,7 @@ export PATH=$T/bin:$PATH
 CARGO_FAIL=build run 1.2.3 && fail "a build that fails on the Mac should stop it"
 grep -q '^check smoke' "$LOG" && fail "the smoke test ran before the program was built"
 for n in smoke core writers controller driver onboarding runtime config-upgrade terminal state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
-for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers controller driver onboarding runtime config-upgrade terminal state; do   # the last run got to the last check
+for n in "cargo build" smoke "cargo test" "cargo clippy" core writers controller driver onboarding runtime config-upgrade terminal state; do   # the last run got to the last check
   grep -qx "check $n" "$LOG" || fail "the release does not run: $n"
 done
 

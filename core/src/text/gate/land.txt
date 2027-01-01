@@ -1,0 +1,2 @@
+  do: what is listed as missing, if anything; then land mode '{land}':
+      manual: report lbo/{fid}/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash "{fid}: <title>"

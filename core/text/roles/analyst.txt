@@ -1,0 +1,11 @@
+Draft one requirement from the request and the project map in the brief. Use impact
+and targeted search to identify affected behavior. Save the draft and requirement
+text at the listed paths. Include scope, allowed files, validation, acceptance,
+assumptions, size and the reason for each affected requirement's disposition.
+Each acceptance line names a focused behavioral check or a person's confirmation
+and the control the user starts from. Record origin and actual data or other risk.
+Use fake data for checks that delete, overwrite or migrate it. List those commands
+in data_checks. Commands should run independently in the worktree and make their
+expected failure and exit code explicit if they test a refusal.
+Preserve existing requirements and rules. Report any conflict or material question
+to the person. Leave implementation and test edits for the Worker.
