@@ -2058,6 +2058,32 @@ t_graph_empty() {   # an empty answer of the graph says that it proves nothing, 
   ANSWER=""; ok g callers f; no_says "proves nothing"; proving; ok brief T1; ! grep -q cheaper "$(cat "$T/out")" || fail "the brief should not call the graph cheaper"
 }
 
+# ---- proof you can trust: nobody approves their own work, and each rule fails on 0.12.0 --------------
+t_trust_failed_check() {   # only the person's yes lets a failed check land
+  proving false; way ff; no "" exec check-1 false; ok decide --check false R01-checks "land with it?" APPROVE "it failed before"; no "only the person's own yes counts" land ff
+  ok start R01-checks decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-checks.md"; ok finish R01-checks decider DONE; no "only the person's own yes counts" land ff
+  no_alone "cannot approve R01-checks itself" decide --check false R01-checks q APPROVE w; no_alone "cannot approve R01-checks itself" decide --by decider --check false R01-checks q APPROVE w
+  ok decide --by person --check false R01-checks "land with it?" APPROVE "it failed before"; ok land ff
+}
+t_trust_changed_test() {   # a weakened test needs a yes of somebody else than the one who changed it
+  proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
+  no_alone "cannot approve R01-testdiff itself" decide R01-testdiff q APPROVE w; no_alone "cannot approve R01-testdiff itself" decide --by decider R01-testdiff q APPROVE w
+  ok decide --by decider R01-testdiff q APPROVE w; no "tests/a_test.sh: assert one" land ff   # a typed name is no Decider
+  ok_alone decide R01-testdiff q "PARK" w; ok start R01-testdiff decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"
+  no_alone "waits for the person's own answer" finish R01-testdiff decider DONE; ok finish R01-testdiff decider DONE; ok land ff; says "approved in your name, not by you: R01-testdiff, by decider"
+}
+t_trust_switched_off() {   # an early exit or a skip in a test that was there is asked about; one that was there already, or in a new test, is not
+  local line
+  for line in 'exit 0' '  exit 0;' 'sys.exit(0)' '@pytest.mark.skip' 'it.skip("x", () => {' 'xit("x", () => {' 'make all || true' 'set +e' '#[ignore]' 'return'; do
+    proving; put "$I" tests/a_test.sh "$(printf '%s\nsetup 1\nassert one\nsleep 1' "$line")" off; ok exec check-1 "$CHECK"; no "tests/a_test.sh: added: $(echo "$line" | sed 's/^ *//')" land ff; says "R01-testdiff"
+  done
+  for line in '# exit 0 would hide it' 'exit 1' 'exit 01' 'return 1' 'retest.skipped = 3' 'check_exit 0'; do
+    proving; put "$I" tests/a_test.sh "$(printf '%s\nsetup 1\nassert one\nsleep 1' "$line")" on; ok testdiff all; says none; no_says "added:"
+  done
+  proving; put "$I" tests/new_test.sh 'exit 0' new; ok testdiff all
+  fresh; mkdir tests; printf 'one\nexit 0\n' > tests/a_test.sh; git add .; git commit -qm t; ok backlog import "$ITEMS"; ok next R01; ok wt _int; put "$S/wt/_int" tests/a_test.sh "$(printf 'exit 0\none')" moved; ok testdiff all
+}
+
 # ---- run them ------------------------------------------------------------------------------------
 # These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
 ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"

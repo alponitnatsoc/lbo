@@ -1,5 +1,5 @@
-//! `lbo testdiff [task|_int|all]`: assertions and tests that existed before and were changed or removed. Added tests are
-//! not listed. Those already in place when decision <feature>-testdiff said APPROVE are not asked about again. Other
+//! `lbo testdiff [task|_int|all]`: assertions and tests that existed before and were changed or removed, and early exits or
+//! skips added to a test file that existed. Added tests are not listed. Those already in place when decision <feature>-testdiff said APPROVE are not asked about again. Other
 //! changed lines of a test (waits, setup) are listed too, but need no yes. Lines are bytes, compared as in the C locale.
 
 use std::collections::HashMap;
@@ -90,7 +90,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
         out.raw("\n");
     }
     out.say(format!(
-        "TEST CHANGES: {} line(s) removed or changed in existing assertions or tests; the person must approve them (record it as decision {}-testdiff, beginning APPROVE)",
+        "TEST CHANGES: {} line(s) removed, changed or switched off in existing assertions or tests; the person must approve them (record it as decision {}-testdiff, beginning APPROVE)",
         asked.len(),
         work.id
     ));
@@ -155,6 +155,7 @@ fn removed(diff: &[u8], show: impl Fn(&[u8]) -> Bytes) -> Vec<Bytes> {
     let (mut minus, mut plus, mut at) = (0i64, 0i64, 0i64);
     let mut gone: Vec<(Bytes, Bytes, bool)> = Vec::new();
     let mut added: HashMap<(Bytes, Bytes), usize> = HashMap::new();
+    let mut off: Vec<(Bytes, Bytes)> = Vec::new();
     for line in records(diff) {
         if minus > 0 && line.starts_with(b"-") {
             minus -= 1;
@@ -167,7 +168,11 @@ fn removed(diff: &[u8], show: impl Fn(&[u8]) -> Bytes) -> Vec<Bytes> {
         } else if plus > 0 && line.starts_with(b"+") {
             plus -= 1;
             if test {
-                *added.entry((file.clone(), trimmed(line.get(1..).unwrap_or_default()).to_vec())).or_default() += 1;
+                let text = trimmed(line.get(1..).unwrap_or_default());
+                *added.entry((file.clone(), text.to_vec())).or_default() += 1;
+                if switches_off(&text.to_ascii_lowercase()) {
+                    off.push((file.clone(), text.to_vec()));
+                }
             }
         } else if line.starts_with(b"--- ") {
             let name = line.get(6..).unwrap_or_default();
@@ -184,6 +189,18 @@ fn removed(diff: &[u8], show: impl Fn(&[u8]) -> Bytes) -> Vec<Bytes> {
             plus = side(fields.next()).1;
         }
     }
+    // One that was there already, and only moved, switches nothing off now.
+    let mut before: HashMap<(Bytes, Bytes), usize> = HashMap::new();
+    for (file, text, _) in &gone {
+        *before.entry((file.clone(), trimmed(text).to_vec())).or_default() += 1;
+    }
+    off.retain(|line| match before.get_mut(line) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            false
+        }
+        _ => true,
+    });
     let mut out = Vec::new();
     for (file, text, marked) in gone {
         if let Some(count) = added.get_mut(&(file.clone(), trimmed(&text).to_vec())).filter(|count| **count > 0) {
@@ -196,10 +213,33 @@ fn removed(diff: &[u8], show: impl Fn(&[u8]) -> Bytes) -> Vec<Bytes> {
         line.extend(text);
         out.push(line);
     }
+    for (file, text) in off {
+        out.push([&b"! "[..], &file, b": added: ", &text].concat());
+    }
     out
 }
 
-fn is_test_file(path: &[u8]) -> bool {
+/// `x` is in lower case, without blanks around it: it ends a test early, skips one or hides its failure.
+fn switches_off(x: &[u8]) -> bool {
+    if [&b"//"[..], b"/*", b"* ", b"# "].iter().any(|p| x.starts_with(p)) {
+        return false;
+    }
+    let anywhere = [
+        &b"exit(0)"[..], b".skip(", b".skip ", b".only(", b".todo(", b"|| true", b"|| :", b"set +e", b"@skip", b"mark.skip", b"mark.xfail",
+        b"#[ignore", b"[ignore", b"@disabled", b"@ignore", b"xctskip", b"skiptest", b"skipif", b"expectedfailure",
+    ];
+    if matches!(x, b"exit" | b"exit;" | b"return" | b"return;") || anywhere.iter().any(|part| has(x, part)) {
+        return true;
+    }
+    suffixes(x).any(|(at, rest)| {
+        let bounded = at.checked_sub(1).and_then(|i| x.get(i)).is_none_or(|c| !word_byte(*c) && *c != b'.');
+        bounded
+            && (rest.strip_prefix(b"exit 0").is_some_and(|after| after.first().is_none_or(|c| !word_byte(*c)))
+                || [&b"xit("[..], b"t.skip", b"xtest(", b"xdescribe(", b"fit(", b"fdescribe("].iter().any(|word| rest.starts_with(word)))
+    })
+}
+
+pub fn is_test_file(path: &[u8]) -> bool {
     let mut parts: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
     let name = parts.pop().unwrap_or_default();
     parts.iter().any(|part| matches!(*part, b"test" | b"tests" | b"spec" | b"specs" | b"__tests__")) || has(name, b"test") || has(name, b"spec")

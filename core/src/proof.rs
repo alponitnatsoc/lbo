@@ -446,7 +446,8 @@ impl Repo<'_> {
         failed.map(|check| check.check).collect()
     }
 
-    /// One named check that failed on the reviewed content, with a yes for that. `failed` is what `passed` said.
+    /// One named check that failed on the reviewed content, with the person's own yes for that: no model approves a failed
+    /// check. `failed` is what `passed` said.
     pub fn baseline_approved(&self, check: &Check, tip: &str, failed: bool) -> bool {
         if !failed {
             return false;
@@ -458,7 +459,7 @@ impl Repo<'_> {
         let yes = field(last, "check") == check.check
             && field(last, "limit") == "none"
             && is_approve(field(last, "decision"))
-            && (!check.data || field(last, "by") == "person");
+            && field(last, "by") == "person";
         let approved = field(last, "tip");
         if !yes || approved.is_empty() {
             return false;
@@ -562,7 +563,7 @@ impl Repo<'_> {
         }
         text.push_str("  Run the remaining checks: lbo.sh verify");
         if red {
-            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before {fid} too: ask the person\n  (unattended: the Decider, with the id {fid}-checks), then: lbo.sh decide --by person {fid}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"\n  For a check that protects data only the person's own yes counts", fid = self.fid));
+            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before {fid} too: ask the person,\n  then: lbo.sh decide --by person --check \"<exact command>\" {fid}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"\n  For a failed check only the person's own yes counts (unattended: lbo.sh park)", fid = self.fid));
         }
         Ok(Some(text))
     }

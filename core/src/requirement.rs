@@ -228,7 +228,7 @@ fn defer(folders: &Folders, args: &Args, board: &mut Board, id: &str, wanted: &s
     if failed.contains(&check) {
         return refuse(format!(
             "this check has FAILED on the content that is there now, so it cannot wait: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails \
-             in it failed before {id} too: ask the person (unattended: the Decider, with the id {id}-checks), then: lbo.sh decide --by person {id}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
+             in it failed before {id} too: ask the person, whose own yes is the only one that counts (unattended: lbo.sh park), then: lbo.sh decide --by person {id}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
         ));
     }
     if is_diffcheck(&check) {

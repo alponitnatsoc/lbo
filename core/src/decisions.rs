@@ -45,6 +45,16 @@ fn line_named(backlog: &Backlog, id: &str) -> Option<String> {
     })
 }
 
+/// What nobody may approve for their own work: a failed check, a changed test, a check that never failed on the old code, and
+/// a review that did not pass.
+const NOT_FOR_ONESELF: [&str; 4] = ["-checks", "-testdiff", "-red", "-review"];
+
+/// A yes of somebody other than the one who did the work: the person, or a Decider that ran (its answer comes from its
+/// file). A typed `--by decider` is the orchestrator's own word.
+pub fn is_separate(yes: &Decision) -> bool {
+    yes.is_by_person() || (yes.by.as_deref() == Some("decider") && yes.file.is_some())
+}
+
 /// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place, and what
 /// they have answered is not decided again.
 fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Result<(), Failure> {
@@ -73,6 +83,20 @@ fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Re
     Ok(())
 }
 
+/// An unattended session does not approve its own work, whoever it names.
+fn refuse_for_oneself(args: &Args, entry: &Decision) -> Result<(), Failure> {
+    let id = entry.id.as_deref().unwrap_or_default();
+    if args.option("unattended").is_none() || !entry.is_yes() || is_separate(entry) || !NOT_FOR_ONESELF.iter().any(|end| id.ends_with(end)) {
+        return Ok(());
+    }
+    let way = if id.ends_with("-checks") {
+        "Nobody but the person can approve a failed check: fix it (Diagnostician, then a fix task), or: lbo.sh park \"<reason>\"".to_string()
+    } else {
+        format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh brief {id} decider, lbo.sh start {id} decider, dispatch, lbo.sh finish {id} decider DONE, which records its answer")
+    };
+    Err(Failure::new(1, format!("the session that did the work cannot approve {id} itself. {way}{}", args.way_out())))
+}
+
 pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
     let (id, question, decision, why, limit) = match words.as_slice() {
@@ -92,6 +116,7 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     entry.why = Some(why.to_string());
     entry.limit = Some(if limit.is_empty() { "none" } else { limit }.to_string());
     refuse_in_their_place(folders, args, &entry)?;
+    refuse_for_oneself(args, &entry)?;
     if let Some(check) = args.option("check").filter(|_| entry.is_yes()) {
         entry.other.insert("check".to_string(), Value::String(check.to_string()));
     }
@@ -110,7 +135,7 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     })) {
         entry.other.insert("criterion".to_string(), json!(line));
     }
-    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
+    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff", "-red", "-review"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
     if entry.is_by_person() && !entry.is_yes() && !entry.waits_for_person() && needs_a_yes {
         settled.push_str("  counts as a no: a yes begins with APPROVE\n");
     }
