@@ -1,16 +1,144 @@
 //! Running git. A folder of `.` is the current one.
+//!
+//! What lbo-loop itself runs outside a session's sandbox is guarded (`guard_driver`): a session could have written the
+//! repository's hooks, its settings or the `.git` file of a worktree, and none of them may start a program there.
 
-use std::path::Path;
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 
 use crate::Failure;
 use crate::process;
 
+/// In the environment of what the driver starts, except a session: the git folder that all of its git has to use.
+pub const DRIVER: &str = "LBO_DRIVER_GIT";
+
+static PINNED: OnceLock<PathBuf> = OnceLock::new();
+
+thread_local! {
+    static QUIET: Cell<usize> = const { Cell::new(0) };
+}
+
+/// From now on this process, and the lbo commands it starts, run no hook and no program that the repository's settings
+/// name, and use no other git folder than this one.
+pub fn guard_driver(common: &Path) {
+    let _ = PINNED.set(fs::canonicalize(common).unwrap_or_else(|_| common.to_path_buf()));
+}
+
+pub fn pinned() -> Option<PathBuf> {
+    PINNED.get().cloned().or_else(|| std::env::var_os(DRIVER).filter(|folder| !folder.is_empty()).map(PathBuf::from))
+}
+
+/// While this lives, git starts nothing that a repository's settings name: for a clone that a session made.
+pub struct Quiet;
+
+pub fn quiet() -> Quiet {
+    QUIET.with(|count| count.set(count.get() + 1));
+    Quiet
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.with(|count| count.set(count.get().saturating_sub(1)));
+    }
+}
+
 /// `git -C <folder> <args>`, to set up further.
 pub fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = process::command("git");
+    let pinned = pinned();
+    if pinned.as_ref().is_some_and(|common| git_folder(folder).is_none_or(|(_, its)| its != *common)) {
+        // Somebody made this folder lead to another repository: git says that it is none.
+        command.arg("--git-dir=/dev/null").args(args);
+        return command;
+    }
+    if pinned.is_some() || QUIET.with(Cell::get) > 0 {
+        silence(folder, &mut command);
+    }
     command.arg("-C").arg(folder).args(args);
     command
+}
+
+/// The git folder of the checkout around `folder`, and the one it shares with its other worktrees, from the files alone.
+pub fn git_folder(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let folder = fs::canonicalize(folder).ok()?;
+    let top = folder.ancestors().find(|parent| parent.join(".git").symlink_metadata().is_ok())?;
+    let at = top.join(".git");
+    let own = if at.is_dir() {
+        fs::canonicalize(at).ok()?
+    } else {
+        let text = fs::read_to_string(&at).ok()?;
+        fs::canonicalize(top.join(text.strip_prefix("gitdir: ")?.trim_end_matches(['\n', '\r']))).ok()?
+    };
+    let common = match fs::read_to_string(own.join("commondir")) {
+        Ok(text) => fs::canonicalize(own.join(text.trim_end_matches(['\n', '\r']))).ok()?,
+        Err(_) => own.clone(),
+    };
+    Some((own, common))
+}
+
+/// Settings of a repository or a worktree that name a program, each with the value that starts none.
+fn neutral(name: &str) -> Option<&'static str> {
+    let (section, last) = (name.split('.').next().unwrap_or_default(), name.rsplit('.').next().unwrap_or_default());
+    match (section, last) {
+        ("filter", "clean" | "smudge" | "process") | ("diff", "command" | "textconv" | "external") | ("credential", "helper") => Some(""),
+        ("filter", "required") => Some("false"),
+        ("merge", "driver") => Some("false"), // a conflict, not a merge that leaves one side out
+        ("hook", _) => Some("false"),
+        ("pager", _) => Some("false"),
+        ("submodule", "update") => Some("none"),
+        ("lfs", "path" | "args" | "clean" | "smudge" | "standalonetransferagent") => Some(""),
+        ("gpg", "program" | "defaultkeycommand") => Some("false"),
+        ("log", "showsignature") => Some("false"),
+        _ => None,
+    }
+}
+
+/// The names of the settings in the repository's own files, and the worktree's. Git runs nothing to list them.
+fn own_settings(folder: &Path) -> Vec<String> {
+    let mut list = process::command("git");
+    list.arg("-C").arg(folder).args(["config", "--list", "--name-only", "--show-scope", "-z"]);
+    let text = list.stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+    let words: Vec<String> = text.split(|byte| *byte == 0).map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+    words.chunks(2).filter_map(|pair| match pair {
+        [scope, name] if matches!(scope.as_str(), "local" | "worktree") => Some(name.clone()),
+        _ => None,
+    }).collect()
+}
+
+/// The filter programs that the repository's own settings name: a checkout without them would have other content.
+pub fn own_filters(folder: &Path) -> Vec<String> {
+    let mut found: Vec<String> = own_settings(folder).into_iter().filter(|name| name.starts_with("filter.") && neutral(name) == Some("")).collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn silence(folder: &Path, command: &mut Command) {
+    let mut set: Vec<(String, &str)> = [
+        ("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("core.sshCommand", "false"), ("core.gitProxy", ""), ("core.askPass", ""), ("core.pager", "cat"),
+        ("core.editor", "false"), ("sequence.editor", "false"), ("core.alternateRefsCommand", "false"), ("commit.gpgSign", "false"), ("tag.gpgSign", "false"), ("log.showSignature", "false"),
+    ].map(|(name, value)| (name.to_string(), value)).to_vec();
+    for name in own_settings(folder) {
+        if name.starts_with("hook.") {
+            // a hook of its own has a command, and is off with this
+            let hook = name.rsplit_once('.').map_or(name.as_str(), |(hook, _)| hook);
+            set.push((format!("{hook}.enabled"), "false"));
+        } else if let Some(value) = neutral(&name) {
+            set.push((name, value));
+        }
+    }
+    // Variables, not `-c`: a name can have a `=`, and git hands them to what it does in submodules.
+    let had: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok()).unwrap_or(0);
+    for (at, (name, value)) in set.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{}", had + at), name).env(format!("GIT_CONFIG_VALUE_{}", had + at), OsString::from(*value));
+    }
+    command.env("GIT_CONFIG_COUNT", (had + set.len()).to_string());
+    // No transport, so none that is a command; and a missing object is missing.
+    command.env("GIT_ALLOW_PROTOCOL", "none").env("GIT_NO_LAZY_FETCH", "1").env("GIT_TERMINAL_PROMPT", "0");
 }
 
 /// Standard output, without the line ends after it; None when git fails. Its messages are not shown.

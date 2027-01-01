@@ -167,10 +167,21 @@ examples such as `.env.example` are not.
 
 A Claude loop session is started with settings of its own (`--settings`): its tools can't read the same credential files or the
 project's env files, and Claude Code's sandbox is on, so no command or script it runs can read them either. A command can't leave the
-sandbox, and the session doesn't start when the sandbox can't. It writes in its folder, lbo's state, the git folder and a temporary
-folder, and has no network. The deny rules of the repository's own `.claude/settings.json` still apply; its hooks, allow rules and other
+sandbox, and the session doesn't start when the sandbox can't. It writes in its folder, the project (to land), lbo's state, the git folder and a
+temporary folder, and has no network. It can't write git hooks, git settings, or the files in the project that start programs later, such as
+`.claude/settings.json` and `.vscode`. The deny rules of the repository's own `.claude/settings.json` still apply; its hooks, allow rules and other
 settings still don't load.
 
-**Known limits of the Claude sandbox (tried on Claude Code with made-up files).** `git worktree add` fails inside it, because it keeps
-`.git/worktrees` read-only, so a Claude loop session can't make its checkout yet: this waits for a decision. `.env.example` next to a `.env`
-can be read by a command, not by the Read tool. On Linux the sandbox needs its own packages, or the session doesn't start.
+**One worktree for a Claude session.** The sandbox lets a session commit only in the worktree it starts in, and make, move or remove none.
+Before each Claude session `lbo-loop` makes or repairs the integration worktree (`wt/_int` in the project's state folder) and starts the
+session there. Tasks run one at a time in it, agents too. Work that an earlier session had in other worktrees comes along; when it conflicts,
+it stays on a branch under `lbo-old/` and the task's brief says so. Files that are saved nowhere else go to a branch under `lbo-old/kept/`.
+Checks on other code (`verify` on the old code, `batch`, `try`) run in clones in the state folder. Codex sessions and sessions with you keep
+one worktree per task.
+
+Git that `lbo-loop` itself runs on what a session could write starts no hooks and no programs named in the repository's own git settings.
+
+**Known limits of a Claude loop.** It doesn't start in a repository without a commit, in a linked worktree, or when the repository's own git
+settings name a filter program (move that one to your global git settings). Git can't work with a file that is in git and that the
+session may not read, such as a committed `.env`, so its checks on other code fail. `.env.example` next to a `.env` can be read by a command, not
+by the Read tool. On Linux the sandbox needs its own packages, or the session doesn't start.

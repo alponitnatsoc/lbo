@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 use crate::cmd::review;
 use crate::folders::Folders;
 use crate::model::Decision;
-use crate::context::{Ctx, cksum};
+use crate::context::{Ctx, Project, cksum};
 use crate::out::Out;
-use crate::{Failure, cmd, config, git, looks, model, owner, process, rules, runtime, secrets, sys};
+use crate::{Failure, cmd, config, git, lock, looks, model, one_worktree, owner, process, rules, runtime, secrets, sys};
 
 /// The run ends with this exit code; what had to be said has been said.
 struct Quit(u8);
@@ -92,6 +92,8 @@ struct Driver<'a> {
     setup: Setup,
     /// Where the next session starts, when not in the project: a second look starts in an empty folder.
     session_dir: Option<PathBuf>,
+    /// The session of this turn works in the integration worktree alone (`one_worktree`).
+    one_worktree: bool,
     /// LBO_NOW for what this run starts, once the clock of the tests has been asked.
     now_given: Option<String>,
     known: BTreeMap<String, Known>,
@@ -265,6 +267,11 @@ fn claude_permissions(here: &Path) -> Result<(), String> {
     if let Some(excluded) = excluded_commands() {
         return Err(excluded);
     }
+    // The sandbox opens the git data of the folder that the session starts in, and the project's own: not that of a third.
+    let top = git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default();
+    if git::git_folder(Path::new(&top)).is_some_and(|(own, common)| own != common) {
+        return Err(format!("loop: {top} is a linked worktree. A Claude session in its sandbox could not land work there: start lbo-loop in the main checkout"));
+    }
     let missing: Vec<String> = [here.join("lbo.sh"), config.join("skills/lbo/scripts/lbo.sh")]
         .iter()
         .filter(|script| script.exists())
@@ -352,18 +359,14 @@ impl<'a> Driver<'a> {
         }
         // Nobody watches a loop session, so nothing from outside may reach it. The repository's own settings could start
         // programs (hooks, a key helper, a status line) and allow commands; only the person's count.
-        let mut claude_closed: Vec<String> = ["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch"].map(str::to_string).to_vec();
-        // Nor may it read what programs sign in with, or the project's env files, with a tool or through a command; the
-        // repository's deny rules still count.
-        let root = fs::canonicalize(git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default()).unwrap_or_default();
-        let home = ctx.home.display().to_string();
-        let mut closed_settings = vec!["--settings".to_string(), guard::claude_settings(&root, &[&home, &git_dir])];
+        let mut claude_closed: Vec<String> = ["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch", "EnterWorktree"].map(str::to_string).to_vec();
+        // From here on git runs nothing that a session could have left in the repository.
+        git::guard_driver(Path::new(&git_dir));
         // Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
         let skill = fs::canonicalize(here.join("..")).unwrap_or_default().display().to_string();
         if git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default() != skill {
             claude_closed.push(format!("Edit(/{skill}/**)"));
         }
-        claude_closed.append(&mut closed_settings);
         let timeout = match env("LBO_TIMEOUT_S") {
             Some(text) => text.parse().unwrap_or(i64::MAX),
             None => (given(&settings, "/iteration_timeout_min").and_then(Value::as_f64).unwrap_or(90.0) * 60.0) as i64,
@@ -377,6 +380,7 @@ impl<'a> Driver<'a> {
             out,
             setup,
             session_dir: None,
+            one_worktree: false,
             now_given: None,
             known: BTreeMap::new(),
             runtime: first,
@@ -557,9 +561,15 @@ impl<'a> Driver<'a> {
             if self.runtime == "claude" && let Some(excluded) = excluded_commands() {
                 return fail(2, excluded);
             }
+            if self.runtime == "claude" && env("LBO_CMD").is_none() {
+                self.session_dir = Some(self.integration_worktree()?);
+                self.one_worktree = true;
+            }
             i += 1;
             let before = self.progress()?;
-            let rc = self.run_turn(self.session_command(), &self.runtime.clone(), None)?;
+            let rc = self.run_turn(self.session_command(), &self.runtime.clone(), None);
+            (self.session_dir, self.one_worktree) = (None, false);
+            let rc = rc?;
             turn::ask(&self.setup.state, &self.here, self.out);
             self.still_read()?;
             match self.loop_status().as_str() {
@@ -603,6 +613,24 @@ impl<'a> Driver<'a> {
             }
         }
         fail(1, format!("loop: reached {} iterations", self.setup.max))
+    }
+
+    fn project(&self) -> Step<Project> {
+        let root = self.ctx.root().map_err(|_| Quit(2))?;
+        Ok(Project { root, state: self.setup.state.clone() })
+    }
+
+    /// Claude's sandbox lets a session commit only in the worktree it starts in, so that one is made and repaired here.
+    fn integration_worktree(&mut self) -> Step<PathBuf> {
+        let project = self.project()?;
+        let held = lock::count();
+        let mut said = Out::collect();
+        let made = lock::state(&self.ctx.home).and_then(|()| one_worktree::prepare(self.ctx, &project, &mut said));
+        lock::release_since(held);
+        for line in said.take().lines() {
+            self.say(format!("loop: {line}"))?;
+        }
+        made.or_else(|failure| fail(1, format!("loop: cannot prepare the worktree of the session: {}", failure.message)))
     }
 
     fn say(&mut self, line: impl AsRef<str>) -> Step {
@@ -1068,7 +1096,7 @@ impl<'a> Driver<'a> {
         let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
         let range = format!("{base}...{}", asked.tip.as_deref().unwrap_or_default());
         let Ok(root) = self.ctx.root() else { return };
-        let change = git::command(&root, &["diff", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+        let change = git::command(&root, &["diff", "--no-ext-diff", "--no-textconv", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
         let _ = fs::write(looks::change_file(&self.setup.state, asked.id.as_deref().unwrap_or_default()), secrets::hide(&String::from_utf8_lossy(&change)).as_ref());
     }
 
@@ -1140,7 +1168,8 @@ impl<'a> Driver<'a> {
     /// The command of one session.
     fn session_command(&self) -> Vec<String> {
         let setup = &self.setup;
-        let rules = rules::for_new_session(self.ctx, &setup.state, setup.autonomy == "decide");
+        let start = self.session_dir.as_deref().filter(|_| self.one_worktree);
+        let rules = rules::for_new_session(self.ctx, &setup.state, setup.autonomy == "decide", start);
         // Claude Code reads its prompt as the skill's command, and may not hand on the lines after the first.
         let prompt = if self.runtime == "claude" && env("LBO_CMD").is_none() { setup.prompt.clone() } else { format!("{}\n\n{rules}", setup.prompt) };
         if let Some(mut words) = turn::words_of("LBO_CMD") {
@@ -1154,6 +1183,12 @@ impl<'a> Driver<'a> {
             let mut command = words(&["claude", "-p", &prompt, "--append-system-prompt", &rules, "--add-dir", &home]);
             command.extend(flags("LBO_CLAUDE_FLAGS", "--model sonnet --effort medium --permission-mode acceptEdits"));
             command.extend(setup.claude_closed.iter().cloned());
+            // Nor may it read what programs sign in with, or the project's env files, with a tool or through a command;
+            // the repository's deny rules still count.
+            let root = fs::canonicalize(self.ctx.root().unwrap_or_default()).unwrap_or_default();
+            let settings = guard::claude_settings(&root, start.unwrap_or(&root), &setup.git_dir, &[&home]);
+            // It reads the project from a folder outside it, which Claude would ask about. What is denied stays denied.
+            command.extend(["--allowedTools".to_string(), format!("Read(/{}/**)", root.display()), "--settings".to_string(), settings]);
             command
         } else {
             let mut command = words(&["codex", "exec", "--add-dir", &home, "--add-dir", &setup.git_dir]);
@@ -1184,6 +1219,11 @@ impl<'a> Driver<'a> {
             Some(folder) => command.env("LBO_SESSION_DIR", folder),
             None => command.env_remove("LBO_SESSION_DIR"),
         };
+        if self.one_worktree {
+            command.env(one_worktree::MARK, "1");
+        } else {
+            command.env_remove(one_worktree::MARK);
+        }
         for name in self.left_out() {
             command.env_remove(name);
         }
@@ -1268,6 +1308,13 @@ impl<'a> Driver<'a> {
         let _ = fs::remove_file(&marker);
         if !marked.began {
             return;
+        }
+        if let Ok(project) = self.project() {
+            let held = lock::count();
+            if lock::state(&self.ctx.home).is_ok() {
+                one_worktree::put_away_if_unused(self.ctx, &project);
+            }
+            lock::release_since(held);
         }
         for (args, nothing) in [(&["deferred"][..], "nothing is deferred"), (&["decisions", "open"][..], "no decisions")] {
             let said = self.lbo_says(args);

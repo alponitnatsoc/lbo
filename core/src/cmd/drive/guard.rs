@@ -24,6 +24,12 @@ const ENV_NAMES: [&str; 8] = [".env", ".env.local", ".env.*.local", ".env.develo
 /// The ends of a `.env.<x>` name that show an example without values, which a session may read.
 const EXAMPLES: [&str; 6] = ["example", "sample", "template", "dist", "defaults", "schema"];
 
+/// Files of a project that programs of the person read and act on. Claude Code keeps a session from these in the folder
+/// it starts in; the project is another one.
+const START_LATER: [&str; 9] = [
+    ".claude/settings.json", ".claude/settings.local.json", ".claude/commands", ".claude/agents", ".claude/skills", ".claude/hooks", ".mcp.json", ".vscode", ".idea",
+];
+
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
@@ -64,20 +70,38 @@ fn files_named(root: &Path, wanted: fn(&str) -> bool) -> Vec<PathBuf> {
     found
 }
 
+/// Claude's tools whose rules name files. In other rules a `/` begins a command, and stays as it is.
+const FILE_TOOLS: [&str; 7] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"];
+
+/// A rule of the repository for each of these folders: the project, and the worktree that the session starts in.
+fn in_folders(rule: &str, folders: &[&Path]) -> Vec<String> {
+    let parts = rule.split_once('(').and_then(|(tool, rest)| Some((tool, rest.strip_suffix(')')?)));
+    let Some((tool, path)) = parts.filter(|(tool, path)| FILE_TOOLS.contains(tool) && !path.is_empty()) else { return vec![rule.to_string()] };
+    if path.starts_with("//") || path.starts_with("~/") {
+        return vec![rule.to_string()];
+    }
+    // `/x` is from the folder of the settings, `x` and `./x` from where the session is; a bare name is one at any depth.
+    let from_top = path.strip_prefix('/').or_else(|| path.strip_prefix("./"));
+    let below = from_top.map_or_else(|| if path.contains('/') { path.to_string() } else { format!("**/{path}") }, str::to_string);
+    let mut rules: Vec<String> = folders.iter().map(|folder| format!("{tool}(/{}/{below})", folder.display())).collect();
+    if !path.starts_with('/') {
+        rules.push(rule.to_string());
+    }
+    rules
+}
+
 /// The deny rules of the repository's own Claude settings: they apply in a loop session too, where the rest of those
-/// files (hooks, allow rules, other settings) does not load. A path from the settings' folder becomes an absolute one.
-pub fn repo_denies(root: &Path) -> Vec<String> {
+/// files (hooks, allow rules, other settings) does not load. A path in them becomes an absolute one in each folder.
+pub fn repo_denies(root: &Path, folders: &[&Path]) -> Vec<String> {
     let mut rules = Vec::new();
     for name in ["settings.json", "settings.local.json"] {
         let text = std::fs::read_to_string(root.join(".claude").join(name)).unwrap_or_default();
         let value: Value = serde_json::from_str(&text).unwrap_or_default();
         for rule in value.pointer("/permissions/deny").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            let rule = match rule.split_once("(/") {
-                Some((tool, rest)) if !rest.starts_with('/') => format!("{tool}(/{}/{rest}", root.display()),
-                _ => rule.to_string(),
-            };
-            if !rules.contains(&rule) {
-                rules.push(rule);
+            for rule in in_folders(rule, folders) {
+                if !rules.contains(&rule) {
+                    rules.push(rule);
+                }
             }
         }
     }
@@ -86,9 +110,12 @@ pub fn repo_denies(root: &Path) -> Vec<String> {
 
 /// The settings that a Claude loop session is started with (`--settings`). Reads of credentials and env files are denied
 /// to its tools and, through the sandbox, to every command it runs; a command can't leave the sandbox, and the session
-/// does not start without one. It writes in its folder, in `writable` and in a temporary folder.
-pub fn claude_settings(root: &Path, writable: &[&str]) -> String {
-    let files = env_files(root);
+/// does not start without one. It starts in `start`, a worktree of the project at `root`, and writes there, in the
+/// project (to land), in `writable` and in a temporary folder; not in files that start programs for the person later.
+pub fn claude_settings(root: &Path, start: &Path, git_dir: &str, writable: &[&str]) -> String {
+    let places = [root, start];
+    let mut files = env_files(root);
+    files.extend(env_files(start));
     let mut denied: Vec<String> = CREDENTIALS.iter().map(|path| expand(path)).collect();
     denied.extend(files.iter().map(|file| file.display().to_string()));
     // A folder gets `/**` too; a file doesn't, since Claude reads `<file>/**` as a start that `.env.example` has too.
@@ -96,19 +123,44 @@ pub fn claude_settings(root: &Path, writable: &[&str]) -> String {
     let mut rules: Vec<String> = folders.map(|path| format!("Read(/{path}/**)")).collect();
     rules.extend(denied.iter().map(|path| format!("Read(/{path})")));
     rules.extend(ENV_NAMES.iter().map(|name| format!("Read(**/{name})")));
-    rules.extend(repo_denies(root));
+    for folder in places {
+        rules.extend(ENV_NAMES.iter().map(|name| format!("Read(/{}/**/{name})", folder.display())));
+    }
+    rules.extend(repo_denies(root, &places));
     let mut sandboxed = denied.clone();
-    sandboxed.extend(ENV_NAMES.iter().map(|name| format!("{}/**/{name}", root.display())));
-    let writable: Vec<&str> = writable.iter().copied().filter(|folder| !folder.is_empty()).collect();
+    for folder in places {
+        sandboxed.extend(ENV_NAMES.iter().map(|name| format!("{}/**/{name}", folder.display())));
+    }
+    let project = root.display().to_string();
+    let writable: Vec<&str> = writable.iter().copied().chain([git_dir, &project]).filter(|folder| !folder.is_empty()).collect();
+    let mut closed: Vec<String> = ["hooks", "config", "config.worktree"].iter().map(|name| format!("{git_dir}/{name}")).collect();
+    closed.extend(START_LATER.iter().map(|name| format!("{project}/{name}")));
     // The sandbox takes a denied path as the start of others too (`.env` covers `.env.example`), so examples are opened again.
-    let examples: Vec<String> = files_named(root, is_env_example).iter().map(|file| file.display().to_string()).collect();
+    let mut readable: Vec<String> = files_named(root, is_env_example).iter().map(|file| file.display().to_string()).collect();
+    if let Some(state) = start.parent().and_then(Path::parent).filter(|_| start != root) {
+        // The same examples in the worktree, and in lbo's clones of other code: without them git could not check those out.
+        let inside: Vec<String> = files_named(start, is_env_example).iter().chain(&files_named(root, is_env_example)).filter_map(|file| {
+            file.strip_prefix(start).or_else(|_| file.strip_prefix(root)).ok().map(|file| file.display().to_string())
+        }).collect();
+        for place in ["wt/_int", "full", "try", "build-*"] {
+            for file in &inside {
+                let file = format!("{}/{place}/{file}", state.display());
+                if !readable.contains(&file) {
+                    readable.push(file);
+                }
+            }
+        }
+        // A command may read the folder that the session starts in, where the person's home is closed: so the project is
+        // opened by name. What is denied above lies inside it, and stays denied.
+        readable.insert(0, project.clone());
+    }
     json!({
         "permissions": {"deny": rules},
         "sandbox": {
             "enabled": true,
             "failIfUnavailable": true,
             "allowUnsandboxedCommands": false,
-            "filesystem": {"denyRead": sandboxed, "allowRead": examples, "allowWrite": writable},
+            "filesystem": {"denyRead": sandboxed, "allowRead": readable, "allowWrite": writable, "denyWrite": closed},
         },
     })
     .to_string()
@@ -116,7 +168,21 @@ pub fn claude_settings(root: &Path, writable: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{expand, is_env_file};
+    use super::{expand, in_folders, is_env_file};
+    use std::path::Path;
+
+    #[test]
+    fn rules_of_the_repository() {
+        let folders = [Path::new("/p"), Path::new("/w")];
+        let of = |rule: &str| in_folders(rule, &folders);
+        assert_eq!(of("Read(/keys/**)"), ["Read(//p/keys/**)", "Read(//w/keys/**)"]);
+        assert_eq!(of("Edit(./a/b)"), ["Edit(//p/a/b)", "Edit(//w/a/b)", "Edit(./a/b)"]);
+        assert_eq!(of("Read(a/b)"), ["Read(//p/a/b)", "Read(//w/a/b)", "Read(a/b)"]);
+        assert_eq!(of("Read(secret.txt)"), ["Read(//p/**/secret.txt)", "Read(//w/**/secret.txt)", "Read(secret.txt)"]);
+        for rule in ["Read(//etc/x)", "Read(~/x)", "Bash(/usr/bin/make:*)", "Bash(rm:*)", "WebFetch", "Read"] {
+            assert_eq!(of(rule), [rule]);
+        }
+    }
 
     #[test]
     fn env_names() {

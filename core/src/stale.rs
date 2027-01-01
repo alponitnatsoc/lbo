@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use serde_json::Value;
 
@@ -150,7 +150,7 @@ fn is_active(path: &Path, now: Seconds, limit: Minutes) -> bool {
 }
 
 fn last_commit(worktree: &Path) -> Option<Seconds> {
-    let answer = Command::new("git").arg("-C").arg(worktree).args(["log", "-1", "--format=%ct"]).output().ok()?;
+    let answer = crate::git::command(worktree, &["log", "-1", "--format=%ct"]).output().ok()?;
     String::from_utf8(answer.stdout).ok()?.trim().parse().ok().map(Seconds)
 }
 

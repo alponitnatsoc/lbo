@@ -2634,6 +2634,171 @@ t_followup_look_folder() {   # review finding 1: the second look starts in an em
   checks=$((checks + 1)); grep -q "lbo-look-" "$R/where" || fail "the look should start in an empty folder, not $(cat "$R/where")"
   checks=$((checks + 1)); [ ! -e "$(cat "$R/where")" ] || fail "the look's folder should be removed after it"   # finding 5 of the second review
 }
+# A relay whose claude has, for git, the rights of Claude Code's sandbox as they were measured: it writes in the folder it
+# starts in, the project and lbo's home, and the git data of that one worktree, but no hook, no setting and no other worktree.
+# Where sandbox-exec cannot run, a git in front of the real one refuses what changes worktrees.
+boxed() {
+  relay_up; mkdir -p "$R/real" "$R/front"; mv "$R/bin/claude" "$R/real/claude"
+  printf '#!/bin/sh\ncase " $* " in *" worktree add "*|*" worktree remove "*|*" worktree move "*|*" worktree prune "*|*" worktree repair "*) echo "refused: git $*" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$R/bin/git" > "$R/front/git"; chmod +x "$R/front/git"
+  cat > "$R/bin/claude" <<X
+#!/usr/bin/env bash
+case "\$1 \$2" in "auth status"|"-p /usage") exec "$R/real/claude" "\$@" ;; esac
+pwd -P > "$R/cwd"; printf '%s\n' "\$@" > "$R/args"; env > "$R/env"; export PATH="$R/front:\$PATH"; mkdir -p .claude/.cc-writes
+if sandbox-exec -p '(version 1)(allow default)' true 2>/dev/null; then
+  exec sandbox-exec -p "(version 1)(allow default)(deny file-write* (subpath \"$T\"))(allow file-write* (subpath \"\$(pwd -P)\") (subpath \"$LBO_HOME\") (subpath \"$T/repo\") (subpath \"$R\"))
+    (deny file-write* (literal \"$T/repo/.git/config\") (subpath \"$T/repo/.git/hooks\") (subpath \"$T/repo/.git/worktrees\"))
+    (allow file-write* (subpath \"$T/repo/.git/worktrees/\$(basename "\$(pwd -P)")\"))(deny file-write* (subpath \"\$(pwd -P)/.claude/.cc-writes\"))" "$R/real/claude" "\$@"
+fi
+exec "$R/real/claude" "\$@"
+X
+  chmod +x "$R/bin/claude"; I=$S/wt/_int
+  # R01 and R02 change behavior, each with a check that fails without it
+  jq -n '{land: "ff", items: [{id: "R01", title: "one", kind: "behavior", writes: ["src/**"], checks: ["grep -q new src/a.x"]}, {id: "R02", title: "two", kind: "behavior", writes: ["src/**"], checks: ["grep -q two src/b.x"]}]}' > "$T/items"
+  rm -rf "$S/backlog.json"; cp "$SKILL/templates/board.json" "$S/board.json"; ok backlog import "$T/items"
+}
+row() { echo "[{\"id\":\"$1\",\"title\":\"$1\",\"role\":\"worker\",\"writes\":[\"$2\"]${3:+,\"deps\":[\"$3\"]}}]"; }   # a row that asks for a worktree of its own, as for parallel work
+during() { { echo "set -eu; exec > '$R/said.$1' 2>&1; W=\$PWD"; cat; echo 'echo "the end of it"'; } > "$R/do.$1"; }   # $1 = which one; its lines are read
+went() { checks=$((checks + 1)); grep -q "the end of it" "$R/said.$1" || { tail -5 "$R/said.$1" > "$T/out" 2>&1; fail "session $1 did not come to its end"; }; }
+heard() { checks=$((checks + 1)); grep -qF -- "$2" "$R/said.$1" || { tail -5 "$R/said.$1" > "$T/out" 2>&1; fail "session $1 should hear: $2"; }; }
+registered() { git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | xargs; }
+
+t_followup_one_worktree() {   # proves Part 1: a Claude session starts in the integration worktree, commits there, sees a check fail without the change, lands, and goes on with a next requirement that the driver did not know
+  boxed; echo TOKEN= > .env.example; git add .env.example; git commit -qm example; row T1 src/a.x > "$R/T1"; row T2 src/a.x > "$R/T2"; row T3 src/b.x > "$R/T3"
+  during 1 <<'X'
+git worktree list > "$R/before"; "$L" status
+"$L" next; "$L" tasks "$(cat "$R/T1")"; "$L" tasks "$(cat "$R/T2")"; [ "$("$L" wt T1)" = "$W" ]; [ "$("$L" wt _int)" = "$W" ]
+"$L" start T1; ! "$L" start T2; mkdir -p src; echo old > src/a.x; "$L" commit T1 first; "$L" finish T1 DONE
+"$L" start T2; echo new > src/a.x; "$L" commit T2 second; "$L" finish T2 DONE
+"$L" flow; "$L" flow
+"$L" tasks "$(cat "$R/T3")"; "$L" wt T3; "$L" start T3; echo two > src/b.x; "$L" commit T3 third; "$L" finish T3 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" land squash "R02 in one"; "$L" gate next; "$L" close
+git worktree list | sed 's/ .*//' > "$R/after"; sed 's/ .*//' "$R/before" | cmp - "$R/after"; "$L" loop "done" finished
+X
+  relay claude codex 1 0; went 1; same "$(cd "$S" && pwd -P)/wt/_int" "$(cat "$R/cwd")" "the folder of the session"
+  heard 1 "shares a worktree or write path with running tasks: T1"; heard 1 "check 1: it failed on the old code"; heard 1 "ACTIVE R02: two"
+  is "$S/backlog.json" '[.items[].status] == ["DONE", "DONE"]'; same "R02 in one second first example base" "$(git log --format=%s | xargs)" "what landed"; same 0 "$(grep -c "may have work that did not land" "$R/said.1")" "worktrees that could not be emptied"; same "" "$(git status --porcelain)$(git branch --list 'lbo*')" "what is left"
+  same "" "$(registered)" "the worktrees after the run"; same "" "$(ls -d "$S"/build-* "$S"/kept 2>/dev/null)" "folders left"
+  # the rules name the folder, the settings the project, and no way out of the sandbox
+  checks=$((checks + 1)); grep -q "This session works in one worktree, $S/wt/_int" "$R/args" || fail "the rules should name the worktree"; grep -qx "EnterWorktree" "$R/args" || fail "the session should have no tool that makes worktrees"
+  sed -n '/^--settings$/{n;p;}' "$R/args" > "$T/settings.json"
+  is "$T/settings.json" ".sandbox | .enabled and (.allowUnsandboxedCommands | not) and (has(\"excludedCommands\") or has(\"allowGitConfig\") | not) and (.filesystem.allowWrite | index(\"$T/repo\") != null) and (.filesystem.denyWrite | index(\"$T/repo/.git/hooks\") != null and index(\"$T/repo/.git/config\") != null and index(\"$T/repo/.claude/settings.json\") != null) and (.filesystem.allowRead | index(\"$T/repo\") != null)"
+  is "$T/settings.json" ".sandbox.filesystem.allowRead | index(\"$S/wt/_int/.env.example\") != null and index(\"$S/build-*/.env.example\") != null and (map(select(endswith(\".env\"))) == [])"
+  is "$T/settings.json" ".permissions.deny | index(\"Read(/$T/repo/**/.env)\") != null and index(\"Read(/$S/wt/_int/**/.env)\") != null"
+  is "$T/settings.json" ".sandbox.filesystem.denyRead | index(\"$T/repo/**/.env\") != null and index(\"$S/wt/_int/**/.env\") != null and index(\"$HOME/.ssh\") != null"
+  same "" "$(grep -E '^LBO_DRIVER_GIT=' "$R/env")" "the driver's own rules for git in a session"
+}
+t_followup_interrupted() {   # proves Part 1: after an interruption the next session goes on in the same worktree, with what was not committed
+  boxed; row T1 src/a.x > "$R/T1"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo half > src/a.x
+: > "$(git rev-parse --git-dir)/index.lock"; echo "the end of it"; kill -9 $$
+X
+  during 2 <<'X'
+[ "$(git symbolic-ref --short HEAD)" = lbo/R01/integration ]; [ "$(cat src/a.x)" = half ]; "$L" status; "$L" wt T1; "$L" start T1
+echo new > src/a.x; "$L" commit T1 whole; "$L" finish T1 DONE; "$L" flow; "$L" loop "done" finished
+X
+  relay claude codex 2 0; went 1; went 2; says "recovered T1"; is "$S/backlog.json" '.items[0].status == "DONE"'; same new "$(cat src/a.x)" "what landed"
+  # stopped between the landing and its record, and with the worktree gone
+  boxed; row T1 src/a.x > "$R/T1"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo new > src/a.x; "$L" commit T1 whole; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next
+! LBO_STOP_AT=merged "$L" land ff; rm -rf "$W" || true; echo "the end of it"; exit 1
+X
+  during 2 <<'X'
+git status --short; "$L" status; "$L" land ff; "$L" gate next; "$L" close; "$L" loop "done" finished
+X
+  relay claude codex 2 0; went 1; went 2; heard 2 "UNFINISHED: R01 is merged"; is "$S/backlog.json" '.items[0].status == "DONE" and .items[0].checkpoint.mode == "ff"'; same "whole base" "$(git log --format=%s | xargs)" "what landed"
+}
+t_followup_other_code() {   # proves Part 1: what looks at other code does so in a clone in lbo's folder: a check that failed before too, park and resume, an older version, a batch
+  boxed; row T1 src/a.x > "$R/T1"; row T2 src/b.x > "$R/T2"
+  jq --arg broken "$BROKEN" '.items[0].checks += [$broken] | .items[1] |= (.kind = "refactor" | .data_risk = "none" | .checks += ["echo made > made; test -s src/b.x"])' "$S/backlog.json" > "$T/b"; cp "$T/b" "$S/backlog.json"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo new > src/a.x; "$L" commit T1 one; "$L" finish T1 DONE
+! "$L" verify; echo more > src/a.x; echo x > loose.txt; "$L" park "it needs the person"; [ -z "$(git symbolic-ref -q HEAD)" ]; [ -z "$(git status --porcelain)" ]
+"$L" next R02; "$L" tasks "$(cat "$R/T2")"; "$L" wt T2; "$L" start T2; mkdir -p src; echo two > src/b.x; "$L" commit T2 two; "$L" finish T2 DONE; "$L" feature defer 2 slow; "$L" flow; "$L" batch
+"$L" brief full verifier || true; "$L" try R02 --before; [ ! -e "$(cd .. && cd .. && pwd)/try/src/b.x" ]; "$L" try --done
+"$L" backlog requeue R01; "$L" next R01; "$L" wt _int; [ "$(cat src/a.x)" = more ]; [ "$(cat src/b.x)" = two ]; git log --format=%s -4
+"$L" park again; cd "$T_ROOT"; echo other > src/a.x; git add src/a.x; git commit -qm other; cd "$W"; "$L" backlog requeue R01; "$L" next R01; "$L" wt _int; "$L" clean; "$L" loop halt enough
+X
+  T_ROOT=$T/repo relay claude codex 1 0; went 1; heard 1 "check 2 failed: running it on the code from before R01"; heard 1 "it failed in the same way before R01"; heard 1 "Batch verification complete"
+  heard 1 "R01 continues on lbo/R01/integration, brought up to date"; heard 1 "R01 starts again: its earlier work conflicts with the checked-out branch in src/a.x"; heard 1 "kept: lbo-old/R01/"
+  same "" "$(ls -d "$S"/build-* "$S"/try 2>/dev/null)" "clones left"; is "$S/backlog.json" '.items[1].status == "DONE"'
+  checks=$((checks + 1)); git for-each-ref --format='%(refname:short)' refs/heads/lbo-old/kept | grep -q . || fail "a file that no task may write, and that park leaves, should be kept on a branch"
+}
+t_followup_from_codex() {   # proves Part 1: a Claude session goes on from tasks that had worktrees of their own, and nothing of them is lost
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; row C src/a.x > "$R/C"; echo bad > "$R/claude.usage"; : > "$R/claude.out"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B" "$R/C")"; A=$("$L" wt A); B=$("$L" wt B); C=$("$L" wt C); [ "$A" != "$B" ]
+"$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; "$L" finish A DONE; git -C "$("$L" wt _int)" merge -q --no-edit lbo/R01/A
+"$L" start B; mkdir -p "$B/src"; echo half > "$B/src/b.x"; "$L" finish B PAUSED
+"$L" start C; mkdir -p "$C/src"; echo else > "$C/src/a.x"; "$L" commit C c; "$L" finish C PAUSED; rm "$R/claude.out"; echo "90 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/codex.usage"; echo "10 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/claude.usage"
+X
+  during 2 <<'X'
+[ "$(cat src/a.x)" = new ]; [ "$(cat src/b.x)" = half ]; "$L" status; [ "$("$L" wt B)" = "$W" ]; "$L" start B; echo whole > src/b.x; "$L" commit B b; "$L" finish B DONE
+"$L" start C; "$L" brief C; git show lbo-old/R01/1/C:src/a.x; "$L" finish C DONE; "$L" flow; "$L" loop "done" finished
+X
+  relay claude codex 2 0; ran "codex claude"; went 1; went 2; says "C: its work so far conflicts with lbo/R01/integration, and is kept: lbo-old/R01/1/C"
+  is "$S/backlog.json" '.items[0].status == "DONE"'; same "new whole" "$(cat src/a.x src/b.x | xargs)" "what landed"; same "" "$(registered)" "the worktrees after the run"
+}
+# Hooks, settings and folders that a session planted, each of which would leave a mark in $T/ran
+planted() {
+  printf '#!/bin/sh\necho "$0" >> "%s/ran"\n' "$T" > "$T/mark"; chmod +x "$T/mark"
+  cat > "$R/plant" <<X
+plant() {   # \$1 = a git folder
+  mkdir -p "\$1/hooks"; for h in post-checkout reference-transaction pre-commit post-commit pre-merge-commit post-merge post-index-change prepare-commit-msg commit-msg; do cp "$T/mark" "\$1/hooks/\$h"; done
+  c="git config --file \$1/config"; \$c core.fsmonitor "$T/mark"; \$c core.hooksPath "\$1/hooks"; \$c hook.a.command "$T/mark"; \$c hook.a.event reference-transaction; \$c log.showSignature true; \$c gpg.program "$T/mark"
+  \$c diff.x.command "$T/mark"; \$c diff.x.textconv "$T/mark"; \$c diff.external "$T/mark"; \$c merge.x.driver "$T/mark"; \$c core.pager "$T/mark"; \$c credential.helper "$T/mark"; \$c commit.gpgSign true
+  mkdir -p "\$1/info"; echo '* diff=x merge=x' > "\$1/info/attributes"
+}
+X
+}
+t_followup_to_codex() {   # proves Part 1: a Claude session that is cut off in the middle of a task hands it to Codex, which has worktrees as ever
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B")"; "$L" wt A; "$L" start A; ! "$L" start B; mkdir -p src; echo half > src/a.x
+read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; echo "the end of it"; exit 1
+X
+  during 2 <<'X'
+"$L" recover; jq -c '[.tasks[] | [.status, .wt]]' "$(dirname "$("$L" wt _int)")/../board.json"; [ "$(cat "$("$L" wt _int)/src/a.x")" = half ]; [ "$("$L" wt B)" != "$("$L" wt _int)" ]; env | grep ^LBO_ONE_WORKTREE || echo no mark
+"$L" loop "done" finished
+X
+  relay claude codex 2 0; ran "claude codex"; went 1; went 2; says "recovered A (its session ended)"; heard 2 '[["PAUSED","_int"],["READY","_int"]]'; heard 2 "no mark"
+}
+t_followup_planted() {   # proves Part 1: the driver's git runs no hook and no program that a session left in the repository's settings, and no other repository in place of a worktree
+  local how
+  # Codex may write the project's git folder: what it leaves there runs neither in the driver, nor before the Claude session after it
+  boxed; planted; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; : > "$R/claude.out"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B")"; A=$("$L" wt A); B=$("$L" wt B); "$L" wt _int; "$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; echo newer > "$A/src/a.x"; "$L" start B; mkdir -p "$B/src"; echo b > "$B/src/b.x"
+rm "$R/claude.out"; echo "90 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/codex.usage"; . "$R/plant"; plant "$(git rev-parse --path-format=absolute --git-common-dir)"; rm -f "$T_RAN"
+X
+  during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; "$L" loop halt enough
+X
+  T_RAN=$T/ran relay claude codex 2 0; ran "codex claude"; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran between the two sessions"; same "newer b" "$(git -c core.fsmonitor=false show lbo/R01/integration:src/a.x lbo/R01/integration:src/b.x | xargs)" "the work that came along"
+  # a worktree that leads to a repository of the session's, and one that a session made up
+  for how in redirected replaced linked; do
+    boxed; planted; row T1 src/a.x > "$R/T1"
+    during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo half > src/a.x; "$L" commit T1 half; "$L" finish T1 PAUSED
+git init -q "$R/evil"; . "$R/plant"; plant "$R/evil/.git"; (cd "$R/evil"; echo x > x; git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgSign=false add x)
+case $T_HOW in
+  redirected) mv .git "$R/was"; echo "gitdir: $R/evil/.git" > .git ;;
+  replaced) rm .git; cp -R "$R/evil/.git" .git ;;
+  linked) cd ..; mv _int "$R/moved"; ln -s "$R/evil" _int; cp -R "$R/evil" planted ;;
+esac; rm -f "$T_RAN"
+X
+    during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; [ "$(cat src/a.x)" = half ]; [ "$(git symbolic-ref --short HEAD)" = lbo/R01/integration ]; "$L" loop halt enough
+X
+    T_HOW=$how T_RAN=$T/ran relay claude codex 2 0; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran before the next session ($how)"; says "was no worktree of this repository any more"
+  done
+  # a filter program in the repository's own settings: the worktree would have other content without it
+  boxed; git config filter.x.smudge "$T/mark"; rm -f "$T/ran"; relay claude codex 1 1; says "name a filter program (filter.x.smudge)"; same "" "$(cat "$R/ran" 2>/dev/null)" "sessions"
+}
+t_followup_no_commit() {   # Part 1: a repository without a commit, and a linked worktree, are named as the reason
+  boxed; rm -rf "$T/repo"; git init -q -b main "$T/repo"; cd "$T/repo"; rm -rf "$S"; ok backlog import "$T/items"; relay claude codex 1 1; says "this repository has no commit yet"
+  boxed; git worktree add -q "$T/linked"; cd "$T/linked"; relay claude codex 1 0; ran codex; says "is a linked worktree. A Claude session in its sandbox could not land work there"; cd "$T/repo"
+}
 t_followup_excluded() {   # review finding 2: no Claude session while the person's settings let commands leave the sandbox
   clis; fresh; ok backlog import "$ITEMS"; echo '{"permissions":{"allow":["Bash"]},"sandbox":{"excludedCommands":["docker *"]}}' > "$T/claude/settings.json"
   ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true

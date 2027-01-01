@@ -116,7 +116,7 @@ impl Ctx {
         let mut paths = paths.splitn(3, '\n');
         let (git_dir, common, top) = (paths.next().unwrap_or_default(), paths.next().unwrap_or_default(), paths.next().unwrap_or_default());
         if common == git_dir {
-            return Ok(PathBuf::from(top));
+            return Ok(self.cloned_from(Path::new(top)).unwrap_or_else(|| PathBuf::from(top)));
         }
         let listed = git::read(here, &["worktree", "list", "--porcelain"]).unwrap_or_default();
         let primary = listed.lines().next().and_then(|line| line.strip_prefix("worktree ")).unwrap_or_default();
@@ -144,6 +144,15 @@ impl Ctx {
             }
         }
         Err(Failure::new(1, "cannot identify the primary checkout from this linked worktree; run lbo init from the primary checkout first"))
+    }
+
+    /// The checkout that lbo cloned into a state folder, when `top` is such a clone (`Repo::clone_at`).
+    fn cloned_from(&self, top: &Path) -> Option<PathBuf> {
+        let name = top.file_name()?.to_str()?;
+        let state = top.parent()?;
+        let is_ours = (name == "full" || name == "try" || name.starts_with("build-")) && state.parent()? == fs::canonicalize(self.home.join("projects")).ok()?;
+        let repo: Value = serde_json::from_slice(&fs::read(state.join("repo.json")).ok().filter(|_| is_ours)?).ok()?;
+        repo.get("root").and_then(Value::as_str).map(PathBuf::from)
     }
 
     /// The repository around the current folder and its state, made on first use (`state`).

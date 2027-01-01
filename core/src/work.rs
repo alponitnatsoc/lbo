@@ -347,6 +347,10 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     let ids: Vec<String> = given.iter().map(|task| task.id.clone()).collect();
     for mut task in given {
         check_row(&task, &books.board, &ids)?;
+        if crate::one_worktree::is_on() && task.worktree() != "_int" {
+            task.wt = Some("_int".to_string());
+            let _ = writeln!(out, "{}: in _int, the one worktree of this session, so after the others", task.id);
+        }
         if task.est_pct.is_none() {
             let est = calibration::estimate(&books.board, args.tier(task.role())?, task.writes.len(), books.plan_scale());
             task.est_pct = Some(number(est));

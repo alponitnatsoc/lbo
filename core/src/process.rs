@@ -21,6 +21,9 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     if let Some(defaults) = model::config_defaults() {
         command.env("LBO_CONFIG_DEFAULTS", defaults);
     }
+    if let Some(common) = crate::git::pinned() {
+        command.env(crate::git::DRIVER, common);
+    }
     command
 }
 

@@ -13,7 +13,7 @@ use crate::landing::{Repo, array, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{contract, given, raw};
 use crate::rules::{for_session, in_session, of_project};
-use crate::{Failure, git, model, process};
+use crate::{Failure, git, model, one_worktree, process};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -63,8 +63,11 @@ fn full_run(repo: &Repo, board: &Value) -> Result<(String, String), Failure> {
     let at = git::run(&repo.root, &["rev-parse", "HEAD"])?;
     let shown = |command: &mut std::process::Command| command.stdout(std::io::stderr()).status().is_ok_and(|status| status.success());
     let there = folder.to_string_lossy();
+    let _quiet = one_worktree::is_clone(&folder).then(git::quiet);
     let brought = if folder.join(".git").exists() {
         shown(&mut git::command(&folder, &["checkout", "-q", "--force", "--detach", &at]))
+    } else if one_worktree::is_on() {
+        repo.clone_at(&folder, &at).is_ok()
     } else {
         let _ = shown(&mut repo.git(&["worktree", "prune"]));
         shown(&mut repo.git(&["worktree", "add", "-q", "--detach", &there, &at]))

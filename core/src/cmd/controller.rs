@@ -17,7 +17,7 @@ use crate::exec::{self, Request};
 use crate::out::Out;
 use crate::proof::Run;
 use crate::trust::Red;
-use crate::{Failure, front, git, lock, owner};
+use crate::{Failure, front, git, lock, one_worktree, owner};
 
 /// Why a command ends before its last line: `die`, or a command that it called has said why and gave this code.
 enum Stop {
@@ -129,12 +129,19 @@ fn checkout(repo: &Repo, kind: &str, commit: &str) -> Result<PathBuf, Stop> {
             Err(e) => return die(format!("cannot create {}: {e}", folder.display())),
         }
     };
+    if one_worktree::is_on() {
+        repo.clone_at(&folder, commit)?;
+        return Ok(folder);
+    }
     let path = folder.to_string_lossy();
     shown(&mut repo.git(&["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", &path, commit]))?;
     Ok(folder)
 }
 
 fn remove_checkout(repo: &Repo, folder: &Path) -> Result<(), Stop> {
+    if one_worktree::is_clone(folder) {
+        return fs::remove_dir_all(folder).or_else(|e| die(format!("cannot remove {}: {e}", folder.display())));
+    }
     shown(&mut repo.git(&["worktree", "remove", "--force", &folder.to_string_lossy()]))?;
     Ok(())
 }
@@ -291,6 +298,7 @@ fn compare_before(repo: &Repo, check: &Check, index: usize, (tree, tip, last): (
     let rc_new = last.rc;
     let log_new = fs::read_to_string(&last.log).unwrap_or_default();
     out.say(format!("check {index} failed: running it on the code from before {}", repo.fid));
+    leftovers(repo, "before", out);
     let here = checkout(repo, "before", &from)?;
     let request = Request {
         folder: &here,
@@ -475,7 +483,9 @@ fn integrate_clean(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
     for worktree in task_worktrees(&repo.board()).iter().filter(|name| !name.is_empty()) {
         let branch = repo.branch_of(worktree);
         let folder = repo.state.join("wt").join(worktree);
-        if branch_in(&folder) != branch || !settled(repo, &folder) {
+        // With one worktree for all, a finished task of an earlier session has only its branch.
+        let has_folder = !one_worktree::is_on() || folder.join(".git").exists();
+        if has_folder && (branch_in(&folder) != branch || !settled(repo, &folder)) {
             return die(format!("{worktree} needs a clean worktree on {branch}"));
         }
         let tip = git::run(&repo.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")])?;
@@ -483,7 +493,7 @@ fn integrate_clean(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             continue;
         }
         call(repo, "diffcheck", &[worktree], out)?;
-        if git::run(&folder, &["rev-parse", "HEAD"])? != tip {
+        if repo.rev(&format!("refs/heads/{branch}^{{commit}}")).as_deref() != Some(&tip) || (has_folder && git::run(&folder, &["rev-parse", "HEAD"])? != tip) {
             return die(format!("{branch} moved during the merge check"));
         }
         let mut trial = git::command(&into, &["merge-tree", "--write-tree", "HEAD", &tip]);

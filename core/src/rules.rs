@@ -145,7 +145,7 @@ fn rules(ctx: &Ctx, name: &str) -> Option<String> {
 }
 
 /// What a new session gets with its prompt.
-pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
+pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool, start: Option<&Path>) -> String {
     let lbo = ctx.lbo();
     let mut names = if is_unattended { vec!["unattended"] } else { Vec::new() };
     let board = read_board(state);
@@ -154,8 +154,12 @@ pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
         names.push("team");
     }
     let mut text = include_str!("../text/session.txt").replace("{lbo}", &lbo);
-    if let Some(files) = ctx.root().ok().and_then(|root| of_project(&root)) {
-        text.push_str(&format!("{files}\n"));
+    let root = ctx.root().unwrap_or_default();
+    if let Some(start) = start {
+        text.push_str(&include_str!("../text/one-worktree.txt").replace("{start}", &start.display().to_string()).replace("{root}", &root.display().to_string()));
+    }
+    if let Some(files) = of_project(&root) {
+        text.push_str(&format!("{files}{}\n", if start.is_some() { format!(" (in {})", root.display()) } else { String::new() }));
     }
     let mut had = String::new();
     for name in names {

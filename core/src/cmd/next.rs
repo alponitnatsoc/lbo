@@ -8,7 +8,7 @@ use std::process::{ExitCode, Stdio};
 use crate::context::{Ctx, Project};
 use crate::landing::{Repo, branch_in, shown, stdout_of};
 use crate::out::Out;
-use crate::{Failure, front, git};
+use crate::{Failure, front, git, one_worktree};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -42,11 +42,11 @@ fn put_old_away(ctx: &Ctx, project: &Project, id: &str, out: &mut Out) -> Result
     let repo = Repo::new(ctx, project)?;
     let own = format!("lbo/{id}/");
     for folder in repo.worktrees() {
-        if !folder.is_dir() || branch_in(&folder).starts_with(&own) {
+        if !folder.is_dir() || branch_in(&folder).starts_with(&own) || (one_worktree::is_on() && (!repo.is_int(&folder) || repo.is_at_rest(&folder))) {
             continue;
         }
         if repo.put_away(&folder) {
-            out.say(format!("  removed the old worktree {}", folder.display()));
+            out.say(format!("  {} {}", if one_worktree::is_on() { "emptied the worktree" } else { "removed the old worktree" }, folder.display()));
         } else if !repo.set_aside(&folder, out) {
             out.say(format!("  git cannot remove or move the old worktree {}: it has work that is not saved", folder.display()));
         }
@@ -72,6 +72,10 @@ fn resume(repo: &Repo, id: &str, out: &mut Out) -> Result<(), Failure> {
     let refs: Vec<String> = String::from_utf8_lossy(&listed.stdout).lines().map(String::from).collect();
     if refs.is_empty() {
         return Ok(());
+    }
+    let folder = repo.int_folder();
+    if one_worktree::is_on() && branch_in(&folder).starts_with(&format!("lbo/{id}/")) && !repo.rest_keeping(&folder, out) {
+        return die(format!("{} has work that git could not save", folder.display()));
     }
     // Git would rename a branch under a leftover worktree, and work done there would then not reach the integration branch.
     let used = git::output(&repo.root, &["worktree", "list", "--porcelain"]);
@@ -115,7 +119,7 @@ fn resume(repo: &Repo, id: &str, out: &mut Out) -> Result<(), Failure> {
         } else {
             let prefix = format!("lbo/{id}/");
             let left = format!("lbo-old/{id}/{n}/{}", branch.strip_prefix(&prefix).unwrap_or(branch));
-            if shown(&mut repo.git(&["branch", "-m", branch, &left])).is_err() {
+            if repo.rename_branch(branch, &left).is_err() {
                 return die(format!("git could not rename {branch} to {left}; try again"));
             }
             out.say(format!("  not merged before, kept: {left}"));
@@ -131,15 +135,18 @@ fn resume(repo: &Repo, id: &str, out: &mut Out) -> Result<(), Failure> {
 /// Merges the earlier integration branch with the checked-out one in a worktree of its own. HEAD is the first parent, as
 /// if this requirement had started from it. The branch moves only when the merge is complete.
 fn bring_up_to_date(repo: &Repo, id: &str, n: u32, head: &str, tip: &str, w: &str, out: &mut Out) -> Result<(), Failure> {
-    let int = format!("lbo/{id}/integration");
     let folder = Path::new(w);
+    let message = format!("{id}: continue on {}", stdout_of(&mut repo.git(&["rev-parse", "--short", head])));
+    if one_worktree::is_on() {
+        let (merged, left) = merge_without_worktree(repo, head, tip, &message)?;
+        return move_branch(repo, id, n, &merged, &left, out);
+    }
     if !repo.ok(&["worktree", "remove", "--force", w]) {
         remove_all(folder);
     }
     if shown(&mut repo.git(&["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "-f", "--detach", w, head])).is_err() {
         return die(format!("git could not make a worktree for {id}; nothing was changed"));
     }
-    let message = format!("{id}: continue on {}", stdout_of(&mut repo.git(&["rev-parse", "--short", head])));
     let merge = ["-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false", "merge", "-q", "--no-ff", "-m", &message, tip];
     let (mut merged, mut left) = (String::new(), String::new());
     if git::ok(folder, &merge) {
@@ -152,8 +159,28 @@ fn bring_up_to_date(repo: &Repo, id: &str, n: u32, head: &str, tip: &str, w: &st
     if shown(&mut repo.git(&["worktree", "remove", "--force", w])).is_err() {
         remove_all(folder);
     }
+    move_branch(repo, id, n, &merged, &left, out)
+}
+
+/// The same merge, in git's objects alone: the commit, or the files that conflict.
+fn merge_without_worktree(repo: &Repo, head: &str, tip: &str, message: &str) -> Result<(String, String), Failure> {
+    let answer = repo.git(&["merge-tree", "--write-tree", "--name-only", "--no-messages", head, tip]).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
+    let answer = answer.map_err(|e| Failure::new(127, format!("cannot run git: {e}")))?;
+    let text = String::from_utf8_lossy(&answer.stdout).into_owned();
+    let mut lines = text.lines().filter(|line| !line.is_empty());
+    let tree = lines.next().unwrap_or_default();
+    match answer.status.code() {
+        Some(0) => Ok((git::run(&repo.root, &["commit-tree", tree, "-p", head, "-p", tip, "-m", message])?, String::new())),
+        Some(1) => Ok((String::new(), lines.map(|file| format!("{file} ")).collect())),
+        _ => Ok((String::new(), String::new())),
+    }
+}
+
+/// The integration branch goes on with this merge, or is set aside when there was none.
+fn move_branch(repo: &Repo, id: &str, n: u32, merged: &str, left: &str, out: &mut Out) -> Result<(), Failure> {
+    let int = format!("lbo/{id}/integration");
     if !merged.is_empty() {
-        if shown(repo.git(&["branch", "-f", &int, &merged]).stdout(Stdio::null())).is_err() {
+        if shown(repo.git(&["branch", "-f", &int, merged]).stdout(Stdio::null())).is_err() {
             return die(format!("git could not move {int}; nothing was changed"));
         }
         out.say(format!("{id} continues on {int}, brought up to date with the checked-out branch"));
@@ -162,7 +189,7 @@ fn bring_up_to_date(repo: &Repo, id: &str, n: u32, head: &str, tip: &str, w: &st
             return die(format!("git could not bring {int} up to date (see: git merge {int}); nothing was changed"));
         }
         let old = format!("lbo-old/{id}/{n}/integration");
-        if shown(&mut repo.git(&["branch", "-m", &int, &old])).is_err() {
+        if repo.rename_branch(&int, &old).is_err() {
             return die(format!("git could not rename {int} to {old}; nothing was changed"));
         }
         out.say(format!("{id} starts again: its earlier work conflicts with the checked-out branch in {left}"));

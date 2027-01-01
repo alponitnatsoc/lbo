@@ -378,7 +378,7 @@ pub fn packet(root: &Path, state: &Path, asked: &Decision, wanted: &str) -> Pack
         .lines()
         .map(|file| {
             let order = if is_wanted(file) { 0 } else if is_about(file) { 1 } else { 2 };
-            (order, file.to_string(), git_out(root, &["diff", "--no-renames", &range, "--", file]))
+            (order, file.to_string(), git_out(root, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", &range, "--", file]))
         })
         .collect();
     let about_any = files.iter().any(|(order, ..)| *order < 2);

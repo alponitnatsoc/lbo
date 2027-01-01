@@ -1,0 +1,3 @@
+This session works in one worktree, {start}: you begin there, and so does every agent. The project itself is {root}: read there, change nothing there by hand.
+Run one task at a time; a second one starts when the first has ended. Agents that only read or review may run together.
+Make, move and remove no git worktree, and give no agent isolation of its own. lbo-loop does that between sessions; lbo wt always answers with this folder.

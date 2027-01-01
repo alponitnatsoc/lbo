@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::context::{Ctx, Project, glob};
 use crate::out::Out;
-use crate::{Failure, content, git, model, process, sys};
+use crate::{Failure, content, git, model, one_worktree, process, sys};
 
 /// In any folder, but only these whole names in these capitals: an app may have `agents/`, `Claude.swift` or `docs/agents.md`.
 const AGENT_NAMES: [&str; 10] =
@@ -289,6 +289,9 @@ impl<'a> Repo<'a> {
 
     /// Removes a worktree when nothing in it can be lost.
     pub fn put_away(&self, folder: &Path) -> bool {
+        if one_worktree::is_on() {
+            return self.is_int(folder) && self.rest(folder); // a session in its sandbox removes none
+        }
         let Some(head) = git::read(folder, &["rev-parse", "-q", "--verify", "HEAD"]) else { return false };
         if self.text(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).is_empty() {
             return false;
@@ -314,6 +317,10 @@ impl<'a> Repo<'a> {
 
     /// The same. With `ignored`, also what git ignores, when somebody may have changed it.
     pub fn set_aside_with(&self, folder: &Path, ignored: bool, out: &mut Out) -> bool {
+        if one_worktree::is_on() && !one_worktree::is_clone(folder) {
+            // another worktree is put away by lbo-loop, before the next session
+            return !self.is_int(folder) || self.rest_keeping(folder, out);
+        }
         if !folder.join(".git").exists() {
             let _ = self.ok(&["worktree", "repair"]); // git was killed while it removed the folder
         }
@@ -329,6 +336,13 @@ impl<'a> Repo<'a> {
         }
         let _ = fs::create_dir_all(&kept);
         let to_text = to.to_string_lossy().into_owned();
+        if one_worktree::is_clone(folder) {
+            if fs::rename(folder, &to).is_err() {
+                return false;
+            }
+            out.say(format!("kept the old checkout, with files or commits that are saved nowhere else: {to_text}"));
+            return true;
+        }
         if !self.ok(&["worktree", "move", &folder.to_string_lossy(), &to_text]) {
             // it has submodules, or git does not know the folder any more
             if fs::rename(folder, &to).is_err() {
@@ -564,11 +578,16 @@ impl<'a> Repo<'a> {
             }
         }
         let _ = fs::remove_dir_all(self.state.join("graph-int"));
-        shown(&mut self.git(&["worktree", "prune"]))?;
+        self.prune()?;
         if !kept.is_empty() {
             out.say(format!("kept, because it may have work that did not land:{kept}"));
         }
         Ok(more)
+    }
+
+    /// Forgets worktrees whose folder is gone. A session in its sandbox leaves that to the driver.
+    pub fn prune(&self) -> Result<(), Failure> {
+        if one_worktree::is_on() { Ok(()) } else { shown(&mut self.git(&["worktree", "prune"])) }
     }
 
     /// Work of the requirement that is not in the commit, or not committed, each with a space before it.

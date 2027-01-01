@@ -44,6 +44,7 @@ mod looks;
 mod look;
 mod model;
 mod onboarding;
+mod one_worktree;
 mod orphans;
 mod out;
 mod owner;

@@ -13,7 +13,7 @@ mod exec;
 mod watch;
 mod usage;
 mod land;
-mod park;
+pub mod park;
 mod rollback;
 mod next;
 pub mod worktrees;

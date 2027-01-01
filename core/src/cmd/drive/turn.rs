@@ -61,8 +61,10 @@ pub fn session(argv: &[String]) -> Result<ExitCode, Failure> {
     let mut command = Command::new(program);
     command.args(args).process_group(0);
     if let Some(folder) = std::env::var_os("LBO_SESSION_DIR").filter(|folder| !folder.is_empty()) {
-        command.current_dir(folder).env_remove("LBO_SESSION_DIR");
+        command.env("PWD", &folder).current_dir(folder).env_remove("LBO_SESSION_DIR");
     }
+    // The driver's rules for its own git are not the session's.
+    command.env_remove(crate::git::DRIVER);
     sys::default_signals(&mut command, AS_NEW);
     command.env("LBO_OWNER_PID", std::process::id().to_string());
     // A sandbox may not let the session's commands find it.
