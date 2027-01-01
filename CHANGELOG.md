@@ -4,6 +4,14 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+
+- **[Commands](docs/commands.md): a guide with every command,** what it does, when you need it, an example and what to do when it refuses. `lbo help <command>` shows the same.
+- The README, the guide and `help` keep apart what you type in the agent (`/lbo`, `$lbo`) and in your terminal (`lbo`). `lbo add`, `resume`, `plan` and `run` say where they belong.
+- The README has the way to start for a new and for an existing project, how to update, and the first things to do when something goes wrong.
+- `lbo map` shows the project map and where it no longer agrees with the backlog. `lbo map refresh` settles that, without a model.
+- `roles` shows every role with its model on Claude Code and on Codex.
+
 ### Changed
 
 - **What you read in a terminal is laid out for people.** `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions` show names, one state
@@ -18,6 +26,7 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 - A command without its arguments shows how to use it, not an error of the shell with a file and a line number.
 - `decisions open`, `decisions <id>` and `clean` say so when there is nothing to show or remove. `request` without a text no longer waits in silence.
+- `map-set` removes the draft it installed, so that an old one is not installed again later.
 - `lbo-loop` no longer hangs, or leaves the board marked as unattended, when the reader of its output goes away, as in `lbo-loop | head`.
 - `report` ends with exit code 0 when all is well. It was 1 whenever no skill proposal waited.
 - `deferred` names `lbo batch`, the shortest way to run what waits.

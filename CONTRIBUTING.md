@@ -59,7 +59,8 @@ The README is the short introduction for a person. Everything else has one place
 | `README.md` | What lbo is, quick start, limits | The pinned version |
 | `docs/how-it-works.md` | Diagrams, roles, sizes, architecture | Every role and closing step |
 | `docs/setup.md` | Install, machine and project setup, settings | Every config key |
-| `docs/usage.md` | Commands, usage readings, where files are | Every command |
+| `docs/commands.md` | Each command: what it does, when, an example. `lbo help <command>` prints its section | Every command has a section |
+| `docs/usage.md` | A normal day, usage readings, where files are | |
 | `docs/unattended.md`, `docs/troubleshooting.md` | Running without a person; problems and fixes | |
 | `CONTRIBUTING.md`, `docs/releasing.md` | Working on lbo; publishing a version | Every reference file, in the layout below |
 | `SKILL.md`, `references/` | What the agent running lbo reads. Never send it to `docs/` | Size limits, every command |

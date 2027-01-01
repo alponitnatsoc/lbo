@@ -8,8 +8,8 @@ export LC_ALL=C
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 SKILL=$(cd "$(dirname "$0")/.." && pwd); L=$SKILL/scripts/lbo.sh
-commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`
-  grep -o '^  [a-z][a-z|-]*)' "$L" | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
+commands() {   # every command of lbo.sh: its labels are lines like `  name)` or `  one|two)`. add, resume, plan and run only say where to type them
+  grep -o '^  [a-z][a-z|-]*)' "$L" | grep -v '^  add|resume|plan|run)' | tr -d ' )' | tr '|' '\n' | grep '^[a-z]' | sort -u
 }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_GLOBAL=/dev/null
@@ -29,7 +29,7 @@ for ref in $(grep -o 'references/[a-z-]*\.md' "$SKILL/SKILL.md" | sort -u); do [
 pass "syntax, templates, frontmatter"
 
 # Documentation must match the scripts. Fix the docs (or the script) rather than relaxing a check.
-D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); usage=$(cat "$D/docs/usage.md")
+D=$SKILL; agent=$(cat "$D/SKILL.md" "$D"/references/*.md); guide=$(cat "$D/docs/commands.md")
 people=$(cat "$D"/README.md "$D"/CONTRIBUTING.md "$D"/AGENTS.md "$D"/docs/*.md)
 cmds=$(commands)
 for c in $(printf '%s\n%s\n' "$agent" "$people" | grep -o 'lbo\.sh [a-z][a-z-]*' | awk '{print $2}' | sort -u); do
@@ -44,7 +44,7 @@ out=$(grep -nE '(^|[^/a-z])(lbo|loop)\.sh' "$D"/README.md "$D"/docs/*.md | grep 
 for c in $cmds; do
   sed -n '2,/^set -eu/p' "$L" | grep -Eq "^#   lbo\.sh $c( |\$)" || fail "docs: lbo.sh $c is missing from the header comment of lbo.sh"
   grep -Eq "(lbo\.sh |\`)$c([\` )]|\$)" <<<"$agent" || fail "docs: no agent-facing file (SKILL.md, references/) mentions lbo.sh $c"
-  grep -Eq "(lbo\.sh |\`|\.\.\. )$c([\` ]|\$)" <<<"$usage" || fail "docs: docs/usage.md does not mention lbo.sh $c"
+  grep -qxF "### \`$c\`" <<<"$guide" || fail "docs: docs/commands.md has no section for $c"
 done
 for f in "$D"/references/*.md; do
   n=references/$(basename "$f")
@@ -83,6 +83,9 @@ for c in $cmds; do
   printf '%s\n' "$helped" | grep -Eq "^  $c +" || fail "lbo help does not list $c (add it to HELP_GROUPS)"
 done
 "$L" help exec | grep -q '^lbo exec \[-n N\]' || fail "lbo help <command>"
+for c in $("$L" help | sed -n 's/^  \([a-z][a-z-]*\)  .*/\1/p' | grep -v '^lbo-loop$'); do [ "$("$L" help "$c" | sed -n '/^$/,$p' | grep -c .)" -gt 0 ] || fail "lbo help $c should explain it"; done
+"$L" help rollback > "$T/help"; grep -q '^    lbo rollback R19 --reset' "$T/help" && ! grep -q '\*\*\|```\|](' "$T/help" || fail "lbo help <command> should show the examples as plain text"
+for c in add resume plan run; do "$L" $c x > "$T/help" 2>&1 && fail "$c is no command of the terminal"; grep -q "type /lbo $c in Claude Code" "$T/help" || fail "lbo $c should say where to type it"; done
 set +e; "$L" nope >/dev/null 2>&1; rc=$?; set -e; [ "$rc" = 2 ] || fail "an unknown command should exit 2"
 "$L" help | grep -q $'\033' && fail "help should not print colour codes when not on a terminal"
 "$L" check >/dev/null 2>&1 && fail "check should fail before setup"
@@ -368,14 +371,19 @@ view() { LBO_VIEW=1 "$L" "$@" > "$T/view" 2>&1 || fail "$1 for a person (exit $?
 seen() { grep -qE -- "$1" "$T/view" || fail "the view should have '$1': $(cat "$T/view")"; }
 view status; seen '^Backlog   [0-9]+ pending'; seen '^  ○ waiting   R04 +Sync'; ! grep -q 'lbo\.sh\|null' "$T/view" || fail "status for a person"
 "$L" status | grep -q '^  R04  PENDING  Sync' || fail "status in a pipe should stay as it is"
-view report; seen '^Finished requirements'; seen '^  R01 .*[^ ]$'; view roles R04; seen '✓ runs +security +only with the tag security'
+view report; seen '^Finished requirements'; seen '^  R01 .*[^ ]$'; view roles R04; seen '✓ runs +security +with the tag security'
 view impact --files shared.txt; seen '^Requirements that change the same files'; seen '^Features in those files'
+[ ! -e "$P/drafts/map.json" ] || fail "an installed map draft should not wait any longer"
+[ "$("$L" map | sed -n 1p)" = "Map    2 objectives, 4 features, 0 rules" ] || fail "map: $("$L" map)"
+"$L" map > "$T/view"; seen 'R05 has no feature: Undo'; "$L" map refresh > "$T/view" || fail "map refresh"; "$L" map > "$T/view"; seen '^It agrees with the backlog'
+"$L" map refresh > "$T/view"; seen 'nothing to change'; "$L" map-set > "$T/view" 2>&1 && fail "map-set without a draft"; seen 'there is no new map to install'
+view roles; seen 'Claude +Codex'; seen 'worker +for every requirement +sonnet +gpt'
 view projects; seen '^  loop '; view doctor; seen 'ready: '; view decisions open; seen '^no decisions'
 LBO_VIEW=1 "$L" impact NOPE > "$T/view" 2>&1 && fail "the view should keep the exit code of the command"; seen 'no draft'
 printf 'a new line\nloop: odd\n' | jq -nRr --arg view status --arg id "" --argjson w 0 --slurpfile b /dev/null --arg B "" --arg D "" --arg G "" --arg Y "" --arg R "" --arg Z "" -f "$SKILL/scripts/view.jq" > "$T/view" 2>&1 || true
 seen '^a new line$'   # a line that the view does not know is shown as it is
 for c in wt brief commit try rollback park exec diffcheck impact; do "$L" $c > "$T/view" 2>&1 && fail "$c without arguments"; seen '^lbo: usage: '; done
-LBO_VIEW= "$L" help | sed -n 's/^  \([a-z][a-z-]*\)  */&/p' | grep -v '^  lbo-loop' | awk 'length($0) > 104 { print; bad = 1 } END { exit bad }' > "$T/view" || fail "help lines should be short: $(cat "$T/view")"
+LBO_VIEW='' "$L" help | sed -n 's/^  \([a-z][a-z-]*\)  */&/p' | grep -v '^  lbo-loop' | awk 'length($0) > 104 { print; bad = 1 } END { exit bad }' > "$T/view" || fail "help lines should be short: $(cat "$T/view")"
 (cd / && "$L" path >/dev/null 2>&1) && fail "path should fail outside a git repo"
 (cd "$T" && "$L" path 2>&1 | grep -q 'there is one in ./my repo') || fail "path should name the repo below a parent folder"
 LBO_HOME="$PWD/.state" "$L" path >/dev/null 2>&1 && fail "path should refuse a state home inside the repo"

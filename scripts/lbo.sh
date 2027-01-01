@@ -72,7 +72,9 @@
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
 #   lbo.sh projects             every onboarded project with its loop and backlog status
 #   lbo.sh clean                remove this repo's external worktrees (branches are kept)
-#   lbo.sh roles [item]         which optional roles run for a backlog item, and on which tier
+#   lbo.sh roles [item]         which roles run for a requirement, and with which model on Claude Code and Codex
+#   lbo.sh map                  the project map: what it holds, and where it no longer agrees with the backlog
+#   lbo.sh map refresh          bring it in line with the backlog; no model, and the old one is kept as map.json.bak
 #   lbo.sh map-seed             start the project map from the backlog
 #   lbo.sh map-set [file]       install a confirmed map draft (default drafts/map.json)
 #   lbo.sh coverage             each top-level objective with its features and requirements
@@ -182,15 +184,11 @@ update_note() {   # at most once a day, and only on a terminal (never for an age
   printf '%slbo %s is available (this is %s). Update: %s%s\n\n' "$Y" "$lat" "$cur" "$how" "$Z" >&2
 }
 # Command groups for `lbo help`. Every command is in one; its text comes from the header above.
-HELP_GROUPS="Get started:setup check doctor init
-Every day:status dash watch report decisions deferred projects
-Requirements and map:request impact accept next backlog coverage roles map-seed map-set
-Code graph:graph g graph-int
-Finish and undo:flow verify batch gate land close try rollback set-aside clean
-Unattended runs:park decide
-Used by the agents:ref path wt brief tasks feature start finish handoff loop recover stale exec diffcheck commit testdiff diff
-Usage quota:usage statusline
-Help:help version"
+HELP_GROUPS="Get started:setup check init doctor version help
+See where things stand:status dash watch report coverage map roles decisions deferred impact projects stale usage
+Change something yourself:request decide backlog batch try rollback park loop clean
+The code graph (optional):graph g graph-int
+What the agents run (you rarely need these):next accept map-seed map-set tasks feature flow start finish handoff recover wt brief ref path exec commit diffcheck testdiff diff verify gate land set-aside close statusline"
 header_of() {   # the header lines of one command (and their continuation lines), with lbo.sh shown as lbo
   sed -n '2,/^set -eu/p' "$self" | awk -v c="$1" '
     /^#   lbo\.sh / { split($0, w, " "); on = (w[3] == c) }
@@ -200,8 +198,17 @@ header_of() {   # the header lines of one command (and their continuation lines)
 help_text() {
   local g cmd line desc
   banner; echo
-  printf '%sQuota-budgeted agent loops for Claude Code and Codex.%s Most work starts in the agent:\n' "$D" "$Z"
-  printf '  %s/lbo add <request>%s, then %snext%s   (Codex: %s$lbo%s)\n' "$C" "$Z" "$C" "$Z" "$C" "$Z"
+  printf '%sQuota-budgeted agent loops for Claude Code and Codex.%s\n' "$D" "$Z"
+  printf '\n%sIn the agent%s: type these in Claude Code as /lbo, in Codex as $lbo. They do the work.\n' "$B" "$Z"
+  while IFS='|' read -r cmd desc; do printf '  %s%-20s%s %s\n' "$C" "$cmd" "$Z" "$desc"; done <<'EOF'
+/lbo add <wish>|turn what you want into a requirement, and ask for your yes
+/lbo next [id]|build the next requirement, or the one named
+/lbo resume|go on where the last session stopped
+/lbo map <goals>|record what the product is for and what it already does
+/lbo plan <list>|bring an existing list of requirements into the backlog
+/lbo run <role> [id]|one role as a single step, such as security
+EOF
+  printf '\n%sIn your terminal%s: type these as lbo <command>. They show, record and undo; no model works.\n' "$B" "$Z"
   while IFS= read -r g; do
     printf '\n%s%s%s\n' "$B" "${g%%:*}" "$Z"
     for cmd in ${g#*:}; do
@@ -212,8 +219,8 @@ help_text() {
   done <<EOF
 $HELP_GROUPS
 EOF
-  printf '\n%sUnattended driver%s\n  %slbo-loop%s claude|codex [iterations] [--unattended]   one fresh session per step, until the backlog is done\n  %slbo-loop%s claude codex ...   two subscriptions in turn: when one is used up, the other goes on\n' "$B" "$Z" "$G" "$Z" "$G" "$Z"
-  printf '\n%slbo help <command>%s for its arguments.  Docs: https://github.com/alponitnatsoc/lbo\n' "$C" "$Z"
+  printf '\n%sWithout you%s: lbo-loop opens agent sessions by itself.\n  %slbo-loop%s claude|codex [iterations] [--unattended]   one fresh session per step, until the backlog is done\n  %slbo-loop%s claude codex ...   two subscriptions in turn: when one is used up, the other goes on\n' "$B" "$Z" "$G" "$Z" "$G" "$Z"
+  printf '\n%slbo help <command>%s explains one, with examples.  Docs: https://github.com/alponitnatsoc/lbo\n' "$C" "$Z"
 }
 
 # ---- code graph: graphify in code-only mode ------------------------------------------------------
@@ -1376,7 +1383,20 @@ EOT
   help|-h|--help)
     if [ -n "${1:-}" ]; then
       h=$(header_of "$1"); [ -n "$h" ] || die "no command '$1'; lbo help lists them"
-      printf '%s\n' "$h"
+      printf '%s%s%s\n' "$G" "$h" "$Z"
+      # its section of the guide, so the two never differ: **bold**, `code`, [links](...) and code blocks become plain text with colours
+      awk -v c="$1" -v B="$B" -v C="$C" -v Z="$Z" '
+        /^##/ { on = ($0 == "### `" c "`"); next }
+        !on { next }
+        /^```/ { code = !code; if (code && $0 ~ /mermaid/) skip = 1; else if (!code) skip = 0; next }
+        skip { next }
+        code { print "    " C $0 Z; next }
+        /^\|-/ || /^\| Form \| What it does \|$/ { next }
+        /^\| / { gsub(/^\| | \|$/, ""); at = index($0, " | "); $0 = "  " substr($0, 1, at - 1) "\n      " substr($0, at + 3) }
+        { while (match($0, /\]\([^)]*\)/)) $0 = substr($0, 1, RSTART - 1) substr($0, RSTART + RLENGTH)
+          gsub(/\[/, ""); gsub(/`/, "")
+          while (match($0, /\*\*[^*]+\*\*/)) $0 = substr($0, 1, RSTART - 1) B substr($0, RSTART + 2, RLENGTH - 4) Z substr($0, RSTART + RLENGTH)
+          print }' "$SKILL_DIR/docs/commands.md" 2>/dev/null | cat -s
     else help_text; fi
     ;;
   version)   # needs no repository, and creates nothing
@@ -1522,7 +1542,7 @@ EOT
     # Item settings override the project's choices and local role defaults.
     id=${1:-}; s=$(state); bl=$(backlog_file "$s")
     jq -nr --arg id "$id" --slurpfile cfg "$CFG" --slurpfile backlog "$bl" --rawfile defaults <(
-      for role in analyst architect validator diagnostician security performance docs; do
+      for role in worker verifier merger analyst architect validator diagnostician security performance docs decider; do
         printf '%s %s\n' "$role" "$(role_default "$role")"
       done
     ) '
@@ -1533,11 +1553,12 @@ EOT
         (($defaults | split("\n")[] | select(length > 0) | split(" ")) as [$role,$tier,$effort,$turns,$default]
           | ($cfg[0].roles[$role] // {}) as $role_cfg
           | (($item.roles[$role] | rule) // ($project.roles[$role] | rule) // $role_cfg.run // $default) as $run
-          | (if $run == "on_fail" then "on failure"
+          | ($role_cfg.tier // $tier) as $t | (["claude", "codex"] | map("\(.)=\($cfg[0].models[$t][.] // "?")") | join(" ")) as $models
+          | (if $run == "on_fail" then "on failure" elif $run == "unattended" then "unattended"
              elif $run == "always" or ($run == "medium" and $size != "S") or ($run == "large" and $size == "L")
                 or ($run == "tagged" and ($tags | index($role)) != null) then "yes" else "no" end) as $on
           | [($role + " " * (14 - ($role | length))), ($on + " " * (10 - ($on | length))),
-             "\($role_cfg.tier // $tier)/\($role_cfg.effort // $effort)  (rule: \($run))"] | join(" ")
+             "\($t)/\($role_cfg.effort // $effort)  (rule: \($run))  \($models)"] | join(" ")
         )'
     ;;
   map-seed)
@@ -1599,6 +1620,40 @@ EOT
         ([$fs[] | select(.objectives == [])] | select(. != []) | "", "\($B)Features that serve no objective\($Z)", (.[] | rows)),
         ([$fs[].state] as $all | if $all | index("no req") then "", "no req: planned, and no requirement builds it yet" else empty end),
         ([$fs[].rs[].state] as $all | if $all | index("missing") then "missing: the map names a requirement that is not in the backlog" else empty end)' "$s/map.json"
+    ;;
+  map)
+    # Show the map and its differences with the backlog; `refresh` settles them. Objectives, goal and rules are the person's words: never changed here.
+    s=$(state); r=$(root); case ${1:-} in ''|refresh) ;; *) die "usage: lbo.sh map [refresh]" ;; esac
+    [ -f "$s/map.json" ] || die "no map yet. Start one from the backlog: lbo.sh map-seed. Or say in the agent what the product is for: /lbo map <objectives>"
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    jq --slurpfile b "$(backlog_file "$s")" '($b[0].items // []) as $items | (reduce $items[] as $i ({}; .[$i.id] = $i)) as $by
+      | def landed: . == "DONE" or . == "PARTIAL";
+      .features = (.features // []) | (.features | map(.id)) as $ids | ([.features[].reqs // [] | .[]]) as $known
+      | ([$items[] | select((.status | IN("REPLACED", "REMOVED") | not) and (.id as $i | $known | index($i) | not))]) as $new
+      | reduce $new[] as $i ({map: ., said: []}; ($i.feature // "F-\($i.id)") as $f
+          | if .map.features | any(.id == $f) then .map.features |= map(if .id == $f then .reqs = ((.reqs // []) + [$i.id]) else . end) | .said += ["\($i.id) belongs to \($f), which does not name it"]
+            else .map.features += [{id: $f, name: $i.title, status: "planned", reqs: [$i.id], modules: ($i.writes // []), objectives: []}] | .said += ["\($i.id) has no feature: \($i.title)"] end)
+      | reduce (.map.features | to_entries[]) as $e (.; $e.value as $f | [($f.reqs // [])[] | $by[.].status // empty] as $st
+          | if $f.status == "planned" and any($st[]; landed) and all($st[]; landed or IN("REPLACED", "REMOVED")) then .map.features[$e.key].status = "implemented" | .said += ["\($f.id) is planned, but \($f.reqs | join(", ")) landed"]
+            elif $f.status == "implemented" and $st != [] and all($st[]; . == "ROLLED_BACK") then .map.features[$e.key].status = "planned" | .said += ["\($f.id) is implemented, but \($f.reqs | join(", ")) was rolled back"] else . end)
+      ' "$s/map.json" > "$tmp/both"
+    if [ "${1:-}" = refresh ]; then
+      [ "$(jq '.said | length' "$tmp/both")" -gt 0 ] || { echo "the map agrees with the backlog: nothing to change"; exit 0; }
+      jq .map "$tmp/both" > "$tmp/map.json"; core map-set -- "$tmp/map.json"
+      jq -r '.said[] | "  settled: " + .' "$tmp/both"; echo "the map before this is in $s/map.json.bak"
+      exit 0
+    fi
+    columns
+    jq -r --slurpfile n "$tmp/both" --argjson w "$w" --arg B "$B" --arg D "$D" --arg Y "$Y" --arg G "$G" --arg Z "$Z" '
+      def wrap($in): if $w == 0 or $w - $in < 30 then . else reduce splits("\\s+") as $x ([""]; if .[-1] == "" then .[-1] = $x elif (.[-1] + " " + $x | length) <= $w - $in then .[-1] += " " + $x else . + [$x] end) | join("\n" + " " * $in) end;
+      (.nfr // []) as $rules | $n[0].said as $said
+      | "\($B)Map\($Z)    \((.objectives // []) | length) objectives, \((.features // []) | length) features, \($rules | length) rules",
+        "\($B)Goal\($Z)   \(if (.goal // "") == "" then "\($D)not written yet\($Z)" else .goal | wrap(7) end)", "",
+        (if $rules == [] then empty else "\($B)Rules that always hold\($Z)", ($rules[] | "  \(.id)\(" " * ([5 - (.id | length), 1] | max))\($D)\(.kind)\($Z)  \(.rule | if length > 90 and $w > 0 then .[:87] + "..." else . end)"), "" end),
+        (if $said == [] then "\($G)It agrees with the backlog.\($Z)" else "\($Y)No longer in line with the backlog:\($Z)", ($said[] | "  " + .), "  settle these: lbo.sh map refresh   (no model; objectives, goal and rules stay)" end)' "$s/map.json" | if [ -t 1 ]; then typed; else cat; fi
+    [ ! -f "$s/drafts/map.json" ] || echo "A draft waits for your yes: $s/drafts/map.json   (install it: lbo.sh map-set)"
+    echo; echo "objectives and what serves them: lbo.sh coverage"
+    echo "other objectives, or a new map from a document: in the agent, /lbo map <objectives or file>"
     ;;
   map-set)
     # Install a confirmed map draft, keeping the previous one as a backup.
@@ -2536,5 +2591,7 @@ EOF
     fi
     ;;
   "") help_text ;;
+  add|resume|plan|run)
+    die "'$cmd' is for the agent, which does the work: type /lbo $cmd in Claude Code, or \$lbo $cmd in Codex, inside this repository. In the terminal: lbo help" ;;
   *) echo "lbo: unknown command '$cmd'" >&2; echo "run lbo help for the list, or lbo help <command> for one" >&2; exit 2 ;;
 esac

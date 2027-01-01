@@ -694,7 +694,7 @@ pub fn map_seed(folders: &Folders, out: &mut String) -> Result<(), Failure> {
     let store = Store::open(folders)?;
     let Some(backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     if folders.map().exists() {
-        return refuse("map.json already exists");
+        return refuse("this project has a map already. See it: lbo.sh map. Bring it in line with the backlog: lbo.sh map refresh");
     }
     let feature = |item: &Item| MapFeature {
         id: format!("F-{}", item.id),
@@ -724,7 +724,7 @@ pub fn map_set(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         _ => return refuse("usage: lbo.sh map-set [file]"),
     };
     if !path.is_file() {
-        return refuse(format!("draft {} is missing", path.display()));
+        return refuse(format!("there is no new map to install: {} does not exist. The map in use did not change; see it: lbo.sh map. For a new one, say in the agent: /lbo map <objectives or a document>", path.display()));
     }
     let draft: Value = model::read(&path)?;
     if !["objectives", "features"].iter().all(|field| draft.get(field).is_some_and(Value::is_array)) {
@@ -737,6 +737,10 @@ pub fn map_set(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         change = change.text(folders.project.join("map.json.bak"), previous);
     }
     store.save(change.json(folders.map(), &map)?)?;
+    if args.words.is_empty() {
+        // It is the map now. Left there, it would look as if it still waited, and a later map-set would bring old facts back.
+        let _ = fs::remove_file(&path);
+    }
     let _ = writeln!(out, "map installed: {} objectives, {} features, {} rules", map.objectives.len(), map.features.len(), map.nfr.len());
     Ok(())
 }

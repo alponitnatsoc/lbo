@@ -34,7 +34,7 @@ def none: . == null or . == "" or . == "null" or . == "none";
         elif $l | test("^loop: ") then ($l | capture("^loop: (?<s>\\S*) mode=(?<m>\\S*) runtime=(?<r>\\S*) *(?<note>.*)")) as $c
           | .out = "\("Loop" | title)      \($c.s | loop)  \("\($c.m), \($c.r)" | dim)" + (if $c.note == "" then "" else "\n          " + ($c.note | wrap(10)) end)
         elif $l | test("^feature: ") then ($l | capture("^feature: (?<id>.*) gate=(?<g>.*)$")) as $c | .part = "task"
-          | .out = (if ($c.id | none) or ($c.g == "CLOSED" and $states[$c.id] != "ACTIVE") then "\("Now" | title)       no requirement is being built" + (if any($items[]; .status == "PENDING") then "\("; start the next one: lbo next" | dim)" else "" end)
+          | .out = (if ($c.id | none) or ($c.g == "CLOSED" and $states[$c.id] != "ACTIVE") then "\("Now" | title)       no requirement is being built" + (if any($items[]; .status == "PENDING") then "\("; build the next one: /lbo next in the agent" | dim)" else "" end)
                     else "\("Now" | title)       \($c.id | title)  \($titles[$c.id] // "" | fit(12 + ($c.id | length)))\n          \("step \($c.g)" | dim)" end)
         elif $l | test("^NOT PASSED YET") then .part = "checks" | .out = "\n\("Left for later, not passed yet" | title)  \("details: lbo deferred" | dim)"
         elif $l | test("^backlog: ") then .part = "item" | .out = "\n\("Backlog" | title)   \($l[9:])"
@@ -62,11 +62,12 @@ def none: . == null or . == "" or . == "null" or . == "none";
 
   def roles:
     ($lines[0] | capture("^item: (?<id>.*)  size: (?<size>.*)  tags: (?<tags>.*)$")) as $c
-    | "\(if $c.id == "none" then "Roles for a requirement of size \($c.size)" else "Roles for \($c.id)" end | title)\(if $c.id == "none" then "" else "  \($titles[$c.id] // "" | fit(12 + ($c.id | length)))\n\("size \($c.size), tags: \(if $c.tags == "" then "none" else $c.tags end)" | dim)" end)", "",
-      ($lines[1:][] | capture("^(?<role>\\S+) +(?<on>yes|no|on failure) +(?<tier>\\S+)/(?<effort>\\S+) +\\(rule: (?<rule>.*)\\)$") as $r
+    | "\(if $c.id == "none" then "Roles for a requirement of size \($c.size)" else "Roles for \($c.id)" end | title)\(if $c.id == "none" then "" else "  \($titles[$c.id] // "" | fit(12 + ($c.id | length)))\n\("size \($c.size), tags: \(if $c.tags == "" then "none" else $c.tags end)" | dim)" end)", "", (spaces(33) + ("when" | pad(25)) + ("Claude" | pad(9)) + ("Codex" | pad(16)) + "effort" | dim),
+      ($lines[1:][] | capture("^(?<role>\\S+) +(?<on>yes|no|on failure|unattended) +(?<tier>[^/ ]+)/(?<effort>\\S+) +\\(rule: (?<rule>.*)\\)  claude=(?<claude>.*) codex=(?<codex>.*)$") as $r
         | "  \(if $r.on == "yes" then $G + "✓ runs      " elif $r.on == "no" then $D + "- skipped   " else $Y + "◐ if needed " end)\($Z)  \($r.role | pad(15))\(
-            {always: "for every requirement", off: "switched off", medium: "for size M and L", large: "only for size L", tagged: "only with the tag \($r.role)", on_fail: "when a check fails"}[$r.rule] // $r.rule | pad(32))\("model \($r.tier), effort \($r.effort)" | dim)"),
-      "", ("change it for one requirement: lbo backlog set <id> '{\"roles\": {\"docs\": true}}'" | dim);
+            {always: "for every requirement", off: "switched off", medium: "for size M and L", large: "only for size L", tagged: "with the tag \($r.role)", on_fail: "when a check fails", unattended: "in unattended runs"}[$r.rule] // $r.rule | pad(25))\($r.claude | pad(9))\($r.codex | pad(16))\($r.effort | dim)"),
+      "", ("the session that gives out the work uses the model you started it with; models and roles are set in ~/.agent-orchestrator/config.json," | dim),
+      ("then: lbo setup. For one requirement: lbo backlog set <id> '{\"roles\": {\"docs\": true}}'" | dim);
 
   def impact:
     foreach $lines[] as $l ({part: ""}; .out = null

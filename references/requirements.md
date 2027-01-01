@@ -23,6 +23,7 @@ changed as a side effect.
  "links": [{"from": "R05", "to": "R03", "type": "depends | extends | conflicts | replaces"}]}
 ```
 
+- `lbo.sh map` shows the map and where it no longer agrees with the backlog; `lbo.sh map refresh` settles that without a model.
 - No map yet: `lbo.sh map-seed` builds one from the backlog (one feature per requirement, links
   from `deps`). Then ask the user for the goal in one or two sentences and for any rule that
   must always hold (those become `nfr` entries). Write a copy of the map with both added to

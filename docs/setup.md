@@ -9,7 +9,8 @@ Which version you run, and from where: `lbo version`.
 - [What you need](#what-you-need)
 - [Install](#install), and [the Rust program](#the-rust-program)
 - [Machine setup, once](#machine-setup-once) and [the settings](#settings)
-- [Project setup, once per repository](#project-setup-once-per-repository)
+- [Project setup, once per repository](#project-setup-once-per-repository): [a new project](#a-new-project), [a project already in progress](#a-project-already-in-progress)
+- [Updating, and what an update never touches](#updating-and-what-an-update-never-touches)
 
 ## What you need
 
@@ -187,3 +188,27 @@ scope, files and validations needs no Architect call at all. Tests that already 
 the first time the validations run, so they are not treated as regressions later. To give the
 skill the bigger picture, run `map` once with the product's objectives and `plan` with your
 list of requirements.
+
+## Updating, and what an update never touches
+
+| You installed with | Type |
+|---|---|
+| Homebrew | `brew upgrade lbo`, then `lbo setup` |
+| A clone | `git pull` in its folder, then `lbo setup` |
+
+Then `lbo version` shows the new number, and `lbo check` says `ok`. Do it while no `lbo-loop` runs, and open a new agent session
+afterwards: a session keeps the instructions it began with.
+
+What lbo brings and what is yours are in different places:
+
+| What | Where | An update |
+|---|---|---|
+| lbo's own rules, role instructions and default values | The folder of lbo itself | Replaces them. Keep nothing of yours there |
+| The role agents | `~/.claude/agents/lbo-*.md`, `~/.codex/agents/lbo-*.toml` | `lbo setup` makes them new from lbo's rules and your `config.json`. A change made by hand in these files is lost |
+| Your settings for all projects: plan, models, limits, roles | `~/.agent-orchestrator/config.json` | Never touches it |
+| The rules and settings of one project: what must always hold, how work lands, which roles run, its checks | `map.json` and `backlog.json` in `~/.agent-orchestrator/projects/<project>/` | Never touches them |
+| The project's own conventions | `CLAUDE.md` or `AGENTS.md` in its repository | Never touches them |
+
+Because `config.json` is never changed, it also does not get new default values: a setting it does not have works with lbo's default, but the models
+it names stay until you change them. To see where yours differs: `diff <(jq -S . ~/.agent-orchestrator/config.json) <(jq -S . <lbo's folder>/templates/config.json)`;
+`lbo version` names the folder.
