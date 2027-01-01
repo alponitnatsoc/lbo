@@ -62,7 +62,7 @@ jq 'del(.models.t2.claude)' "$cfg" > "$T/edit"; mv "$T/edit" "$cfg"
 cat > "$LBO_CMD" <<'SH'
 #!/bin/sh
 touch "$T/running"
-while [ ! -f "$T/release" ]; do sleep 0.1; done
+while [ -d "$T" ] && [ ! -f "$T/release" ]; do sleep 0.1; done
 exec "$L" loop done finished
 SH
 chmod +x "$LBO_CMD"
