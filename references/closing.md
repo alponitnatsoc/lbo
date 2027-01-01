@@ -72,7 +72,7 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 - **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
 - **There is a change,** and when its `kind` is `behavior`, **a listed check was seen to fail without it:** `lbo.sh verify` puts the new tests on the old
   code and runs the listed checks there. One that passes there shows nothing. `refactor` and `docs` use the checks that were there. When it cannot be shown
-  this way (tests in the file they test, a check that needs more than what is in git): ask, and record the yes as `<id>-red`.
+  this way (tests in the file they test, a check that needs more than what is in git): ask the person, whose own yes is the only one that counts (`<id>-red`; unattended: park).
 - **Each review that is on has passed on this content** (see "Security and Performance reviewers").
 - **Every listed check passed on exactly this content,** or waits for the full run (see "Tests by risk"). `exec` records the content with each run, uncommitted changes
   included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits

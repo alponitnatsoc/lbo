@@ -2156,6 +2156,48 @@ t_trust_reviews() {   # a review that is on needs a recorded pass on what lands
   reviewed '.items[0].tags = ["security"]'; ok start R01 security; put "$I" src/a.x later late; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; no "was of other content" gate next
 }
 
+t_trust_findings() {   # what the review of these rules found: each was a way around one of them
+  local answer base
+  # a draft cannot say that it landed already
+  kinded refactor 'test -s src/a.x'; bug '.item.checkpoint = {"after": "x"} | .item.result = {"tasks": 1} | .item.parked = {"at": 1, "why": "x"} | .item.rolled_back_at = 1 | .item.by = "R01"'; ok accept R05
+  is "$S/backlog.json" '.items[] | select(.id == "R05") | .checkpoint == null and .result == null and .parked == null and .rolled_back_at == null and .by == null'
+  # a yes leaves findings out, and is no review
+  reviewed_1() { kinded refactor 'test -s src/a.x'; edit backlog.json '.items[0].tags = ["security"]'; put "$I" src/a.x tidier work; ok verify; at_land; }
+  reviewed_1; ok decide --by person R01-review q APPROVE "no need"; no "security: has no recorded verdict" land ff
+  # a change of behavior without a listed check shows nothing; and only the person can say that it cannot be shown
+  kinded behavior 'sh tests/b_test.sh'; edit backlog.json '.items[0] |= (.checks = [] | .accept = [{"text": "it looks right", "proof": "person", "control": "none"}])'; edit board.json '.feature.checks = []'; put "$I" src/a.x new work; at_land; no "it lists no check" land ff; no "it lists no check" verify
+  kinded behavior 'test -s src/a.x'; put "$I" src/a.x new work; no "it passes on the old code" verify; at_land
+  ok start R01-red decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nseen\n' > "$S/findings/decision-R01-red.md"; ok finish R01-red decider DONE; no "no listed check fails" land ff
+  # an answer counts once: the next step needs one of its own
+  reviewed_1; ok start R01 security; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; put "$I" src/a.x other later; ok verify; no "was of other content" land ff
+  ok start R01 security; ok finish R01 security DONE; says "no verdict recorded"; no "was of other content" land ff; same "Verdict: CLEAR" "$(cat "$S/findings/security-R01.md.old")" "the earlier answer"
+  printf 'Decision: APPROVE\nLimit: none\n\nseen\n' > "$S/findings/decision-R01-testdiff.md"; ok start R01-testdiff decider; no "must begin with a Decision: line" finish R01-testdiff decider DONE
+  # a yes to changed tests that an earlier version let an unattended session give itself
+  kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh 'setup 1' weaker; ok decide R01-testdiff q APPROVE w; no_alone "grep -q new src/a.x" testdiff all; ok testdiff all
+  # the folder is clean for each of the two runs, ignored files too
+  kinded behavior 'test -e .stamp || { : > .stamp; exit 1; }'; echo .stamp >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; put "$I" src/a.x new work; : > "$I/.stamp"; no "it fails in a fresh checkout of the new code as well" verify
+  # leaving a shell test early is listed, with a number too, and not when it says that the test failed
+  for answer in 'return 0' 'return  0 # later' '[ -x x ] || return 0' 'exit  0'; do
+    kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh "$(printf 'setup 1\n%s\ngrep -q new src/a.x' "$answer")" off; no "added: $answer" testdiff all
+  done
+  for answer in 'return 1' 'exit 1' 'trap clean EXIT' 'returned 0'; do
+    kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh "$(printf 'setup 1\n%s\ngrep -q new src/a.x' "$answer")" on; ok testdiff all
+  done
+}
+t_trust_branch() {   # whose change it is, and where it has to be
+  # somebody else's commit is no change of this requirement, whether its branch was made before or after it
+  made_late() { kinded refactor 'test -s src/a.x'; way "$1"; git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; rm -f "$S/logs/branches.jsonl"; }
+  made_late ff; put . src/b.x other "not of R01"; ok wt _int; ok verify; at_land; no "there is no change" land ff; no "there is no change" gate next
+  made_late manual; put . src/b.x other "not of R01"; at_land; no "there is no change" gate next
+  # merged, and its branch deleted after that: still its own change
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; ok gate next; at_land; no "ready to land, and not DONE" gate next
+  git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; no "cannot leave LAND yet" gate next
+  git merge -q "$(jq -r 'select(.event == "built") | .commit' "$S/logs/branches.jsonl" | tail -1)"; ok wt _int; ok exec check-1 'test -s src/a.x'; ok gate next; ok close
+  # merged into another branch than the one it began on
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; git checkout -q -b scratch; git merge -q lbo/R01/integration; no "lbo/R01/integration is not in main" gate next
+  edit board.json '.feature.gate = "CLOSED"'; no "lbo/R01/integration is not in main" close; at_land; git checkout -q main; git merge -q lbo/R01/integration; ok gate next; ok close
+}
+
 # ---- run them ------------------------------------------------------------------------------------
 # These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
 ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"

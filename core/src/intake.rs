@@ -344,6 +344,8 @@ fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, befor
     item.delegated = yes;   // never from the draft, which an agent wrote
     item.missing.clear();
     item.completed_by = None;
+    // Nor can a draft say what only happens later.
+    (item.checkpoint, item.result, item.parked, item.rolled_back_at, item.by) = (None, None, None, None, None);
     item.status = Some(ItemStatus::Pending);
     item.method = Some("skill".to_string());
     item.reverify = draft.effects.iter().filter(|effect| effect.action == Action::Reverify).map(|effect| effect.id.clone()).collect();

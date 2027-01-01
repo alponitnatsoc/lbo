@@ -64,6 +64,17 @@ pub struct Red<'a> {
     pub why: String,
 }
 
+/// One line of logs/branches.jsonl: what happened to the integration branch, which git forgets when it is deleted.
+/// "next": the requirement began, with `branch` checked out. "made": the branch was made here. "built": its tip at a
+/// closing step.
+#[derive(Serialize)]
+pub struct Trace<'a> {
+    pub req: &'a str,
+    pub event: &'a str,
+    pub commit: &'a str,
+    pub branch: &'a str,
+}
+
 /// The commands that run the file named after them.
 const RUNNERS: [&str; 11] = ["sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "source", "."];
 
@@ -148,33 +159,72 @@ impl Repo<'_> {
         }
     }
 
-    /// The requirement's own change: the commit it is compared with, and what it ends with. None on a board without a base.
-    fn own_change(&self) -> Option<(String, String)> {
+    /// Keeps where the integration branch was; once for the same place.
+    pub fn trace(&self, event: &str, commit: &str, branch: &str) -> Result<(), Failure> {
+        let known = self.traced(event).is_some_and(|last| field(&last, "commit") == commit && field(&last, "branch") == branch);
+        if known || self.fid.is_empty() {
+            return Ok(());
+        }
+        append(&self.state.join("logs/branches.jsonl"), &Trace { req: &self.fid, event, commit, branch })
+    }
+
+    /// The last of these since the requirement began, or began again.
+    fn traced(&self, event: &str) -> Option<Value> {
+        let all: Vec<Value> = records_in(&self.state.join("logs/branches.jsonl")).into_iter().filter(|line| field(line, "req") == self.fid).collect();
+        let since = all.iter().rposition(|line| field(line, "event") == "next").unwrap_or(0);
+        all.into_iter().skip(since).rfind(|line| field(line, "event") == event)
+    }
+
+    /// Where the integration branch was made, unless it is known already: one made again after a merge began earlier.
+    pub fn trace_made(&self) -> Result<(), Failure> {
         let integration = self.integration();
-        let tip = self.rev(&format!("refs/heads/{integration}^{{commit}}"));
-        let from = match &tip {
-            Some(_) => self.start_of(&integration),
-            None => self.base(),
-        };
-        let from = self.rev(&format!("{from}^{{commit}}")).filter(|_| !from.is_empty())?;
-        Some((from, tip.or_else(|| self.rev("HEAD^{commit}"))?))
+        match self.rev(&format!("refs/heads/{integration}^{{commit}}")).filter(|_| self.traced("made").is_none()) {
+            Some(tip) => self.trace("made", &tip, &integration),
+            None => Ok(()),
+        }
+    }
+
+    pub fn trace_built(&self) -> Result<(), Failure> {
+        let integration = self.integration();
+        self.rev(&format!("refs/heads/{integration}^{{commit}}")).map_or(Ok(()), |tip| self.trace("built", &tip, &integration))
+    }
+
+    /// The last commit of the requirement's work: its branch, or where that was before it was deleted.
+    fn work_tip(&self) -> Option<String> {
+        let built = || self.rev(&format!("{}^{{commit}}", field(&self.traced("built")?, "commit")));
+        self.rev(&format!("refs/heads/{}^{{commit}}", self.integration())).or_else(built)
+    }
+
+    /// The requirement's own change: the commit it is compared with, and what it ends with. None without either.
+    fn own_change(&self) -> Option<(String, String)> {
+        let tip = self.work_tip()?;
+        let from = self.start_of(&tip);
+        // What came to the person's branch between `next` and the first task is not the requirement's.
+        let made = self.traced("made").map(|made| field(&made, "commit").to_string());
+        let from = made.filter(|made| self.holds(&from, made) && self.holds(made, &tip)).unwrap_or(from);
+        Some((self.rev(&format!("{from}^{{commit}}")).filter(|_| !from.is_empty())?, tip))
     }
 
     /// A requirement that changed nothing is not finished by that.
     pub fn nothing_changed(&self) -> Option<String> {
-        let (from, tip) = self.own_change().filter(|_| self.kind() != Kind::NotSaid)?;
-        (self.tree_of(&from) == self.tree_of(&tip)).then(|| {
+        if self.kind() == Kind::NotSaid {
+            return None;
+        }
+        // A branch that is not there and that no closing step saw was never built.
+        let same = self.own_change().map_or_else(|| self.work_tip().is_none(), |(from, tip)| self.tree_of(&from) == self.tree_of(&tip));
+        same.then(|| {
             format!("  there is no change: {fid} ends with the files it began with, so nothing was built and it cannot be DONE\n  Build it. When it turns out that nothing has to change: lbo.sh park \"nothing to change: <how you know>\", and the person decides what becomes of it", fid = self.fid)
         })
     }
 
-    /// The last yes `<id>-<what>` of the person or a Decider, when what they said it to is still the content.
+    /// The last yes `<id>-<what>` of the person, or a Decider where theirs counts, when what they said it to is still the content.
     fn approved_now(&self, what: &str, tip: &str) -> bool {
         let folders = Folders { home: PathBuf::new(), project: self.state.clone(), lane: self.state.clone(), root: self.root.clone() };
         let all: Vec<Decision> = decisions::all(&folders).unwrap_or_default();
         let Some(yes) = decisions::latest(&all, &format!("{}-{what}", self.fid)) else { return false };
         let at = yes.tip.clone().unwrap_or_default();
-        yes.is_yes() && decisions::is_separate(yes) && !at.is_empty() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(tip)).is_ok()
+        let whose = if what == "review" { decisions::is_separate(yes) } else { yes.is_by_person() };
+        yes.is_yes() && whose && !at.is_empty() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(tip)).is_ok()
     }
 
     // ---- a check that failed without the change ----------------------------------------------------
@@ -213,9 +263,9 @@ impl Repo<'_> {
     }
 
     /// What has to run to see a check fail without the change: a commit of the old code with the new tests, and the new one.
-    /// None when nothing has to: another kind of change, no listed check, seen already, or approved.
+    /// None when nothing has to: another kind of change, seen already, or approved by the person.
     pub fn red_to_show(&self) -> Result<Option<(String, String)>, Failure> {
-        if self.kind() != Kind::Behavior || self.needed_checks().is_empty() {
+        if self.kind() != Kind::Behavior {
             return Ok(None);
         }
         let Some((from, tip)) = self.own_change() else { return Ok(None) };
@@ -250,6 +300,9 @@ impl Repo<'_> {
     pub fn red_missing(&self) -> Result<Option<String>, Failure> {
         let Some((tree, _)) = self.red_to_show()? else { return Ok(None) };
         let known = self.reds(&tree);
+        if self.needed_checks().is_empty() {
+            return Ok(Some(format!("  it lists no check, so none can show that it does anything. Add one that fails on the old code: lbo.sh feature check \"<command>\", then: lbo.sh verify\n  Only a person can see it: they say so with lbo.sh decide --by person {}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"", self.fid)));
+        }
         if known.is_empty() {
             return Ok(Some("  no check was seen to fail without this change: lbo.sh verify runs them on the old code with the new tests".to_string()));
         }
@@ -258,7 +311,7 @@ impl Repo<'_> {
             list.push_str(&format!("\n    {}\n      {}", field(red, "cmd"), field(red, "why")));
         }
         Ok(Some(format!(
-            "  no listed check fails without this change, so none shows that it does anything:{list}\n  Add a test that fails on the old code to a listed check (a new one: lbo.sh feature check \"<command>\"), then: lbo.sh verify\n  No behavior changes: the person says so with lbo.sh backlog set {fid} '{{\"kind\": \"refactor\"}}' (or \"docs\")\n  It cannot be shown this way (tests in the file they test, a check that needs more than what is in git): ask the person\n  (unattended: the Decider, with the id {fid}-red), then: lbo.sh decide --by person {fid}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"",
+            "  no listed check fails without this change, so none shows that it does anything:{list}\n  Add a test that fails on the old code to a listed check (a new one: lbo.sh feature check \"<command>\"), then: lbo.sh verify\n  No behavior changes: the person says so with lbo.sh backlog set {fid} '{{\"kind\": \"refactor\"}}' (or \"docs\")\n  It cannot be shown this way (tests in the file they test, a check that needs more than what is in git): ask the person,\n  whose own yes is the only one that counts (unattended: lbo.sh park), then: lbo.sh decide --by person {fid}-red \"<question>\" \"APPROVE\" \"<what shows it instead>\"",
             fid = self.fid
         )))
     }
@@ -274,16 +327,17 @@ impl Repo<'_> {
         }
         let tree = self.tree_of(tip);
         let mut list = String::new();
+        let accepted = self.approved_now("review", tip); // leaves findings as they are; it is no review
         for review in reviewers(self)? {
             let why = match feature.get("reviews").and_then(|reviews| reviews.get(review)) {
                 None => "has no recorded verdict".to_string(),
                 Some(seen) if self.same_content(&self.tree_of(field(seen, "tip")), field(seen, "tip"), &tree).is_err() => "was of other content than what would land".to_string(),
-                Some(seen) if field(seen, "verdict") != "pass" => format!("has findings: {}", field(seen, "file")),
+                Some(seen) if field(seen, "verdict") != "pass" && !accepted => format!("has findings: {}", field(seen, "file")),
                 Some(_) => continue,
             };
             list.push_str(&format!("\n    {review}: {why}"));
         }
-        if list.is_empty() || self.approved_now("review", tip) {
+        if list.is_empty() {
             return Ok(None);
         }
         Ok(Some(format!(
@@ -294,16 +348,23 @@ impl Repo<'_> {
 
     // ---- on the person's branch --------------------------------------------------------------------
 
-    /// With `manual` landing the person merges. Until then the work is ready to land, and not DONE.
+    /// With `manual` landing the person merges, into the branch on which the requirement began. Until then the work is
+    /// ready to land, and not DONE.
     pub fn not_merged(&self) -> Option<String> {
         if self.kind() == Kind::NotSaid {
             return None;
         }
+        let tip = self.work_tip()?;
         let integration = self.integration();
-        self.rev(&format!("refs/heads/{integration}^{{commit}}"))?;
-        (!self.brought_in(&integration, "HEAD")).then(|| {
-            let on = crate::landing::branch_in(&self.root);
-            format!("{fid} is ready to land, and not DONE: {integration} is not in {on}. The person merges it: git merge {integration}   Then the same command again", fid = self.fid)
+        let known = self.rev(&format!("refs/heads/{integration}")).is_some();
+        let work = if known { integration } else { tip.clone() };
+        let began = self.traced("next").map(|next| field(&next, "branch").to_string()).unwrap_or_default();
+        let (on, to) = match self.rev(&format!("refs/heads/{began}^{{commit}}")).filter(|_| !began.is_empty()) {
+            Some(commit) => (began, commit),
+            None => (crate::landing::branch_in(&self.root), "HEAD".to_string()),
+        };
+        (!self.brought_in(&tip, &to)).then(|| {
+            format!("{fid} is ready to land, and not DONE: {work} is not in {on}. The person merges it, with {on} checked out: git merge {work}   Then the same command again", fid = self.fid)
         })
     }
 }

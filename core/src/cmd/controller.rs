@@ -230,7 +230,8 @@ fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
         };
         let run = |commit: &str, label: &str| -> Result<u8, Stop> {
             shown_in(&here, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--force", "--detach", commit])?;
-            git::run(&here, &["clean", "-fdq"])?;
+            // ignored files too: what one run leaves could make the next one pass
+            git::run(&here, &["clean", "-ffdxq"])?;
             let request = Request {
                 folder: &here,
                 times: 1,

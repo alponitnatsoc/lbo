@@ -160,6 +160,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                 return die("the requirement is already CLOSED");
             }
             let mut at = String::new();
+            gate.repo.trace_built()?;
             if current == "REVIEW" {
                 let tip = gate.repo.rev(&format!("refs/heads/{}^{{commit}}", gate.repo.integration())).unwrap_or_else(|| "HEAD".to_string());
                 if let Some(missing) = gate.repo.reviews_missing(&tip)? {

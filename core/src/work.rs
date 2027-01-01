@@ -65,6 +65,7 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         // Naming the role a task row has anyway means the task.
         Some(role) if books.board.task(id).is_none_or(|task| task.role() != role) => {
             start_step(folders, &mut books, id, role, args.tier(role)?, owner, now)?;
+            put_answer_away(folders, &books.board, id, role)?;
             let _ = writeln!(out, "{id}/{role} IN_PROGRESS");
         }
         _ => {
@@ -73,6 +74,20 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         }
     }
     store.save(books.change(folders)?)
+}
+
+/// The answer of an earlier step is none of this one. It is kept next to it, for who wants to read it.
+fn put_answer_away(folders: &Folders, board: &Board, id: &str, role: &str) -> Result<(), Failure> {
+    let name = match review_of(role, id, board.active().unwrap_or_default()) {
+        Some(review) => format!("{review}-{id}.md"),
+        None if role == "decider" => format!("decision-{id}.md"),
+        None => return Ok(()),
+    };
+    let (file, old) = (folders.finding(&name), folders.finding(&format!("{name}.old")));
+    match std::fs::rename(&file, old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new(1, format!("cannot put the earlier answer {} away: {e}", file.display()))),
+        _ => Ok(()),
+    }
 }
 
 /// A role step (gate verifier, validator, reviewer, analyst, architect, merger, docs) is not a task row. It is kept in

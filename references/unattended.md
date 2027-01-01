@@ -39,7 +39,7 @@ What the person has answered stands: you and the Decider can only ask again (`AS
    `<id>-accept` they approved can be accepted, a parked item goes back with `lbo.sh backlog requeue`.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
-`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, and `R18-files`, `R18-red` and `R18-review` when `land` names them: only the Decider's own answer counts there, except for files. Never answer them yourself. `lbo.sh decisions` shows the person the questions waiting for them
+`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, and `R18-files` and `R18-review` when `land` names them: for changed tests and review findings only the Decider's own answer counts, never yours. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
 | Decision point | What the Decider may approve |
@@ -49,7 +49,7 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
 | Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
 | A `DONE` task that is not merged | Leaving it out, when no acceptance criterion needs its work or it is there in another form |
-| No check fails without the change (`<id>-red`) | Only when the evidence names what shows the change instead, and why no check can |
+| No check fails without the change (`<id>-red`) | Nothing: add a test that fails on the old code, or park |
 | A review finding (`<id>-review`) | Leaving it, when the finding has no path to harm in this change |
 | A failed check (`<id>-checks`) | Nothing: no model approves a failed check. Fix it or park |
 | A cause found in the product | A fix task now, or a request for later |

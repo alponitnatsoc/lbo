@@ -170,7 +170,7 @@ fn removed(diff: &[u8], show: impl Fn(&[u8]) -> Bytes) -> Vec<Bytes> {
             if test {
                 let text = trimmed(line.get(1..).unwrap_or_default());
                 *added.entry((file.clone(), text.to_vec())).or_default() += 1;
-                if switches_off(&text.to_ascii_lowercase()) {
+                if switches_off(&text.to_ascii_lowercase()) || (is_shell(&file) && leaves(text)) {
                     off.push((file.clone(), text.to_vec()));
                 }
             }
@@ -237,6 +237,31 @@ fn switches_off(x: &[u8]) -> bool {
             && (rest.strip_prefix(b"exit 0").is_some_and(|after| after.first().is_none_or(|c| !word_byte(*c)))
                 || [&b"xit("[..], b"t.skip", b"xtest(", b"xdescribe(", b"fit(", b"fdescribe("].iter().any(|word| rest.starts_with(word)))
     })
+}
+
+/// By its name: in other languages `return 0` is what a function gives.
+fn is_shell(file: &[u8]) -> bool {
+    let name = file.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+    !name.contains(&b'.') || [&b".sh"[..], b".bash", b".bats", b".zsh"].iter().any(|ending| name.ends_with(ending))
+}
+
+/// A line of a shell script that ends a test as if it had passed: `return 0` or `exit 0` anywhere, or either without a
+/// number where the line begins.
+fn leaves(x: &[u8]) -> bool {
+    !x.starts_with(b"#") && suffixes(x).any(|(at, rest)| {
+        let bounded = at.checked_sub(1).and_then(|i| x.get(i)).is_none_or(|c| !word_byte(*c) && !matches!(c, b'.' | b'-' | b'$'));
+        let Some(after) = [&b"return"[..], b"exit"].iter().find_map(|word| rest.strip_prefix(*word)).filter(|_| bounded) else { return false };
+        let value = after.get(skip_to(after)..).unwrap_or_default();
+        let ends = |text: &[u8]| text.first().is_none_or(|c| matches!(c, b' ' | b'\t' | b';' | b'#' | b'}' | b')' | b'&' | b'|'));
+        if after.len() > value.len() && value.strip_prefix(b"0").is_some_and(ends) {
+            return true;
+        }
+        at == 0 && ends(after) && (value.is_empty() || matches!(value.first(), Some(b';' | b'#')))
+    })
+}
+
+fn skip_to(x: &[u8]) -> usize {
+    x.iter().take_while(|c| matches!(c, b' ' | b'\t')).count()
 }
 
 pub fn is_test_file(path: &[u8]) -> bool {

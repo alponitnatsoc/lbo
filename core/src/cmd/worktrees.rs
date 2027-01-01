@@ -56,6 +56,7 @@ pub fn wt(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure
             base = "HEAD";
         }
         shown(repo.git(&["branch", &int, base]).stdout(Stdio::null()))?;
+        repo.trace_made()?;
     }
     let branch = repo.branch_of(id);
     if !repo.ok(&["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]) {

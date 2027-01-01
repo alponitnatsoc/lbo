@@ -606,7 +606,7 @@ Writes all changes of the requirement to a file, for a reviewer.
 Runs the checks that are still open and stops at the first that fails. Uses results that are already there for the same content.
 
 For a requirement of the kind `behavior` it then shows that a check can tell the difference: it puts the new tests on the old code, in a folder of its
-own, and runs the listed checks there until one fails. That one must pass on the new code in the same folder. When none fails, the requirement does not land.
+own, and runs the listed checks there until one fails. That one must pass on the new code in the same folder, which is emptied in between. When none fails, the requirement does not land.
 
 ### `gate`
 

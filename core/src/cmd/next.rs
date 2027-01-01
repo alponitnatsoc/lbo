@@ -31,6 +31,8 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     let mut text = String::new();
     let _ = front::internal(ctx, &project, "next", session, &[id.to_string()], &mut text)?;
     out.text(&text);
+    let repo = Repo::new(ctx, &project)?;
+    repo.trace("next", &git::run(&repo.root, &["rev-parse", "HEAD"])?, &branch_in(&repo.root))?;
     put_old_away(ctx, &project, id, out)?;
     Ok(ExitCode::SUCCESS)
 }

@@ -13,7 +13,7 @@ use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::model::{self, Decision, text};
 use crate::out::Out;
-use crate::{Failure, content, decisions, git, process};
+use crate::{Failure, content, decisions, git, owner, process};
 
 /// jq's `//`.
 fn given(value: Option<&Value>) -> Option<&Value> {
@@ -83,9 +83,11 @@ impl Work {
     }
 
     /// The tip of the integration branch when the last decision `<feature>-<what>` said APPROVE; empty otherwise. A yes to
-    /// changed tests that only calls itself the Decider's does not count.
+    /// changed tests that only calls itself the Decider's does not count, and in an unattended session neither does one
+    /// that an earlier version let such a session give itself.
     pub fn approved(&self, what: &str) -> Result<String, Failure> {
-        let counts = |yes: &Decision| yes.is_yes() && (what != "testdiff" || yes.by.as_deref() != Some("decider") || decisions::is_separate(yes));
+        let alone = what == "testdiff" && owner::unattended(&self.project.state).is_some();
+        let counts = |yes: &Decision| yes.is_yes() && (what != "testdiff" || !(alone || yes.by.as_deref() == Some("decider")) || decisions::is_separate(yes));
         Ok(self.last_decision(what)?.filter(counts).and_then(|decision| decision.tip).unwrap_or_default())
     }
 
