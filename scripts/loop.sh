@@ -65,7 +65,7 @@ LBO_CONFIG_DEFAULTS=$HERE/../templates/config.json
 . "$HERE/config.sh"
 command -v perl >/dev/null || { echo "loop: Perl is required for unattended runs" >&2; exit 2; }
 "$HERE/lbo.sh" _refresh-agents || exit 2
-exec 8>>"$LBO_HOME/.agents.lock" || exit 2
+exec 8>>"$(agent_lock_path)" || exit 2
 agent_lock shared || exit 2
 CFG=$(config_json) || exit 2
 

@@ -692,6 +692,7 @@ fn record_batch(folders: &Folders, covered: BTreeMap<String, Vec<DeferredProof>>
 /// Starts a project map from the backlog: one feature per requirement, links from deps.
 pub fn map_seed(folders: &Folders, out: &mut String) -> Result<(), Failure> {
     let store = Store::open(folders)?;
+    crate::onboarding::require_baseline(folders)?;
     let Some(backlog) = Backlog::read(folders)? else { return refuse("no backlog yet") };
     if folders.map().exists() {
         return refuse("this project has a map already. See it: lbo.sh map. Bring it in line with the backlog: lbo.sh map refresh");

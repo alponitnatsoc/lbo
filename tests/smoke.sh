@@ -112,6 +112,12 @@ csetup() { (unset LBO_NO_CORE LBO_CORE; PATH="$T/cargo:$PATH" LBO_RELEASES="file
 csetup "$T/none" 2>/dev/null | grep -q 'could not download' || fail "setup should go on when there is no ready-made file"
 csetup "$T/rel" | grep -q 'does not match its checksum' && [ ! -e "$T/clone/core/download" ] || fail "setup should refuse a file with a wrong checksum"
 for f in "$rel"/*.tar.gz; do { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256"; done
+csetup "$T/rel" | grep -q 'download is incompatible' && [ ! -e "$T/clone/core/download" ] || fail "setup should refuse an incompatible core"
+printf '#!/bin/sh\ncase "$1" in interface) echo lbo-onboarding-v1 ;; *) echo ready-made ;; esac\n' > "$T/pack/lbo-core"
+for f in "$rel"/*.tar.gz; do
+  tar -C "$T/pack" -czf "$f" lbo-core licenses
+  { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } > "$f.sha256"
+done
 csetup "$T/rel" | grep -q "downloaded the Rust program for v$v" && [ "$("$T/clone/core/download/$v/lbo-core")" = ready-made ] || fail "setup should install the ready-made file"
 csetup "$T/none" | grep -q 'could not download' && fail "setup should keep an installed program"
 printf '#!/bin/sh\nd=$(dirname "$6")/target/release; mkdir -p "$d"; echo built > "$d/lbo-core"; chmod +x "$d/lbo-core"\n' > "$T/cargo/cargo"

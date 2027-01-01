@@ -52,6 +52,10 @@ impl Failure {
 /// Commands add their text to `out`; `main` decides what of it is shown after a failure.
 fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<ExitCode, Failure> {
     let command = given.next().unwrap_or_default();
+    if command == "interface" {
+        out.push_str("lbo-onboarding-v1\n");
+        return Ok(ExitCode::SUCCESS);
+    }
     if command == "lock" {
         return lock(given.next());
     }

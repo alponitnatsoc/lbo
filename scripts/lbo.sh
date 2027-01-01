@@ -105,23 +105,29 @@ LBO_HOME=${LBO_HOME:-$HOME/.agent-orchestrator}
 # Started through a link (an `lbo` command on the PATH), find the real script. Homebrew sets LBO_SKILL_DIR to its
 # stable opt path, so skill links, agent files and permission rules keep working after `brew upgrade`.
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
-SKILL_DIR=${LBO_SKILL_DIR:-$(cd "$(dirname "$self")/.." && pwd)}
+SOURCE_DIR=$(cd "$(dirname "$self")" && pwd)
+SKILL_DIR=${LBO_SKILL_DIR:-${SOURCE_DIR%/*}}
 SKILL=lbo
 CFG_PATH=$LBO_HOME/config.json
 LBO_CONFIG_DEFAULTS=$SKILL_DIR/templates/config.json
+[ -f "$LBO_CONFIG_DEFAULTS" ] || LBO_CONFIG_DEFAULTS=$SOURCE_DIR/../templates/config.json
 # shellcheck source=scripts/config.sh
-. "$SKILL_DIR/scripts/config.sh"
+. "$SOURCE_DIR/config.sh"
 version() { sed -n 's/^  version: "\(.*\)"/\1/p' "$SKILL_DIR/SKILL.md"; }
 # The Rust program (core/) makes every change to a state file, and runs status, report and stale. Homebrew puts it in
 # bin/; in a clone `lbo setup` builds it in core/target or, without Rust, downloads it to core/download/<version>. A build
 # older than a clone's source is not used. Without it, commands that change the state refuse to run, and those three use
 # the shell version below. LBO_CORE names another build, or is empty for none.
+core_matches() { [ -x "$1" ] && [ "$("$1" interface 2>/dev/null)" = lbo-onboarding-v1 ]; }
 CORE=${LBO_CORE-$SKILL_DIR/bin/lbo-core}
 if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
   CORE=$SKILL_DIR/core/target/release/lbo-core
   if [ -x "$CORE" ]; then
     for f in "$SKILL_DIR"/core/src/*.rs "$SKILL_DIR/core/Cargo.lock"; do [ ! "$f" -nt "$CORE" ] || { CORE=""; break; }; done
-  else CORE=$SKILL_DIR/core/download/$(version 2>/dev/null || true)/lbo-core; fi
+  else
+    CORE=$SKILL_DIR/core/download/$(version 2>/dev/null || true)/lbo-core
+    core_matches "$CORE" || CORE=""
+  fi
 fi
 ROLES="architect worker verifier merger analyst validator diagnostician security performance docs decider"
 
@@ -858,17 +864,32 @@ ensure_home() {
 load_config() { CFG=$(config_json) || die "cannot load settings from $CFG_PATH"; }
 
 root() {   # main checkout root, also with linked worktrees or a separate Git directory
-  local paths common top child
-  if ! paths=$(git rev-parse --path-format=absolute --git-common-dir --show-toplevel 2>/dev/null); then
+  local paths git_dir common top child primary known
+  if ! paths=$(git rev-parse --path-format=absolute --absolute-git-dir --git-common-dir --show-toplevel 2>/dev/null); then
     for child in */.git; do [ -e "$child" ] && die "not inside a git repository; there is one in ./${child%/.git}, run from there"; done
     die "not inside a git repository"
   fi
+  git_dir=${paths%%$'\n'*}; paths=${paths#*$'\n'}
   common=${paths%%$'\n'*}; top=${paths#*$'\n'}
-  if [ "$common" = "$top/.git" ]; then
+  if [ "$common" = "$git_dir" ]; then
     printf '%s\n' "$top"
-  else
-    git worktree list --porcelain | sed -n '1s/^worktree //p'
+    return
   fi
+  primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+  if [ -e "$primary/.git" ]; then
+    printf '%s\n' "$primary"
+    return
+  fi
+  # With a separate Git directory, Git reports the metadata path even for the
+  # main worktree. Recover its checkout from the project previously initialized.
+  for known in "$LBO_HOME"/projects/*/repo.json; do
+    [ -f "$known" ] || continue
+    child=$(jq -er '.root' "$known" 2>/dev/null) || continue
+    [ "$(git -C "$child" rev-parse --absolute-git-dir 2>/dev/null)" = "$common" ] || continue
+    printf '%s\n' "$child"
+    return
+  done
+  die "cannot identify the primary checkout from this linked worktree; run lbo init from the primary checkout first"
 }
 
 project_path() {
@@ -1254,22 +1275,18 @@ install_agent_file() {
 }
 
 driver_active() {
-  local caller=$1 marker owner processes
-  for marker in "$LBO_HOME"/projects/*/logs/loop-driver; do
+  local marker owner
+  # Also recognize older drivers using either this state directory or the default one.
+  for marker in "$LBO_HOME"/projects/*/logs/loop-driver "$HOME"/.agent-orchestrator/projects/*/logs/loop-driver; do
     [ -f "$marker" ] || continue
     owner=$(cat "$marker") || return 0
     if [[ $owner =~ ^[1-9][0-9]*\| ]] && ! owner_gone "$owner"; then return 0; fi
   done
-  # Also look for older drivers and drivers using another home, when ps is available.
-  processes=$(LC_ALL=C ps -ax -o pid= -o command= 2>/dev/null) || return 1
-  awk -v caller="$caller" '
-    $1 != caller && $2 ~ /(^|\/)bash$/ && $3 !~ /^-/ && $0 ~ /\/(loop\.sh|lbo-loop)( |$)/ { found=1 }
-    END { exit !found }
-  ' <<<"$processes"
+  return 1
 }
 
-refresh_agents() (  # auto | setup; $2 = the driver starting this refresh, if any
-  local mode=$1 caller=${2:-0} baseline=${3:-} rt h ext saved file temp='' key have=0
+refresh_agents() (  # auto | setup; optional original config template
+  local mode=$1 baseline=${2:-} rt h ext saved file temp='' key have=0
   trap '[ -z "$temp" ] || rm -rf "$temp"' EXIT
   if [ "$mode" = auto ]; then
     for rt in claude codex; do
@@ -1282,8 +1299,8 @@ refresh_agents() (  # auto | setup; $2 = the driver starting this refresh, if an
   fi
   ensure_home || return 1
   command -v perl >/dev/null || { echo "lbo: Perl is required to refresh role agents safely" >&2; return 1; }
-  exec 8>>"$LBO_HOME/.agents.lock" || return 1
-  if ! agent_lock exclusive || [ -n "${LBO_LOOP_SESSION:-}" ] || driver_active "$caller"; then
+  exec 8>>"$(agent_lock_path)" || return 1
+  if ! agent_lock exclusive || [ -n "${LBO_LOOP_SESSION:-}" ] || driver_active; then
     [ -z "$baseline" ] || die "stop lbo-loop before migrating settings"
     [ "$mode" != setup ] || echo "  role refresh deferred while lbo-loop is running"
     return 0
@@ -1348,10 +1365,16 @@ core_install() {   # a clone's Rust program: built from its source when Rust is 
     if command -v sha256sum >/dev/null; then sum=$(sha256sum "$d/$f"); else sum=$(shasum -a 256 "$d/$f"); fi
     if [ "${sum%% *}" != "$(cut -d' ' -f1 "$d/sum")" ]; then echo "  $f does not match its checksum and was not installed; lbo cannot change its state without it"
     else
-      mkdir "$d/new" "$SKILL_DIR/core/download" 2>/dev/null || true
-      tar -xzf "$d/$f" -C "$d/new" && rm -rf "$SKILL_DIR/core/download/$v" && mv "$d/new" "$SKILL_DIR/core/download/$v"
-      rm -f "$built"; CORE=$SKILL_DIR/core/download/$v/lbo-core   # an older build would be used first
-      echo "  downloaded the Rust program for v$v"
+      mkdir "$d/new"
+      if tar -xzf "$d/$f" -C "$d/new" && core_matches "$d/new/lbo-core"; then
+        mkdir -p "$SKILL_DIR/core/download"
+        rm -rf "$SKILL_DIR/core/download/$v"
+        mv "$d/new" "$SKILL_DIR/core/download/$v"
+        rm -f "$built"; CORE=$SKILL_DIR/core/download/$v/lbo-core   # an older build would be used first
+        echo "  downloaded the Rust program for v$v"
+      else
+        echo "  the v$v download is incompatible with this checkout; build it with Cargo or install a published version"
+      fi
     fi
   fi
   rm -rf "$d"
@@ -1375,7 +1398,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in --version|-v) echo "lbo $(version)"; exit 0 ;; esac
 case $cmd in ""|help|-h|--help|setup) update_note ;; esac
 case $cmd in
-  _refresh-agents) refresh_agents auto "$PPID" >&2; exit $? ;;
+  _refresh-agents) refresh_agents auto >&2; exit $? ;;
   init|next|flow)
     if [ -t 1 ] && [ -z "${LBO_LOOP_SESSION:-}" ] && [ -z "$(owner_proc)" ]; then
       refresh_agents auto >&2 || true
@@ -1430,7 +1453,7 @@ case $cmd in
     for dep in git jq; do command -v "$dep" >/dev/null || echo "  MISSING dependency: $dep   (brew install $dep)"; done
     ensure_home
     core_install
-    refresh_agents setup 0 "$baseline"
+    refresh_agents setup "$baseline"
     command -v claude >/dev/null || command -v codex >/dev/null || echo "  MISSING: neither claude nor codex is on PATH"
     while IFS= read -r h; do
       [ -n "$h" ] || continue
@@ -1521,6 +1544,10 @@ EOF
       [ ! -f "$s/$data.json" ] || jq -e 'type == "object"' "$s/$data.json" >/dev/null 2>&1 ||
         die "invalid project state: $s/$data.json. Restore a known-good copy before continuing."
     done
+    if [ ! -f "$s/map.json" ] && [ -f "$s/onboarding.json" ] && jq -e '.survey == "audit"' "$s/onboarding.json" >/dev/null; then
+      block="$block baseline-audit-pending"
+      add_fix 'use /lbo audit in Claude Code or $lbo audit in Codex, or choose lbo init --incremental'
+    fi
     if git -C "$r" rev-parse -q --verify HEAD >/dev/null; then head=yes; else head=no; block="$block no-commit-yet"; add_fix "git add and commit your starting files, or git commit --allow-empty -m init for an empty project"; fi
     if [ "$head" = yes ] && [ -z "$(git -C "$r" symbolic-ref -q --short HEAD)" ]; then
       warn="$warn detached-HEAD"; add_fix "switch the main checkout to the branch where work should land"

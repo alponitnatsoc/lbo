@@ -43,6 +43,8 @@ output '".claude/"'; output '"AGENTS.md"'
 S=$(state_path); jq -e '.survey == "audit" and .instructions == "keep"' "$S/onboarding.json" >/dev/null
 "$L" backlog import '[{"id":"R1","title":"first change","checks":["true"]}]' >/dev/null
 refused "$L" next; output 'chose a baseline audit'
+refused env LBO_LOOP_SESSION=1 "$L" map-seed; output 'chose a baseline audit'
+refused "$L" doctor; output 'baseline-audit-pending'
 refused env LBO_LOOP_SESSION=1 "$L" init --incremental; output "person's terminal"
 "$L" init --incremental --review-agent-files > "$T/out"; output 'incremental discovery'; output 'Review selected'
 jq -e '.survey == "incremental" and .instructions == "review"' "$S/onboarding.json" >/dev/null
@@ -53,6 +55,16 @@ test "$(cat AGENTS.md)" = 'original rule'
 : > CLAUDE.md
 "$L" doctor > "$T/out"
 output 'Choose lbo init --keep-agent-files or lbo init --review-agent-files'
+
+git init -qb main --separate-git-dir="$T/git-metadata" "$T/separate"
+cd "$T/separate"
+echo code > app.sh; git add app.sh; git commit -qm work
+"$L" init --incremental > "$T/out"
+output "repo: $(pwd -P)"
+S=$(state_path)
+git worktree add -qb variant "$T/linked" >/dev/null
+cd "$T/linked"
+test "$S" = "$(state_path)"
 
 new_repo legacy
 echo code > small.sh; git add small.sh; git commit -qm work

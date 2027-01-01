@@ -215,7 +215,11 @@ rc=0; "$LOOP" claude 1 > "$T/reader" 2>/dev/null || rc=$?
 # A process that a CLI leaves behind after a usage query does not hold the project.
 cat > "$T/bin/codex" <<'SH'
 #!/bin/bash
-[ "$1" = app-server ] || exit 0
+case "$1 ${2:-}" in
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+  "app-server ") ;;
+  *) exit 2 ;;
+esac
 (exec sleep 30 < /dev/null > /dev/null 2>&1) & echo $! > "$T/daemon"
 while read -r line; do case $line in *'"id":2'*) echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":1}}}}' ;; esac; done
 SH

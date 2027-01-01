@@ -744,11 +744,19 @@ t_diagnosis_name() {   # F1 of one requirement must not write over the diagnosis
 }
 t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "%s/wait"\n"%s" loop done finished\n' "$T" "$L" | tee "$T/bin/claude" > "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+  cat > "$T/bin/claude" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+esac
+echo "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "${CLAUDE_CONFIG_DIR%/*}/wait"
+exec "$LBO_TEST_CLI" loop done finished
+SH
+  cp "$T/bin/claude" "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
   session() {   # $1 = runtime, the rest = variables for loop.sh; what the session saw is in $T/wait
     local runtime=$1; shift; rm -f "$T/wait"; ok loop run again
-    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
+    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
     cat "$T/wait" 2>/dev/null
   }
   mkdir -p "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
@@ -1607,7 +1615,12 @@ X
   cat >> "$R/bin/claude" <<'X'
 me=${0##*/}; u=$(cat "$R/$me.usage" 2>/dev/null)
 case "$1 $2" in
-  "auth status"|"login status") [ ! -e "$R/$me.out" ]; exit ;;
+  "auth status")
+    if [ -e "$R/claude.out" ]; then echo '{"loggedIn":false}'; exit 1; fi
+    echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status")
+    if [ -e "$R/codex.out" ]; then echo 'Not logged in' >&2; exit 1; fi
+    echo 'Logged in using ChatGPT' >&2; exit ;;
   "-p /usage")
     echo claude >> "$R/asked"; [ ! -e "$R/claude.out" ] || u=bad; [ "$u" != bad ] || { echo '{"result":"Total cost: $0"}'; exit; }
     jq -n --arg u "$u" 'def at: tonumber | gmtime | strftime("%b %d at %I:%M%p (UTC)") | sub("AM"; "am") | sub("PM"; "pm") | gsub(" 0"; " ");

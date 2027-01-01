@@ -20,6 +20,9 @@ config_json() {
       else $d * (if $legacy then $o | legacy_parallel else $o end) end'
 }
 
+# Generated role files belong to the user's home, even when project state has a custom LBO_HOME.
+agent_lock_path() { printf '%s\n' "$HOME/.lbo-agents.lock"; }
+
 # The descriptor belongs to the caller, including while a driver waits or a turn is finishing.
 agent_lock() {
   perl -MFcntl=:flock -e '

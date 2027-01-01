@@ -55,12 +55,12 @@ show_project_setup() {
   fi
   if [ -f "$s/map.json" ]; then
     echo "Project context: map available. See lbo map. Use lbo map refresh to reconcile it with the backlog."
+  elif [ "$survey" = audit ]; then
+    echo 'Project context: audit selected. In Claude use /lbo audit, or in Codex use $lbo audit.'
+  elif [ "$survey" = incremental ]; then
+    echo 'Project context: incremental discovery. The first /lbo add or $lbo add reads the affected code and asks about material gaps before drafting.'
   elif jq -e .code <<<"$info" >/dev/null; then
-    case $survey in
-      audit) echo 'Project context: audit selected. In Claude use /lbo audit, or in Codex use $lbo audit.' ;;
-      incremental) echo 'Project context: incremental discovery. The first /lbo add or $lbo add reads the affected code and asks about material gaps before drafting.' ;;
-      *) echo 'Project context: code exists and a map is pending. Choose lbo init --audit or lbo init --incremental.' ;;
-    esac
+    echo 'Project context: code exists and a map is pending. Choose lbo init --audit or lbo init --incremental.'
   else
     echo 'Project context: new project. Start with /lbo add in Claude or $lbo add in Codex.'
   fi
@@ -100,10 +100,12 @@ init_project() {
   if [ -z "$survey" ]; then
     if [ -f "$s/map.json" ]; then
       survey=existing-state
+    elif [ "$previous_survey" = audit ] || [ "$previous_survey" = incremental ]; then
+      survey=$previous_survey
     elif ! jq -e .code <<<"$info" >/dev/null; then
       survey=new
     else
-      case $previous_survey in audit|incremental) survey=$previous_survey ;; *) survey=pending ;; esac
+      survey=pending
       if [ "$survey" = pending ] && [ -t 0 ] && [ -t 1 ] && ! is_unattended; then
         printf 'Existing code found. Map it in an agent session [a], discover as you add work [i], or decide later [Enter]? '
         read -r answer || answer=""
@@ -130,13 +132,18 @@ init_project() {
 }
 
 provider_report() {
-  local runtime auth ready=1 guidance
+  local runtime auth ready=1 guidance probes
+  probes=$(mktemp -d)
+  runtime_status claude > "$probes/claude" &
+  runtime_status codex > "$probes/codex" &
+  wait
   for runtime in claude codex; do
-    auth=$(runtime_status "$runtime")
+    auth=$(cat "$probes/$runtime")
     printf '  %s %s\n' "$runtime" "$(runtime_description "$auth" "$runtime")"
     guidance=$(runtime_guidance "$runtime" "$auth")
     [ -z "$guidance" ] || printf '    %s\n' "$guidance"
     if runtime_ready "$auth"; then ready=0; fi
   done
+  rm -rf "$probes"
   return "$ready"
 }
