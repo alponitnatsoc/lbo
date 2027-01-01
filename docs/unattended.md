@@ -162,3 +162,15 @@ network, and its commands cannot read where programs keep what they sign in with
 signed with a key in `~/.ssh` cannot be made in such a session. `~/.npmrc` can still be read, since npm reads it for every command.
 Variables whose name has `KEY`, `SECRET` or `TOKEN` in it do not reach its commands either.
 `LBO_CODEX_FLAGS` replaces the profile. With `--sandbox` in it, Codex uses its older sandbox, where credentials can be read.
+The project's env files (`.env`, `.env.local`, `.env.production` and the like, found by name when the loop starts) are denied too;
+examples such as `.env.example` are not.
+
+A Claude loop session is started with settings of its own (`--settings`): its tools can't read the same credential files or the
+project's env files, and Claude Code's sandbox is on, so no command or script it runs can read them either. A command can't leave the
+sandbox, and the session doesn't start when the sandbox can't. It writes in its folder, lbo's state, the git folder and a temporary
+folder, and has no network. The deny rules of the repository's own `.claude/settings.json` still apply; its hooks, allow rules and other
+settings still don't load.
+
+**Known limits of the Claude sandbox (tried on Claude Code with made-up files).** `git worktree add` fails inside it, because it keeps
+`.git/worktrees` read-only, so a Claude loop session can't make its checkout yet: this waits for a decision. `.env.example` next to a `.env`
+can be read by a command, not by the Read tool. On Linux the sandbox needs its own packages, or the session doesn't start.

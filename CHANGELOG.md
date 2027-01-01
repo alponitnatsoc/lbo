@@ -23,6 +23,9 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   item waits for you and the loop goes on. Its model is `models.look`.
 - **`stage` of a project:** `development`, `users` or `money` sets what makes an approval critical. Nothing set counts as real users.
   A review finding about security, data loss or money gets the second look also when its requirement is low risk.
+- **Credentials in Claude loops.** A Claude loop session can't read what programs sign in with, or the project's `.env` files, with its
+  tools or through a command: lbo starts it with settings that deny them and Claude Code's sandbox on. The repository's own deny rules
+  still apply. Codex loop sessions now also can't read the project's `.env` files. Known limit: `git worktree add` fails in the sandbox.
 - **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
 
 ### Changed

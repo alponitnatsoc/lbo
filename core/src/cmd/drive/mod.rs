@@ -1,6 +1,7 @@
 //! lbo-loop (scripts/loop.sh): runs sessions until the backlog is done or needs the person, and waits for usage windows.
 //! Run from inside the target repository. The lbo commands it needs are run as the script beside loop.sh.
 
+mod guard;
 mod turn;
 mod usage;
 
@@ -189,13 +190,6 @@ fn prompt_for(runtime: &str) -> Step<String> {
     Ok(env("LBO_PROMPT").unwrap_or_else(|| usual.to_string()))
 }
 
-/// Where programs keep what they sign in with. Not `~/.npmrc`, which npm reads for every command.
-const CREDENTIALS: [&str; 17] = [
-    "~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.kube", "~/.config/gcloud", "~/.config/gh", "~/.docker/config.json", "~/.netrc",
-    "~/.git-credentials", "~/.pypirc", "~/.cargo/credentials.toml", "~/.terraform.d/credentials.tfrc.json", "~/.claude/.credentials.json",
-    "~/.codex/auth.json", "~/.gemini/oauth_creds.json", "~/Library/Keychains",
-];
-
 /// The permissions of a Codex session, for its `-c`: it writes in its checkout and these folders, and cannot read credentials.
 /// `--sandbox` would make Codex ignore them. One table, since Codex splits a key at its dots.
 fn codex_profile(writable: &[&str]) -> String {
@@ -214,9 +208,13 @@ fn read_only_profile(also: &[&str]) -> String {
     format!("permissions.lbo={{extends=\":read-only\",filesystem={{{}{}}}}}", denied(), also.concat())
 }
 
+/// Credentials, and the project's env files.
 fn denied() -> String {
     let moved = env("CODEX_HOME").map(|home| format!("{home}/auth.json"));
-    let denied: Vec<String> = CREDENTIALS.iter().map(ToString::to_string).chain(moved).map(|path| format!("{}=\"deny\"", Value::from(path))).collect();
+    let root = fs::canonicalize(git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default()).unwrap_or_default();
+    let env_files = if root.as_os_str().is_empty() { Vec::new() } else { guard::env_files(&root) };
+    let env_files = env_files.into_iter().map(|file| file.display().to_string());
+    let denied: Vec<String> = guard::CREDENTIALS.iter().map(ToString::to_string).chain(moved).chain(env_files).map(|path| format!("{}=\"deny\"", Value::from(path))).collect();
     denied.join(",")
 }
 
@@ -336,11 +334,17 @@ impl<'a> Driver<'a> {
         // Nobody watches a loop session, so nothing from outside may reach it. The repository's own settings could start
         // programs (hooks, a key helper, a status line) and allow commands; only the person's count.
         let mut claude_closed: Vec<String> = ["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch"].map(str::to_string).to_vec();
+        // Nor may it read what programs sign in with, or the project's env files, with a tool or through a command; the
+        // repository's deny rules still count.
+        let root = fs::canonicalize(git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default()).unwrap_or_default();
+        let home = ctx.home.display().to_string();
+        let mut closed_settings = vec!["--settings".to_string(), guard::claude_settings(&root, &[&home, &git_dir])];
         // Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
         let skill = fs::canonicalize(here.join("..")).unwrap_or_default().display().to_string();
         if git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default() != skill {
             claude_closed.push(format!("Edit(/{skill}/**)"));
         }
+        claude_closed.append(&mut closed_settings);
         let timeout = match env("LBO_TIMEOUT_S") {
             Some(text) => text.parse().unwrap_or(i64::MAX),
             None => (given(&settings, "/iteration_timeout_min").and_then(Value::as_f64).unwrap_or(90.0) * 60.0) as i64,

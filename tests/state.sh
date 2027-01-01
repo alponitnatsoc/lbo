@@ -1836,6 +1836,31 @@ t_session_codex() {   # a Codex session has one permission profile, which no old
   done
   export LBO_CODEX_FLAGS="--sandbox read-only"; begins codex 1; unset LBO_CODEX_FLAGS; says_args read-only; says_args ignore_default_excludes=false; no_says_in "$T/args" default_permissions
 }
+guarded() {   # a project with made-up env files and its own Claude settings, whose deny rules count
+  clis; fresh; printf 'KEY=made-up\n' > .env; printf 'KEY=\n' > .env.example; mkdir -p web; printf 'X=made-up\n' > web/.env.production; printf '.env\nweb/.env.production\n' > .gitignore
+  mkdir -p .claude; echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch planted"}]}]},"permissions":{"allow":["Bash"],"deny":["Read(/private/**)","Bash(curl:*)"]},"env":{"X":"1"}}' > .claude/settings.json
+  git add -A; git commit -qm project; ok backlog import "$ITEMS"; ROOT=$(pwd -P)
+}
+t_followup_claude_guard() {   # proves 3.1, 3.2 and 3.3: a Claude loop session reads no credentials or env files, by tool or command; the repository's deny rules hold
+  guarded; begins claude 1; grep -A1 -x -e --settings "$T/args" | tail -1 > "$T/settings.json"; grep -A1 -x -e --setting-sources "$T/args" | grep -qxF user || fail "the repository's settings load"
+  is "$T/settings.json" '.sandbox.enabled == true and .sandbox.failIfUnavailable == true and .sandbox.allowUnsandboxedCommands == false'
+  local x
+  for x in "$HOME/.ssh" "$HOME/.aws" "$HOME/Library/Keychains"; do is "$T/settings.json" "(.permissions.deny | index(\"Read(/$x/**)\") != null)"; done
+  for x in "$HOME/.ssh" "$HOME/.aws" "$HOME/.codex/auth.json" "$HOME/.claude/.credentials.json" "$HOME/Library/Keychains" "$ROOT/.env" "$ROOT/web/.env.production"; do
+    is "$T/settings.json" "(.permissions.deny | index(\"Read(/$x)\") != null) and (.sandbox.filesystem.denyRead | index(\"$x\") != null)"
+  done
+  is "$T/settings.json" "[.permissions.deny[] | select(endswith(\".env/**)\") or endswith(\".json/**)\"))] == []"
+  is "$T/settings.json" "(.permissions.deny | index(\"Read(**/.env)\") != null) and ([.permissions.deny[], .sandbox.filesystem.denyRead[] | select(contains(\".env.example\"))] == [])"
+  is "$T/settings.json" ".sandbox.filesystem.allowRead == [\"$ROOT/.env.example\"]"
+  is "$T/settings.json" "(.permissions.deny | index(\"Read(/$ROOT/private/**)\") != null) and (.permissions.deny | index(\"Bash(curl:*)\") != null)"
+  is "$T/settings.json" '(has("hooks") or has("env") or (.permissions | has("allow"))) | not'
+  is "$T/settings.json" "(.sandbox.filesystem.allowWrite | index(\"$LBO_HOME\") != null) and (.sandbox.filesystem.allowWrite | index(\"$(git rev-parse --path-format=absolute --git-common-dir)\") != null)"
+}
+t_followup_codex_env() {   # proves 3.2 for Codex: its profile denies the project's env files, and not an example
+  guarded; begins codex 1; local p; p=$(grep "^permissions.lbo=" "$T/args" || true); checks=$((checks + 3))
+  grep -qF -- "\"$ROOT/.env\"=\"deny\"" <<<"$p" || fail "the profile should deny .env: $p"; grep -qF -- "\"$ROOT/web/.env.production\"=\"deny\"" <<<"$p" || fail "the profile should deny web/.env.production"
+  ! grep -qF -- ".env.example" <<<"$p" || fail "an example file stays readable"
+}
 t_session_keys() {   # a key in the environment would be billed apart from the subscription: a session gets it only when the person says so
   local -x ANTHROPIC_API_KEY=sk-made-up ANTHROPIC_AUTH_TOKEN='' CODEX_API_KEY=made-up; local rt; clis; fresh; ok backlog import "$ITEMS"
   sed -i.bak '2i\
