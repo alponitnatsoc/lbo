@@ -15,7 +15,8 @@ use crate::landing::{Repo, field};
 use crate::proof::records_in;
 use crate::secrets::hide;
 use crate::trust::review_of;
-use crate::{Failure, decisions, looks, roles};
+use crate::store::{Change, Store};
+use crate::{Failure, decisions, looks, model, roles};
 
 /// How much of a question is handed on.
 const QUESTION_MOST: usize = 20_000;
@@ -119,6 +120,15 @@ impl Driver<'_> {
             return Ok(Reply::no("this session has asked for too many answers; end it"));
         }
         let Some(desk) = &self.desk else { return Ok(Reply::no("")) };
+        // Whose answer it is: the second look goes to the other provider.
+        let marked = (|| {
+            let folders = desk.folders();
+            let store = Store::open(&folders)?;
+            let mut board = model::Board::read(&folders)?;
+            board.run.runtime = Some(self.runtime.clone());
+            store.save(Change::default().json(folders.board(), &board)?)
+        })();
+        marked.or_else(|failure: Failure| fail(1, format!("loop: {}", failure.message)))?;
         let (state, findings) = (desk.state.clone(), desk.state.join("findings"));
         let worktree = state.join("wt/_int");
         let file = match review_of(role, id, field(desk.board().get("feature").unwrap_or(&Value::Null), "id")) {
