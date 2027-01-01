@@ -183,6 +183,23 @@ fn prompt_for(runtime: &str) -> Step<String> {
     Ok(env("LBO_PROMPT").unwrap_or_else(|| usual.to_string()))
 }
 
+/// Where programs keep what they sign in with. Not `~/.npmrc`, which npm reads for every command.
+const CREDENTIALS: [&str; 17] = [
+    "~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.kube", "~/.config/gcloud", "~/.config/gh", "~/.docker/config.json", "~/.netrc",
+    "~/.git-credentials", "~/.pypirc", "~/.cargo/credentials.toml", "~/.terraform.d/credentials.tfrc.json", "~/.claude/.credentials.json",
+    "~/.codex/auth.json", "~/.gemini/oauth_creds.json", "~/Library/Keychains",
+];
+
+/// The permissions of a Codex session, for its `-c`: it writes in its checkout and these folders, and cannot read credentials.
+/// `--sandbox` would make Codex ignore them. One table, since Codex splits a key at its dots.
+fn codex_profile(writable: &[&str]) -> String {
+    let quoted = |text: &str| Value::from(text).to_string(); // a JSON string is one in TOML too
+    let roots: Vec<String> = writable.iter().map(|folder| format!("{}=true", quoted(folder))).collect();
+    let moved = env("CODEX_HOME").map(|home| format!("{home}/auth.json"));
+    let denied: Vec<String> = CREDENTIALS.iter().map(ToString::to_string).chain(moved).map(|path| format!("{}=\"deny\"", quoted(&path))).collect();
+    format!("permissions.lbo={{extends=\":workspace\",workspace_roots={{{}}},filesystem={{{}}}}}", roots.join(","), denied.join(","))
+}
+
 /// Is there a Bash rule in these settings that matches the script?
 fn allowed(settings: &[PathBuf], script: &str) -> bool {
     settings.iter().filter(|file| file.is_file()).any(|file| {
@@ -879,7 +896,10 @@ impl<'a> Driver<'a> {
             command
         } else {
             let mut command = words(&["codex", "exec", "--add-dir", &home, "--add-dir", &setup.git_dir]);
-            command.extend(flags("LBO_CODEX_FLAGS", "--sandbox workspace-write"));
+            match turn::words_of("LBO_CODEX_FLAGS") {
+                Some(flags) => command.extend(flags),
+                None => command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir])])),
+            }
             command.extend(words(&["--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false"]));
             command.push(prompt);
             command

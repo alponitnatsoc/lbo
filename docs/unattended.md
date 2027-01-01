@@ -155,4 +155,9 @@ unattended run on work you do not trust, look at both.
 
 Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators; a requirement
 that needs one is parked.
-`LBO_CODEX_FLAGS` replaces the default `--sandbox workspace-write`.
+
+A Codex loop session has a permission profile of its own: it writes in its checkout, the git folder and lbo's state, has no
+network, and its commands cannot read where programs keep what they sign in with (`~/.ssh`, `~/.aws`, `~/.config/gh`,
+`~/.netrc`, keychains and the like). Your own `sandbox_mode` and `sandbox_workspace_write` do not count there. A commit that is
+signed with a key in `~/.ssh` cannot be made in such a session. `~/.npmrc` can still be read, since npm reads it for every command.
+`LBO_CODEX_FLAGS` replaces the profile. With `--sandbox` in it, Codex uses its older sandbox, where credentials can be read.

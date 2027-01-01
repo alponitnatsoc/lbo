@@ -1827,6 +1827,15 @@ t_session_closed() {   # a loop session of Claude Code loads nothing that the re
   ok next R01; ok brief R01 analyst; no_says_in "$(head -1 "$T/out")" "AGENTS.md"; export LBO_LOOP_SESSION=1; ok brief R01 analyst; unset LBO_LOOP_SESSION
   checks=$((checks + 1)); grep -qF "if you do not have them yet: AGENTS.md" "$(head -1 "$T/out")" || fail "the brief names the instructions"
 }
+t_session_codex() {   # a Codex session has one permission profile, which no older flag switches off, and no secrets in its environment
+  clis; fresh; ok backlog import "$ITEMS"; begins codex 1; local p; p=$(grep "^permissions.lbo=" "$T/args" || true)
+  says_args 'default_permissions="lbo"'; checks=$((checks + 7))
+  ! grep -qx -e --sandbox -e -s "$T/args" || fail "--sandbox makes Codex ignore the profile"
+  for x in '"~/.ssh"="deny"' '"~/.aws"="deny"' '"~/.codex/auth.json"="deny"' 'extends=":workspace"' "\"$LBO_HOME\"=true" "\"$(git rev-parse --path-format=absolute --git-common-dir)\"=true"; do
+    grep -qF -- "$x" <<<"$p" || fail "the profile should have $x, but is: $p"
+  done
+  export LBO_CODEX_FLAGS="--sandbox read-only"; begins codex 1; unset LBO_CODEX_FLAGS; says_args read-only; no_says_in "$T/args" default_permissions
+}
 says_args() { checks=$((checks + 1)); grep -qF -- "$1" "$T/args" || { cp "$T/args" "$T/out"; fail "the session should be told: $1"; }; }
 no_says_in() { checks=$((checks + 1)); ! grep -qF -- "$2" "$1" || fail "$1 should not have: $2"; }
 t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
