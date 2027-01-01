@@ -68,7 +68,7 @@ pub fn check_lines(board: &Value, skill: &str, home: &str) -> Vec<Check> {
             run: String::new(),
             cmd: None,
         };
-        if only_diffcheck(check) {
+        if diffcheck(check) == Some(Diffcheck::Listed) {
             // with `&& make test` behind it, it is a command to run
             if line.data {
                 line.deferred = false;
@@ -104,11 +104,40 @@ pub fn check_lines(board: &Value, skill: &str, home: &str) -> Vec<Check> {
     lines
 }
 
-/// `diffcheck ...`, or `<path>lbo.sh diffcheck ...`, with nothing behind it.
-fn only_diffcheck(check: &str) -> bool {
-    let is_call = |text: &str| text.strip_prefix("diffcheck").is_some_and(|rest| rest.is_empty() || rest.starts_with(BLANK));
-    let after_lbo = check.split_once(BLANK).is_some_and(|(first, rest)| !first.contains('\n') && first.ends_with("lbo.sh") && is_call(rest.trim_start_matches(BLANK)));
-    (is_call(check) || after_lbo) && !check.contains([';', '&', '|', '<', '>', '`', '\n']) && !check.contains("$(")
+/// What a listed line that begins with `diffcheck`, or `<path>lbo.sh diffcheck`, is.
+#[derive(PartialEq, Eq, Debug)]
+pub enum Diffcheck {
+    /// `diffcheck R01`, `diffcheck R01: only src, no tests`: no check of its own, since landing looks at the files itself.
+    Listed,
+    /// `lbo.sh diffcheck R01 && make test`: a command with more behind it.
+    Command,
+    /// A text with characters that a shell acts on, which is no command that works: no shell may get it.
+    Unclear,
+}
+
+/// None for a line that is about something else.
+pub fn diffcheck(line: &str) -> Option<Diffcheck> {
+    let text = line.trim_start_matches(BLANK);
+    let (is_called, text) = match text.split_once(BLANK) {
+        Some((first, rest)) if first.ends_with("lbo.sh") && !first.contains('\n') => (true, rest.trim_start_matches(BLANK)),
+        _ => (false, text),
+    };
+    let rest = text.strip_prefix("diffcheck")?;
+    if rest.starts_with(|c: char| c.is_alphanumeric() || "_-./=".contains(c)) {
+        return None; // another program
+    }
+    if !rest.contains([';', '&', '|', '<', '>', '`', '\n']) && !rest.contains("$(") {
+        return Some(Diffcheck::Listed);
+    }
+    let rest = rest.trim_start_matches(BLANK);
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_-./".contains(c));
+    Some(if after.starts_with(':') && !after.contains('\n') {
+        Diffcheck::Listed
+    } else if is_called && after.trim_start_matches(BLANK).starts_with([';', '&', '|', '<', '>', '\n']) {
+        Diffcheck::Command
+    } else {
+        Diffcheck::Unclear
+    })
 }
 
 /// What follows `lbo exec` or `<path>/lbo.sh exec`, when the text starts with it.
@@ -279,6 +308,17 @@ mod tests {
         assert_eq!(line("/x/lbo.sh exec unit make \"$HOME/a b\" 'it'\\''s'"), read("unit", "make /h/a b it's", 1));
         assert_eq!(line("lbo exec unit make $X"), Some(("check-1".to_string(), None, 1)));
         assert_eq!(line("lbo.sh diffcheck _int"), None);
+        for text in ["diffcheck R01: only `src/**`; no tests & no docs", "/x/lbo.sh diffcheck R01: $(only) src", "diffcheck: src | docs"] {
+            assert_eq!(line(text), None, "{text}");
+        }
+        assert_eq!(diffcheck("/x/lbo.sh diffcheck _int && make"), Some(Diffcheck::Command));
+        assert_eq!(diffcheck("/x/lbo.sh diffcheck; make"), Some(Diffcheck::Command));
+        for text in ["diffcheck R01 && make", "diffcheck only `src`", "lbo.sh diffcheck only `src` && make", "diffcheck R01: a\nmake", "diffcheck `x`"] {
+            assert_eq!(diffcheck(text), Some(Diffcheck::Unclear), "{text}");
+        }
+        for text in ["diffcheck.sh; x", "diffcheck-all `x`", "make diffcheck; x"] {
+            assert_eq!(diffcheck(text), None, "{text}");
+        }
         assert_eq!(line("diffcheck _int && make"), read("check-1", "diffcheck _int && make", 1));
     }
 

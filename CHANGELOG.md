@@ -31,6 +31,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - Commands that lbo prints work when the path of the skill has a space.
 - A suite that is listed under two command strings is named when the list is saved.
 
+### Security
+
+- A listed line that only describes a `diffcheck` is never given to a shell. Before, punctuation or backticks in it made it a command.
+
 ## [0.12.0] - 2027-01-01
 
 lbo is now one Rust program, and two ways of losing files are fixed.

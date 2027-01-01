@@ -1815,6 +1815,17 @@ t_diffcheck_and() {   # a test behind a diffcheck is a test
   proving "$L diffcheck R01 && test -s none"; no "never ran" land ff; proving "diffcheck R01; false"; no "never ran" land ff
   proving "$L diffcheck R01"; ok land ff; proving "diffcheck _int"; ok land ff
 }
+t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
+  local x
+  for x in "diffcheck R01: only \`touch $T/ran\`; touch $T/ran" "$L diffcheck R01: \$(touch $T/ran) & nothing else" "diffcheck: a | touch $T/ran"; do
+    proving "$x"; ok verify; ok land ff; checks=$((checks + 1)); [ ! -e "$T/ran" ] || fail "a shell ran: $x"
+  done
+  for x in "diffcheck only \`touch $T/ran\`" "diffcheck R01; touch $T/ran" "$L diffcheck only src; touch $T/ran"; do
+    proving "$x"; no "a shell would act on characters in it" exec check-1 "$x"; no "a shell would act on characters in it" verify; no "never ran" land ff
+    checks=$((checks + 1)); [ ! -e "$T/ran" ] || fail "a shell ran: $x"
+  done
+  proving "$L diffcheck R01 && touch $T/ran"; ok exec check-1 "$L diffcheck R01 && touch $T/ran"; ok land ff; holds "$T/ran"
+}
 t_squash_hook() {   # a hook changes what is committed, after the checks have passed on something else
   local was; proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); hook pre-commit 'echo b > src/a.x; git add src/a.x'
   no "a hook changed files while git committed R01" land squash one; says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"

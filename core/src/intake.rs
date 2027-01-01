@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{self, Args};
+use crate::check_lines::{self, Diffcheck};
 use crate::decisions;
 use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
@@ -78,12 +79,8 @@ pub fn same_suite(checks: &[String]) -> Option<String> {
 
 /// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself. Some lists describe it in
 /// words (`diffcheck R01: only src`). With another command behind it, such as `&& make test`, it is a check to run.
-/// `check_lines.rs` has the same rule.
 pub fn is_diffcheck(check: &str) -> bool {
-    let mut words = check.split([' ', '\t']).filter(|word| !word.is_empty());
-    let first = words.next().unwrap_or_default();
-    let word = if first.ends_with("lbo.sh") { words.next().unwrap_or_default() } else { first };
-    word == "diffcheck" && !check.contains([';', '&', '|', '<', '>', '`', '\n']) && !check.contains("$(")
+    check_lines::diffcheck(check) == Some(Diffcheck::Listed)
 }
 
 /// Each acceptance line names what proves it: one of the item's checks, or the person.

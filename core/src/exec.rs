@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::check_lines::{Diffcheck, diffcheck};
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
 use crate::model::{self, text};
 use crate::out::Out;
@@ -276,6 +277,13 @@ fn append(file: &Path, bytes: &[u8]) -> Result<(), Failure> {
 /// Runs the check `request.times` times and returns the exit code of the last run: 0 when all passed, 124 past a limit,
 /// 143 when lbo was told to stop. What `lbo exec` prints goes to `out`. Refusals come back as a `Failure`.
 pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
+    if diffcheck(request.command) == Some(Diffcheck::Unclear) {
+        return Err(Failure::new(1, format!(
+            "no check was run: this describes a diffcheck, and a shell would act on characters in it: {}. Landing compares the changed files itself, so such a line is \
+             not needed. Describe it as \"diffcheck <id>: <text>\", or list the command: lbo.sh backlog set <id> '{{\"checks\": [...]}}'",
+            request.command
+        )));
+    }
     let config = ctx.config()?;
     let project = ctx.project()?;
     let state = &project.state;
