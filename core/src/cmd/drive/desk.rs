@@ -2,9 +2,10 @@
 //! folder that no session can write (`desk::folder_of`). What decides about a landing is in there. The driver runs the
 //! ordinary lbo commands on it, with the checks in their sandbox, and only then moves the person's branch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,6 +25,12 @@ use crate::proof::{append, records_in};
 use crate::store::{Change, Store};
 use crate::{Failure, check_sandbox, git, lock, looks, one_worktree, process, sys};
 
+/// The requests that sessions saved, by file name.
+const PROPOSED: &str = "proposed";
+/// What the session's own steps record about a requirement. All else is as the person confirmed it.
+const RECORDED: [&str; 15] = [
+    "id", "status", "checkpoint", "parked", "missing", "result", "rolled_back_at", "completed_by", "delegated", "note", "by", "method", "before", "size", "checks",
+];
 /// A request of a session is a small file.
 const LARGEST: u64 = 1 << 20;
 /// How many requests one session may make, and how many of them may cost a model call.
@@ -164,6 +171,20 @@ impl Desk {
         self.run(&self.repo, &["rev-parse", "-q", "--verify", &format!("{to}^{{commit}}")])
     }
 
+    /// Writes down that a session runs, and where the person's branch is.
+    fn runs(&self) -> std::io::Result<()> {
+        fs::write(self.folder.join("running"), json!({"on": self.on, "at": self.at}).to_string())
+    }
+
+    /// Is the branch somewhere else than a loop that was cut off left it? A landing that it had begun is its own.
+    fn moved_since(&self, left: &str) -> Option<String> {
+        let left: Value = serde_json::from_str(left).ok()?;
+        let (on, at) = (field(&left, "on"), field(&left, "at"));
+        let last = self.records("landings.jsonl").into_iter().next_back().unwrap_or_default();
+        let is_own = field(&last, "state") != "undone" && field(&last, "before") == at && field(&last, "commit") == self.at;
+        (on != self.on || (at != self.at && !is_own)).then(|| format!("{on} at {at} became {} at {}", self.on, self.at))
+    }
+
     pub fn folders(&self) -> Folders {
         Folders { home: self.home.clone(), ..looks::folders_of(&self.state, &self.repo) }
     }
@@ -189,12 +210,12 @@ impl Desk {
         records_in(&self.folder.join(name))
     }
 
-    /// Did the driver land this requirement? A landing that was cut off counts when its whole commit is on the branch.
+    /// Did the driver land this requirement, and is it still there? One that was cut off counts when its whole commit is on the
+    /// branch; one that the person took back does not.
     pub fn has_landed(&self, root: &Path, id: &str) -> bool {
         let last = self.records("landings.jsonl").into_iter().rfind(|line| field(line, "req") == id);
         last.is_some_and(|last| {
-            let on_branch = || git::ok(root, &["merge-base", "--is-ancestor", field(&last, "commit"), &format!("refs/heads/{}", field(&last, "on"))]);
-            field(&last, "state") == "landed" || (field(&last, "state") == "begun" && on_branch())
+            matches!(field(&last, "state"), "landed" | "begun") && git::ok(root, &["merge-base", "--is-ancestor", field(&last, "commit"), &format!("refs/heads/{}", field(&last, "on"))])
         })
     }
 
@@ -250,11 +271,19 @@ impl Driver<'_> {
         };
         let desk = self.made_desk(folder, &root, on, at).or_else(|why| fail(2, format!("loop: cannot set up the driver's own records: {why}")))?;
         // A loop that was cut off did not look at what its last session left.
-        let was_cut_off = desk.folder.join("running").exists();
+        let left = fs::read_to_string(desk.folder.join("running")).ok();
+        let was_cut_off = left.is_some();
+        let moved = left.and_then(|left| desk.moved_since(&left));
         let old: Vec<Value> = if was_cut_off { array(&model::read(&desk.folder.join("known.json")).unwrap_or_default(), "items").to_vec() } else { Vec::new() };
         self.desk = Some(desk);
         if was_cut_off {
             self.audit(&old)?;
+        }
+        if let Some(moved) = moved {
+            if let Some(desk) = &self.desk {
+                let _ = fs::remove_file(desk.folder.join("running"));
+            }
+            return fail(1, format!("loop: the last loop was cut off, and since then {moved}, and lbo-loop did not do that. Nothing was undone and nothing was started. Look at it (git log, git reflog); when it is as you want it, start lbo-loop again"));
         }
         self.snapshot().or_else(|why| fail(2, format!("loop: cannot copy the backlog to the driver's own records: {why}")))?;
         Ok(())
@@ -296,8 +325,12 @@ impl Driver<'_> {
         desk.state = PathBuf::from(String::from_utf8_lossy(&said.stdout).trim_end());
         // The whole log only once: what a session adds to it later is never taken over (`desk::passing_on`).
         let (mine, theirs) = (desk.state.join("decisions.jsonl"), self.setup.state.join("decisions.jsonl"));
-        if !mine.exists() && theirs.is_file() {
-            fs::copy(theirs, mine).map_err(io)?;
+        if !mine.exists() {
+            if theirs.is_file() {
+                fs::copy(theirs, mine).map_err(io)?;
+            } else {
+                File::create(mine).map_err(io)?; // also when there is none: one that appears later is a session's
+            }
         }
         lock::state(&desk.home).map_err(text)?;
         lock::release_since(lock::count().saturating_sub(1));
@@ -326,11 +359,16 @@ impl Driver<'_> {
                 fs::remove_file(to).map_err(io)?;
             }
         }
+        let proposed = fs::read_to_string(desk.folder.join(PROPOSED)).unwrap_or_default();
         for name in ["drafts", "reqs"] {
             let to = desk.state.join(name);
             let _ = fs::remove_dir_all(&to);
             fs::create_dir_all(&to).map_err(io)?;
             copy_all(&self.setup.state.join(name), &to).map_err(io)?;
+        }
+        // What a session wrote down is no request of the person, also in the next loop.
+        for name in proposed.lines().filter(|name| is_plain_name(name)) {
+            let _ = fs::remove_file(desk.state.join("drafts").join(name));
         }
         fs::copy(desk.state.join("backlog.json"), desk.folder.join("known.json")).map_err(io)?;
         Ok(())
@@ -369,7 +407,7 @@ impl Driver<'_> {
         let answers = desk.folder.join("answers");
         let _ = fs::remove_dir_all(&answers);
         private(&answers).or_else(|why| fail(1, format!("loop: {why}")))?;
-        fs::write(desk.folder.join("running"), "").or_else(|e| fail(1, format!("loop: cannot write in {}: {e}", desk.folder.display())))
+        desk.runs().or_else(|e| fail(1, format!("loop: cannot write in {}: {e}", desk.folder.display())))
     }
 
     /// Compares what the session left in its backlog with what the driver knows.
@@ -393,6 +431,16 @@ impl Driver<'_> {
             let store = Store::open(&folders)?;
             let Some(mut backlog) = Backlog::read(&folders)? else { return Ok(()) };
             let before = serde_json::to_string(&backlog).unwrap_or_default();
+            let own = Backlog::read(&desk.folders())?.unwrap_or_default();
+            let there: BTreeSet<String> = backlog.items.iter().map(|item| item.id.clone()).collect();
+            if json!([backlog.land, backlog.other]) != json!([own.land, own.other]) {
+                (backlog.land, backlog.other) = (own.land.clone(), own.other.clone());
+                told.push("the session had changed the settings of the project; they are as you set them again".to_string());
+            }
+            for (at, item) in own.items.iter().enumerate().filter(|(_, item)| !there.contains(&item.id)) {
+                told.push(format!("the session had taken {} out of the backlog; it is there again", item.id));
+                backlog.items.insert(at.min(backlog.items.len()), item.clone());
+            }
             for item in &mut backlog.items {
                 let was: Option<Item> = known.iter().find(|old| field(old, "id") == item.id).and_then(|old| serde_json::from_value(old.clone()).ok());
                 let mine = desk.item(&item.id);
@@ -400,6 +448,20 @@ impl Driver<'_> {
                     && let Some(what) = restore(item, mine)
                 {
                     told.push(format!("{}: the session had changed {what} of the request; it is as you confirmed it again", item.id));
+                }
+                if mine.is_none() && item.status != Some(ItemStatus::Parked) {
+                    let reason = "a session put it in the backlog by itself, without the yes of the Decider or of you. If you want it: lbo backlog requeue, then start lbo-loop again".to_string();
+                    told.push(format!("{} is set aside: {reason}", item.id));
+                    park_item(item, &reason);
+                    continue;
+                }
+                let is_out = |item: &Item| matches!(item.status, Some(ItemStatus::Removed | ItemStatus::Replaced | ItemStatus::RolledBack | ItemStatus::NeedsUpdate | ItemStatus::Other(_)));
+                if let Some(mine) = &mine
+                    && is_out(item)
+                    && item.status != mine.status
+                {
+                    told.push(format!("{}: the session had taken it off the list; it is there again", item.id));
+                    item.status.clone_from(&mine.status);
                 }
                 let landed = desk.has_landed(&root, &item.id);
                 if has_ended(item) && !landed && !was.as_ref().is_some_and(has_ended) {
@@ -430,6 +492,7 @@ impl Driver<'_> {
             store.save(change)
         });
         lock::release_since(held);
+        told.extend(restore_texts(desk, &self.setup.state));
         for line in told {
             self.say(format!("loop: {line}"))?;
         }
@@ -473,10 +536,10 @@ impl Driver<'_> {
             return Ok(Reply::no("lbo-loop was asked about no requirement"));
         }
         match kind {
-            "land" => self.land(&id, about),
+            "land" => self.keeping_checks(&id, |driver| driver.land(&id, about)),
             "ask" => self.ask_role(&id, about),
             "accept" => self.accept_draft(&id, about),
-            "examples" => self.try_examples(&id, about),
+            "examples" => self.keeping_checks(&id, |driver| driver.try_examples(&id, about)),
             _ => Ok(Reply::no(format!("lbo-loop does not know the request '{kind}'"))),
         }
     }
@@ -593,6 +656,19 @@ impl Driver<'_> {
         Ok(Ok(landing))
     }
 
+    /// A check that the session named belongs to this one request: when nothing lands, the requirement lists only its own again,
+    /// and a command that was wrong does not stay in the way.
+    fn keeping_checks(&mut self, id: &str, run: impl FnOnce(&mut Self) -> Step<Reply>) -> Step<Reply> {
+        let before = self.desk.as_ref().and_then(|desk| Some(desk.item(id)?.checks));
+        let reply = run(self)?;
+        if let (Some(desk), Some(before)) = (&self.desk, before)
+            && desk.item(id).is_some_and(|item| !has_ended(&item) && item.checks != before)
+        {
+            desk.set_item(id, |item| item.checks = before).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+        }
+        Ok(reply)
+    }
+
     fn land(&mut self, id: &str, about: &Value) -> Step<Reply> {
         let (tip, message) = (field(about, "tip").to_string(), field(about, "message").to_string());
         let is_commit = tip.len() >= 40 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -611,7 +687,13 @@ impl Driver<'_> {
         };
         // Checks that the session added count too. They only add: none of the request's own is left out.
         let known = self.desk.as_ref().map(|desk| strings(desk.board().get("feature").unwrap_or(&Value::Null), "checks")).unwrap_or_default();
-        for check in strings(about, "checks").iter().filter(|check| !known.contains(check)) {
+        // So do the examples that failed on the old code, in their last run.
+        let seen = self.desk.as_ref().and_then(|desk| records_in(&desk.state.join("logs/examples.jsonl")).into_iter().rfind(|seen| field(seen, "req") == id)).unwrap_or_default();
+        let failed = array(&seen, "lines").iter().filter(|line| line.get("rc").and_then(Value::as_u64) != Some(0)).map(|line| field(line, "cmd").to_string());
+        let mut more: Vec<String> = strings(about, "checks").into_iter().chain(failed).filter(|check| !known.contains(check)).collect();
+        more.sort();
+        more.dedup();
+        for check in &more {
             let (code, said) = self.own(&["feature", "check", check])?;
             if code != 0 {
                 return self.not_landed(id, &said);
@@ -749,6 +831,7 @@ impl Driver<'_> {
         let saved = desk.record("landings.jsonl", &line("landed"));
         if let Some(desk) = &mut self.desk {
             desk.at = landing.to_string();
+            let _ = desk.runs();
         }
         if let Err(failure) = saved {
             return fail(1, format!("loop: {id} has landed, but that could not be written down: {}", failure.message));
@@ -775,19 +858,76 @@ impl Driver<'_> {
 /// The first file that landed and has other content on disk than in the driver's clone. Git trusts an object's name when
 /// it reads it, and a session can write in the project's git data.
 fn files_differ(desk: &Desk, repo: &Repo, before: &str, landing: &str) -> Option<String> {
-    let changed = desk.read(&["diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--diff-filter=AMT", before, landing])?;
+    // All that is listed, not only what should have changed: a false folder of git's can bring a file that nobody knows.
+    let listed = |text: Option<String>| text.map(|text| text.split('\0').filter(|line| !line.is_empty()).filter_map(tracked).collect::<BTreeMap<String, String>>());
+    let (Some(wanted), Some(there)) = (listed(desk.read(&["ls-tree", "-r", "-z", "--full-tree", landing])), listed(repo.read(&["ls-files", "-s", "-z", "--full-name", "--", ":/"]))) else {
+        return Some("what git lists".to_string());
+    };
+    if let Some((path, _)) = wanted.iter().find(|(path, about)| there.get(*path) != Some(about)).or_else(|| there.iter().find(|(path, _)| !wanted.contains_key(*path))) {
+        return Some(path.clone());
+    }
+    let Some(changed) = desk.read(&["diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--diff-filter=AMT", before, landing]) else { return Some("what changed".to_string()) };
     let mut parts = changed.split('\0');
     while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
         let fields: Vec<&str> = about.split(' ').collect();
         let (Some(mode), Some(blob)) = (fields.get(1), fields.get(3)) else { continue };
-        if !mode.starts_with("100") {
-            continue; // links and submodules
-        }
-        if repo.read(&["hash-object", "--", path]).as_deref() != Some(*blob) {
+        let is_right = match *mode {
+            "160000" => true, // a submodule: nothing of it is checked out
+            "120000" => fs::read_link(repo.root.join(path)).is_ok_and(|to| {
+                let said = crate::landing::fed(&mut desk.git(&desk.repo, &["hash-object", "--stdin"]), to.as_os_str().as_bytes(), false);
+                said.is_some_and(|said| String::from_utf8_lossy(&said.stdout).trim() == *blob)
+            }),
+            // as git would save it, or exactly as it is: the settings for line ends can make these differ
+            _ => [&["hash-object", "--", path][..], &["hash-object", "--no-filters", "--", path][..]].iter().any(|args| repo.read(args).as_deref() == Some(*blob)),
+        };
+        if !is_right {
             return Some(path.to_string());
         }
     }
     None
+}
+
+/// A line of `git ls-tree` or `git ls-files -s`: the path, and its mode and object.
+fn tracked(line: &str) -> Option<(String, String)> {
+    let (about, path) = line.split_once('\t')?;
+    let mode = about.split(' ').next()?;
+    let object = about.split(' ').find(|word| word.len() >= 40)?;
+    Some((path.to_string(), format!("{mode} {object}")))
+}
+
+/// Puts back the goals of the project and the texts of the requests. New requests of the session are noted as that.
+fn restore_texts(desk: &Desk, state: &Path) -> Vec<String> {
+    let mut told = Vec::new();
+    let (own, theirs) = (desk.state.join("map.json"), state.join("map.json"));
+    if let (Ok(mine), Ok(mut map)) = (model::read::<Value>(&own), model::read::<Value>(&theirs)) {
+        let before = map.clone();
+        // the features follow from what was accepted and built
+        if let (Some(mine), Some(map)) = (mine.as_object(), map.as_object_mut()) {
+            map.retain(|name, _| name == "features" || mine.contains_key(name));
+            map.extend(mine.iter().filter(|(name, _)| *name != "features").map(|(name, value)| (name.clone(), value.clone())));
+        }
+        if map != before {
+            looks::write_own(&theirs, &format!("{map:#}\n"));
+            told.push("the session had changed the goals of the project; they are as you set them again".to_string());
+        }
+    }
+    let names = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect::<Vec<_>>();
+    for (folder, end) in [("reqs", ".md"), ("drafts", ".request.md")] {
+        for name in names(&desk.state.join(folder)).iter().filter(|name| name.ends_with(end)) {
+            let (Ok(mine), file) = (fs::read_to_string(desk.state.join(folder).join(name)), state.join(folder).join(name)) else { continue };
+            if fs::read_to_string(&file).ok().as_ref() != Some(&mine) {
+                looks::write_own(&file, &mine);
+                told.push(format!("the session had changed {folder}/{name}; it is as it was again"));
+            }
+        }
+    }
+    let known = names(&desk.state.join("drafts"));
+    let noted = fs::read_to_string(desk.folder.join(PROPOSED)).unwrap_or_default();
+    let new: Vec<String> = names(&state.join("drafts")).into_iter().filter(|name| name.ends_with(".request.md") && !known.contains(name) && !noted.lines().any(|line| line == name)).collect();
+    if !new.is_empty() {
+        let _ = fs::write(desk.folder.join(PROPOSED), format!("{noted}{}\n", new.join("\n")));
+    }
+    told
 }
 
 /// Puts back what the person confirmed, where the session's copy says something else. Checks may have been added.
@@ -815,6 +955,24 @@ fn restore(item: &mut Item, mine: &Item) -> Option<String> {
             None => item.other.remove(name),
         };
         changed.push(what);
+    }
+    // and all else that says what may be built, without a word
+    let (Ok(Value::Object(now)), Ok(Value::Object(own))) = (serde_json::to_value(&*item), serde_json::to_value(mine)) else { return None };
+    let is_kind = |name: &str| name == "kind"; // above
+    let differs = |name: &&String| !RECORDED.contains(&name.as_str()) && !is_kind(name) && now.get(*name) != own.get(*name);
+    let names: Vec<String> = now.keys().chain(own.keys()).filter(differs).cloned().collect();
+    if !names.is_empty() {
+        let mut whole = now.clone();
+        for name in &names {
+            match own.get(name) {
+                Some(value) => whole.insert(name.clone(), value.clone()),
+                None => whole.remove(name),
+            };
+        }
+        if let Ok(whole) = serde_json::from_value(Value::Object(whole)) {
+            *item = whole;
+            changed.push("what may be built");
+        }
     }
     changed.dedup();
     (!changed.is_empty()).then(|| changed.join(", "))
