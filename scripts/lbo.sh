@@ -849,7 +849,10 @@ place() {   # $1 = file: create it from standard input unless it is there; never
 }
 ensure_home() {
   mkdir -p "$LBO_HOME/accounts" "$LBO_HOME/projects"
-  [ -e "$CFG_PATH" ] || [ -L "$CFG_PATH" ] || place "$CFG_PATH" <<<'{}'
+  if [ ! -e "$CFG_PATH" ] && [ ! -L "$CFG_PATH" ]; then
+    place "$CFG_PATH" <<<'{}'
+    place "$LBO_HOME/.config-overrides" </dev/null
+  fi
 }
 
 load_config() { CFG=$(config_json) || die "cannot load settings from $CFG_PATH"; }
@@ -1184,7 +1187,7 @@ migrate_config() {
   if [ -n "$baseline" ]; then
     [ -f "$baseline" ] || die "the original config template does not exist: $baseline"
     [ ! -L "$CFG_PATH" ] || die "explicit config migration requires a regular file at $CFG_PATH"
-    compact=$(jq -e --slurpfile old "$baseline" '
+    compact=$(jq -e --slurpfile old "$baseline" "$legacy_parallel"'
       def delta($base):
         reduce to_entries[] as $entry ({};
           ($entry.key) as $key | $entry.value as $value |
@@ -1193,10 +1196,13 @@ migrate_config() {
             ($value | delta($base[$key])) as $diff | if $diff == {} then . else .[$key] = $diff end
           else .[$key] = $value end);
       if ($old | length) == 1 and ($old[0] | type) == "object" and type == "object"
-      then delta($old[0]) else error("both config files must be JSON objects") end' "$CFG_PATH") ||
+      then legacy_parallel | delta($old[0]) else error("both config files must be JSON objects") end' "$CFG_PATH") ||
       die "could not compare settings to $baseline"
   fi
-  # Without a known baseline, every legacy value stays pinned.
+  if [ -z "$baseline" ]; then
+    compact=$(jq -er "$legacy_parallel"' (. as $before | legacy_parallel | if . == $before then "" else . end)' "$CFG_PATH") || return 1
+  fi
+  # Preserve existing values and the legacy meaning of omitted parallel caps.
   if ! cmp -s "$CFG_PATH" <(printf '{}\n'); then
     if [ -L "$backup" ] || { [ -e "$backup" ] && ! cmp -s "$CFG_PATH" "$backup"; }; then
       backup=$(mktemp "$backup.XXXXXX") || return 1
@@ -1206,13 +1212,14 @@ migrate_config() {
       echo "  backed up existing settings to $backup"
     fi
   fi
-  if [ -n "$baseline" ]; then
+  if [ -n "$compact" ]; then
+    [ ! -L "$CFG_PATH" ] || die "config migration requires a regular file at $CFG_PATH"
     temp=$(mktemp "$CFG_PATH.new.XXXXXX") || return 1
     if ! { cp -p "$CFG_PATH" "$temp" && printf '%s\n' "$compact" > "$temp" && mv -f "$temp" "$CFG_PATH"; }; then
       rm -f "$temp"
       return 1
     fi
-    echo "  settings equal to the supplied baseline now inherit installed defaults"
+    if [ -n "$baseline" ]; then echo "  settings equal to the supplied baseline now inherit installed defaults"; fi
   fi
   place "$LBO_HOME/.config-overrides" </dev/null
 }
@@ -1281,9 +1288,8 @@ refresh_agents() (  # auto | setup; $2 = the driver starting this refresh, if an
     [ "$mode" != setup ] || echo "  role refresh deferred while lbo-loop is running"
     return 0
   fi
-  load_config
   migrate_config "$baseline" || return 1
-  if [ -n "$baseline" ]; then load_config; fi
+  load_config
   key=$( { cksum < "$self"; printf '%s\n' "$CFG" | cksum; } ) || return 1
   for rt in claude codex; do
     h=$(homes "$rt"); [ -n "$h" ] || continue

@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
 # Shared by lbo and lbo-loop. config.json contains only the user's overrides.
 
+# Before overlays, an existing runtime object with no max_parallel had no cap.
+# A new overlay inherits defaults unless it explicitly sets max_parallel to null.
+legacy_parallel='def legacy_parallel:
+  if (.runtimes | type) == "object" then
+    .runtimes |= with_entries(if (.value | type) == "object" and (.value | has("max_parallel") | not)
+                             then .value.max_parallel = null else . end)
+  else . end;'
+
 config_json() {
-  local overrides=$CFG_PATH exists=true
+  local overrides=$CFG_PATH exists=true legacy=false
+  [ -f "$LBO_HOME/.config-overrides" ] || legacy=true
   if [ ! -e "$overrides" ] && [ ! -L "$overrides" ]; then overrides=/dev/null; exists=false; fi
-  jq -cen --rawfile defaults "$LBO_CONFIG_DEFAULTS" --rawfile overrides "$overrides" --argjson exists "$exists" '
+  jq -cen --rawfile defaults "$LBO_CONFIG_DEFAULTS" --rawfile overrides "$overrides" --argjson exists "$exists" --argjson legacy "$legacy" "$legacy_parallel"'
     ($defaults | fromjson) as $d | (if $exists then $overrides | fromjson else {} end) as $o
     | if ($d | type) != "object" then error("invalid installed defaults")
       elif ($o | type) != "object" then error("config.json must contain one JSON object")
-      else $d * $o end'
+      else $d * (if $legacy then $o | legacy_parallel else $o end) end'
 }
 
 # The descriptor belongs to the caller, including while a driver waits or a turn is finishing.

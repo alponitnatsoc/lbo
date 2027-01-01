@@ -642,7 +642,7 @@ t_exec_folder() {   # a check tests the change: called in the main checkout, `ex
   ok start T1; no "$w/_int" exec both 'pwd -P'; ok finish gate verifier DONE; ok start R02 analyst; ok exec one 'pwd -P'; ran_in "$w/T1" one
   edit ../../config.json '.check_runs_max = 1'; no "check run limit reached for T1" exec again 'pwd -P'; edit ../../config.json 'del(.check_runs_max)'
   # two: refused from outside, unchanged from inside, also in the worktree of neither. With the analyst three agents run
-  setting 'del(.runtimes.claude.max_parallel)'
+  setting '.runtimes.claude.max_parallel = null'
   ok start T2; no "$w/T2" exec two 'pwd -P'; says "$w/T1"; gone_from "$S/logs/R01-two.log"
   for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
   ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
@@ -1043,7 +1043,7 @@ later() { no "was not started" start "$@"; local rc=0; "$L" start "$@" > "$T/out
 t_start_limit() {   # max_parallel counts tasks and role steps together; what ended makes room
   apart; ok start A; ok start gate verifier; later B; says "2 of 2 agents run already (A gate/verifier)"; says "lbo.sh recover"; later R03 analyst
   ok finish gate verifier DONE; ok start B; later C; ok finish A READY; ok start C
-  setting 'del(.runtimes.claude.max_parallel)'; ok start A; ok start gate verifier; ok start R03 analyst
+  setting '.runtimes.claude.max_parallel = null'; ok start A; ok start gate verifier; ok start R03 analyst
   local i; for i in 1 2 3 4 5; do   # two at the same moment with room for one, by the limit and by the quota
     apart; if [ "$i" -gt 2 ]; then ledger 85; else ok start C; fi; rm -f "$T/won"
     for n in A B; do ("$L" start "$n" > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
@@ -1120,7 +1120,7 @@ t_start_reserve_other() {   # the reserve is for the active requirement, not for
 
 # ---- the person's figure: at <seconds> moves the clock, shows <pct> asks what start counts as used ------------------
 at() { export LBO_NOW=$((NOW + $1)); }
-used() { apart; NOW=$(date +%s); at 0; setting 'del(.runtimes.claude.max_parallel)'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
+used() { apart; NOW=$(date +%s); at 0; setting '.runtimes.claude.max_parallel = null'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
 shows() { no "Used: $1% (" start PROBE; }
 t_usage_keeps() {   # it corrects a wrong ledger, too high or too low, until the window ends
   used; ledger 88; ok usage 30; ok start A; at 660; shows 34; ok start B; shows 38; is "$LEDGER" '.ledger_pct == 96'

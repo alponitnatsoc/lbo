@@ -620,9 +620,15 @@ pub fn read_config<T: DeserializeOwned>(folders: &Folders) -> Result<T, Failure>
     }
     match fs::read(&path) {
         Ok(content) => {
-            let overrides: Value = parse(&content, &source)?;
+            let mut overrides: Value = parse(&content, &source)?;
             if !overrides.is_object() {
                 return Err(Failure::new(5, format!("{source} must contain a JSON object")));
+            }
+            if !folders.home.join(".config-overrides").is_file()
+                && let Some(runtimes) = overrides.get_mut("runtimes").and_then(Value::as_object_mut) {
+                for plan in runtimes.values_mut().filter_map(Value::as_object_mut) {
+                    plan.entry("max_parallel").or_insert(Value::Null);
+                }
             }
             merge_config(&mut config, overrides);
         }

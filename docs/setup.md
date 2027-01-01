@@ -123,7 +123,7 @@ Other keys in the same file:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `max_parallel` | 2 | Agents that may run at once, per runtime (inside `runtimes`). `start` refuses more. It counts per project: two projects on one account can each run that many. Left out: no limit |
+| `max_parallel` | 2 | Agents that may run at once, per runtime (inside `runtimes`). `start` refuses more. It counts per project: two projects on one account can each run that many. Omit it to inherit the default, or set it to `null` for no limit |
 | `reserve_pct` | 10 | Share of the window kept for handoffs and closing. `start` lets a requirement use it only from `VERIFY` to `LAND`, fix tasks included |
 | `keep_pct` | 0 | Share that is left for your own work, per runtime (inside `runtimes`), on top of `reserve_pct`: no work of lbo uses it, closing included. In a [relay](unattended.md#use-both-subscriptions-the-relay) it also counts for the week |
 | `task_cap_pct` | 15 | A task estimated above this is split instead of dispatched |
@@ -220,7 +220,7 @@ the new template, move your copy aside before running setup.
 
 The first migration of a legacy config saves `config.json.lbo-bak` (or a numbered
 backup if it already exists). A setting without reliable provenance remains an
-override. Remove a key you want to inherit from the installed template. If you still
+override. A missing parallel cap in an existing legacy runtime stays unlimited. Remove a key you want to inherit from the installed template. If you still
 have the original settings template, use `lbo setup --config-baseline <file>` to back up
 the current file and have keys equal to that template inherit installed defaults.
 This applies to models, runtime plans, quotas and role settings.

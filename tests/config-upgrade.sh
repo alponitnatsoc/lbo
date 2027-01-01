@@ -47,7 +47,9 @@ grep -q 'kept existing:' "$T/out" || fail 'check should explain which files diff
 [ ! -e "$cfg.lbo-bak" ] || fail 'check should not migrate settings'
 grep -q '^model = "gpt-6.2-sol"' "$codex" || fail 'check should not refresh files'
 "$L" setup > "$T/out"
-cmp -s "$cfg" "$T/legacy" && cmp -s "$cfg.lbo-bak" "$T/legacy" || fail 'legacy settings and their backup should retain exact bytes'
+cmp -s "$cfg.lbo-bak" "$T/legacy" || fail 'the legacy backup should retain exact bytes'
+jq -e --slurpfile original "$T/legacy" '. == ($original[0] | .runtimes.claude.max_parallel = null)' "$cfg" >/dev/null ||
+  fail 'legacy migration should preserve pinned values and the uncapped runtime'
 grep -qx 'model: sonnet' "$worker" || fail 'legacy model pin should survive the upgrade'
 grep -qx 'model = "upgraded-codex"' "$codex" || fail 'untouched nested default should upgrade'
 cmp -s "$verifier" "$T/custom" || fail 'changed generated role was overwritten'
@@ -88,4 +90,4 @@ for backup in "$cfg.lbo-bak."*; do
   if cmp -s "$backup" "$T/before-compact"; then found=1; fi
 done
 [ "$found" = 1 ] || fail 'explicit migration did not retain the previous settings'
-echo 'config-upgrade: ok' 
+echo 'config-upgrade: ok'
