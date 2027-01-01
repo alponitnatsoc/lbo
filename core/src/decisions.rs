@@ -65,9 +65,10 @@ pub fn seen_findings(board: &Board) -> Value {
     let seen: Map<String, Value> = reviews
         .iter()
         .filter(|(_, review)| review.get("verdict").and_then(Value::as_str) != Some("pass"))
-        .map(|(name, review)| {
-            let file = review.get("file").and_then(Value::as_str).unwrap_or_default();
-            (name.clone(), Value::from(crate::context::cksum(&std::fs::read(file).unwrap_or_default())))
+        .filter_map(|(name, review)| {
+            // What can't be read was not seen.
+            let text = std::fs::read(review.get("file").and_then(Value::as_str).unwrap_or_default()).ok().filter(|text| !text.is_empty())?;
+            Some((name.clone(), Value::from(crate::context::cksum(&text))))
         })
         .collect();
     Value::Object(seen)

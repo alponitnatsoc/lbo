@@ -69,11 +69,13 @@ pub fn serious_finding(review: &str, text: &str) -> Option<&'static str> {
         Some(number.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1))
     });
     let categories: Vec<String> = text.lines().map(plain).filter_map(|line| line.strip_prefix("category:").map(|rest| rest.trim().to_string())).collect();
-    let named = [("security", "security"), ("data", "data loss"), ("money", "money")];
-    if let Some((_, what)) = named.iter().find(|(word, _)| categories.iter().any(|category| category.contains(word))) {
+    let named = [("security", "security"), ("data loss", "data loss"), ("money", "money")];
+    if let Some((_, what)) = named.iter().find(|(word, _)| categories.iter().any(|category| category == word)) {
         return Some(what);
     }
-    (categories.len() < count.unwrap_or(1).max(1)).then_some("uncategorized")
+    // Only "other" makes a finding low risk; a blank or unknown category, or one missing, does not.
+    let low = categories.iter().filter(|category| *category == "other").count();
+    (low != categories.len() || low < count.unwrap_or(1).max(1)).then_some("uncategorized")
 }
 
 pub fn folders_of(state: &Path, root: &Path) -> Folders {
@@ -268,11 +270,15 @@ pub fn look_default(runtime: &str) -> &'static str {
     if runtime == "codex" { "gpt-6.2-sol" } else { "opus" }
 }
 
-/// An empty folder for a second look to start in, outside the project.
-pub fn empty_folder() -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("lbo-look-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&folder);
-    folder
+/// A new, empty folder of its own for a second look to start in, outside the project; None when none can be made.
+pub fn empty_folder() -> Option<PathBuf> {
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    (0..20).find_map(|n| {
+        let folder = std::env::temp_dir().join(format!("lbo-look-{}-{clock}-{n}", std::process::id()));
+        let mut maker = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+        maker.create(&folder).ok().map(|()| folder)
+    })
 }
 
 /// What was approved, as a diff.
@@ -543,6 +549,8 @@ mod tests {
         assert_eq!(serious_finding("performance", "Verdict: FINDINGS 2\nx\nCategory: other\ny\nCategory: other"), None);
         assert_eq!(serious_finding("performance", "Verdict: FINDINGS 2\nx\nCategory: other\ny"), Some("uncategorized"));
         assert_eq!(serious_finding("performance", "Verdict: FINDINGS 1\nsorted twice"), Some("uncategorized"));
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 1\nx\nCategory:"), Some("uncategorized"));
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 1\nx\nCategory: minor"), Some("uncategorized"));
     }
 
     #[test]

@@ -2471,7 +2471,7 @@ t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a 
 t_followup_already_failing() {   # proves 4.6: the report names a check that was already failing, and its fix goes on the backlog once
   proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"
   ok decide --by person --check "$BROKEN" R01-checks q APPROVE w; ok land ff; ok gate next; ok close
-  says "finished, with a test that was already failing: $BROKEN"; says "added R01-fix1: Fix the check that was already failing"
+  says "finished, with a test that was already failing: $BROKEN"; says "added R01-fix1: Fix the check that was already failing"; no_says "does not count as finished"
   is "$S/backlog.json" '[.items[] | select(.id == "R01-fix1" and .found_in == "R01" and .status == "PENDING")] | length == 1'
   ok report; says "failing  R01: finished, with a test that was already failing: $BROKEN"
   ok next R02; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/c.x"]}]'; ok wt _int; put "$I" src/c.x c c; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
@@ -2584,17 +2584,23 @@ t_followup_review_seen() {   # review finding 6: a yes to leave findings covers 
   setting '.runtimes.claude.t3_calls_per_window = 9'; review performance "$(printf 'Verdict: FINDINGS 1\nsorted twice\nCategory: other')"; review security "Verdict: CLEAR"
   ok decide --by person R01-review q APPROVE "minor"; review security "$(printf 'Verdict: FINDINGS 1\nthe token is logged\nCategory: security')"; at_land
   no "security: has findings" land ff; no_says "performance: has findings"
-  ok decide --by person R01-review q APPROVE "seen both"; ok land ff
+  mv "$S/findings/performance-R01.md" "$T/gone"; ok decide --by person R01-review q APPROVE "seen both"; no "performance: has findings" land ff   # what couldn't be read was not seen
+  mv "$T/gone" "$S/findings/performance-R01.md"; no "performance: has findings" land ff; ok decide --by person R01-review q APPROVE "seen both"; ok land ff
 }
 t_followup_look_folder() {   # review finding 1: the second look starts in an empty folder, not in the project
   weaker "$RISKY"; printf '%s\n' 'pwd -P > "$R/where"' "printf 'Decision: AGREE\nWhy: x\n'" > "$R/do.1"; relay claude 2 0; says "agrees"
   checks=$((checks + 1)); grep -q "lbo-look-" "$R/where" || fail "the look should start in an empty folder, not $(cat "$R/where")"
+  checks=$((checks + 1)); [ ! -e "$(cat "$R/where")" ] || fail "the look's folder should be removed after it"   # finding 5 of the second review
 }
 t_followup_excluded() {   # review finding 2: no Claude session while the person's settings let commands leave the sandbox
   clis; fresh; ok backlog import "$ITEMS"; echo '{"permissions":{"allow":["Bash"]},"sandbox":{"excludedCommands":["docker *"]}}' > "$T/claude/settings.json"
   ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true
   says "sandbox.excludedCommands (docker *)"; says "Remove the list"; checks=$((checks + 1)); [ ! -e "$T/args" ] || fail "a Claude session began with commands outside the sandbox"
   begins codex 1   # Codex doesn't read Claude's settings
+  # finding 3 of the second review: nor is Claude asked for a second look then
+  with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime codex; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
+  jq '.sandbox.excludedCommands = ["docker *"]' "$R/claude/settings.json" > "$T/edit"; cp "$T/edit" "$R/claude/settings.json"
+  looks 1 AGREE; relay codex 2 0; says "R01-testdiff is critical, so codex"; says "of the same provider"; no_says "so claude"
 }
 t_trust_findings() {   # what the review of these rules found: each was a way around one of them
   local answer base

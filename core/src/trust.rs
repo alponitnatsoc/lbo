@@ -340,7 +340,8 @@ impl Repo<'_> {
         let yes = decisions::latest(&decisions::all(&folders).unwrap_or_default(), &format!("{}-review", self.fid)).cloned();
         let covers = |review: &str, file: &str| {
             let said = yes.as_ref().and_then(|yes| yes.other.get("findings")).and_then(|seen| seen.get(review)).and_then(Value::as_u64);
-            approved && said == Some(u64::from(crate::context::cksum(&std::fs::read(file).unwrap_or_default())))
+            let now = std::fs::read(file).ok().filter(|text| !text.is_empty());
+            approved && now.is_some_and(|now| said == Some(u64::from(crate::context::cksum(&now))))
         };
         for review in reviewers(self)? {
             let why = match feature.get("reviews").and_then(|reviews| reviews.get(review)) {

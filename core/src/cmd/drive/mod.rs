@@ -242,23 +242,28 @@ fn allowed(settings: &[PathBuf], script: &str) -> bool {
     })
 }
 
+/// Lists from the person's settings are added to lbo's, and a command they exclude runs outside the sandbox, where it
+/// could read what the loop must not. What to tell them, when there is one; asked before every Claude session.
+fn excluded_commands() -> Option<String> {
+    let config = env("CLAUDE_CONFIG_DIR").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"), PathBuf::from);
+    [config.join("settings.json"), config.join("settings.local.json")].iter().find_map(|file| {
+        let list = read_value(file).pointer("/sandbox/excludedCommands").and_then(Value::as_array).filter(|list| !list.is_empty()).cloned()?;
+        let shown: Vec<String> = list.iter().map(|one| one.as_str().unwrap_or_default().to_string()).collect();
+        Some(format!(
+            "loop: {} has sandbox.excludedCommands ({}). Those commands would run outside the sandbox in a loop session, where they could read\n  credentials and env files. Remove the list (or move it to a project's own .claude/settings.local.json), then run again",
+            file.display(), shown.join(", ")
+        ))
+    })
+}
+
 /// A headless session cannot approve a command, and rules match the path as typed. The orchestrator calls lbo.sh
 /// through the skill link, agents through the path their briefs name: without a rule for both, each session stops
 /// at its first call. The text says what to add.
 fn claude_permissions(here: &Path) -> Result<(), String> {
     let config = env("CLAUDE_CONFIG_DIR").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"), PathBuf::from);
     let settings = [config.join("settings.json")];
-    // Lists from the person's settings are added to lbo's, and a command they exclude runs outside the sandbox: it could
-    // read what the loop must not.
-    for file in settings.iter().chain([config.join("settings.local.json")].iter()) {
-        let excluded = read_value(file).pointer("/sandbox/excludedCommands").and_then(Value::as_array).filter(|list| !list.is_empty()).cloned();
-        if let Some(list) = excluded {
-            let shown: Vec<String> = list.iter().map(|one| one.as_str().unwrap_or_default().to_string()).collect();
-            return Err(format!(
-                "loop: {} has sandbox.excludedCommands ({}). Those commands would run outside the sandbox in a loop session, where they could read\n  credentials and env files. Remove the list (or move it to a project's own .claude/settings.local.json), then run again",
-                file.display(), shown.join(", ")
-            ));
-        }
+    if let Some(excluded) = excluded_commands() {
+        return Err(excluded);
     }
     let missing: Vec<String> = [here.join("lbo.sh"), config.join("skills/lbo/scripts/lbo.sh")]
         .iter()
@@ -548,6 +553,9 @@ impl<'a> Driver<'a> {
             self.no_other_session()?;
             if !self.second_looks()? {
                 continue;
+            }
+            if self.runtime == "claude" && let Some(excluded) = excluded_commands() {
+                return fail(2, excluded);
             }
             i += 1;
             let before = self.progress()?;
@@ -1002,12 +1010,17 @@ impl<'a> Driver<'a> {
                 for round in 1..=2 {
                     let packet = looks::packet(&root, &self.setup.state, &asked, &wanted);
                     looks::write_own(&looks::packet_file(&self.setup.state, &id, round), &packet.text);
-                    let command = self.look_command(&runtime, &model, &asked, &packet, round);
-                    let mut heard = Vec::new();
                     // Not in the project: nothing of it (its memory, its instructions) loads before the reads are denied.
-                    self.session_dir = Some(looks::empty_folder());
+                    let Some(empty) = looks::empty_folder() else {
+                        self.say(format!("loop: no empty folder could be made for the second look at {id}"))?;
+                        break 'runtimes;
+                    };
+                    let command = self.look_command(&runtime, &model, &asked, &packet, round, &empty);
+                    let mut heard = Vec::new();
+                    self.session_dir = Some(empty.clone());
                     let rc = self.run_turn(command, &runtime, Some(&mut heard));
                     self.session_dir = None;
+                    let _ = fs::remove_dir_all(&empty);
                     let rc = rc?;
                     let heard = String::from_utf8_lossy(&heard).into_owned();
                     if let Some(missing) = looks::not_enough(&heard) {
@@ -1077,6 +1090,9 @@ impl<'a> Driver<'a> {
 
     /// Is this provider there, signed in, and with room for one more question?
     fn can_look(&mut self, runtime: &str) -> Step<bool> {
+        if runtime == "claude" && excluded_commands().is_some() {
+            return Ok(false);
+        }
         let auth = runtime::status(runtime, &self.left_out());
         check()?;
         if !runtime::ready(auth, self.setup.auth_policy) {
@@ -1094,7 +1110,7 @@ impl<'a> Driver<'a> {
         named.unwrap_or_else(|| looks::look_default(runtime).to_string())
     }
 
-    fn look_command(&self, runtime: &str, model: &str, asked: &Decision, packet: &looks::Packet, round: usize) -> Vec<String> {
+    fn look_command(&self, runtime: &str, model: &str, asked: &Decision, packet: &looks::Packet, round: usize, empty: &Path) -> Vec<String> {
         let state = &self.setup.state;
         let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
         let prompt = looks::question(self.ctx, state, asked, packet, round);
@@ -1114,7 +1130,6 @@ impl<'a> Driver<'a> {
         // or lbo's state; it starts in an empty folder.
         let root = self.ctx.root().unwrap_or_default().display().to_string();
         let home = self.ctx.home.display().to_string();
-        let empty = looks::empty_folder();
         words(&[
             "codex", "exec", "-C", &empty.display().to_string(), "--skip-git-repo-check", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"",
             "-c", &read_only_profile(&[&root, &home, &self.setup.git_dir]), "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}",

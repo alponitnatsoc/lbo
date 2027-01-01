@@ -59,7 +59,9 @@ pub fn failures(log: &str, folders: &[&str]) -> BTreeSet<String> {
     log.lines()
         .filter(|line| {
             let low = line.to_lowercase();
-            MARKS.iter().any(|mark| low.contains(mark))
+            // A summary of counts ("2 passed; 1 failed") changes when fewer fail: it names no failure of its own.
+            let summary = low.contains("passed") && low.contains("failed");
+            !summary && MARKS.iter().any(|mark| low.contains(mark))
         })
         .map(|line| line.split_whitespace().map(|word| steady(word, folders)).collect::<Vec<_>>().join(" "))
         .filter(|line| !line.is_empty())
@@ -118,7 +120,7 @@ mod tests {
         let old = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.03s)\nfailures: b at /tmp/x1/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 0.31s\n";
         let new = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.05s)\nfailures: b at /tmp/y2/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 1.2s\n";
         assert_eq!(same_way((1, old), (1, new), &[]), Ok(()));
-        let fewer = "running 3 tests\ntest a ... ok\ntest result: FAILED. 2 passed; 1 failed; finished in 1.2s\n";
+        let fewer = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.05s)\nfailures: b at /tmp/y2/src/b.rs:4\ntest result: FAILED. 1 passed; 1 failed; finished in 1.2s\n";
         assert_eq!(same_way((1, &format!("{old}test c ... FAILED\n")), (1, fewer), &[]), Ok(()));
         let more = format!("{new}test c ... FAILED\n");
         assert!(same_way((1, old), (1, &more), &[]).unwrap_err().contains("new way"));

@@ -59,9 +59,13 @@ fn show_items(backlog: &Backlog, out: &mut String) {
         show_finished(item, out);
     }
     for item in with_status(ItemStatus::Done).chain(with_status(ItemStatus::Partial)) {
-        let failing: Vec<&str> = item.other.get("already_failing").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-        if !failing.is_empty() {
-            let _ = writeln!(out, "failing  {}: finished, with a test that was already failing: {}", item.id, failing.join("; "));
+        let listed = |name: &str| -> Vec<&str> { item.other.get(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect() };
+        let how = if item.status == Some(ItemStatus::Done) { "finished" } else { "landed" };
+        for (name, what) in [("already_failing", "with a test that was already failing"), ("approved_failing", "with a failed check that the person approved")] {
+            let checks = listed(name);
+            if !checks.is_empty() {
+                let _ = writeln!(out, "failing  {}: {how}, {what}: {}", item.id, checks.join("; "));
+            }
         }
     }
     for item in with_status(ItemStatus::Partial) {
