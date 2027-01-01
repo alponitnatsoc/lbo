@@ -609,5 +609,3 @@ pub fn branch_in(folder: &Path) -> String {
 pub fn name_of(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
-
-
