@@ -1,0 +1,3 @@
+Exec command (run every check with it, from inside the worktree): {lbo} exec <log-name> '<command>'
+  Called from another folder, it runs in the worktree in use and says so, or it refuses, as it does when nothing sets a variable in the command: then no check was run, which is neither PASS nor FAIL.
+  It saves the full log and prints EXIT with the command's real exit code. One run is the rule.

@@ -1,0 +1,2 @@
+  do, one step per reviewer ({reviewers}): lbo.sh diff; lbo.sh brief {fid} <reviewer>; lbo.sh start {fid} <reviewer>; dispatch; lbo.sh finish {fid} <reviewer> <status>
+      conformance is the Architect's review (references/team.md); accepted findings become tasks, not fix rounds

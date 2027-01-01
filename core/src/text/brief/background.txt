@@ -1,0 +1,2 @@
+  Run a check in the foreground when it fits your shell's time limit. Only one that may outlast it goes in the background; then wait for it to end, and do not read its log while it runs.
+  Never reply while a command you started is still running: wait for it or stop it. End your reply with BACKGROUND: none.

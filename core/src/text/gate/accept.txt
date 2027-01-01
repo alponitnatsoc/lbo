@@ -1,0 +1,2 @@
+      first ask the person about these acceptance lines, which no check proves; for each yes: lbo.sh decide --by person <its id> "<question>" "APPROVE" "<why>"
+      without it {fid} closes PARTIAL, and what depends on it waits (unattended: close it so)

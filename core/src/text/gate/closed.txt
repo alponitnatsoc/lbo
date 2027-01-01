@@ -1,0 +1,2 @@
+  do: lbo.sh close '{"quota_pct": <n>, "blocked": <n>, "human_stops": <n>, "sessions": <n>}'   (archives the tasks, marks the item DONE)
+      then show lbo.sh status, which lists requests waiting for add
