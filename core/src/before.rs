@@ -1,0 +1,129 @@
+//! A check that was already broken: lbo itself runs a failed check on the code from before the change and compares the
+//! two failures. Only when they are the same may the person approve it; when lbo can't tell, the change broke it.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::landing::{Repo, field};
+use crate::proof::{append, records_in};
+use crate::Failure;
+
+/// One line of logs/before.jsonl: how a check that failed on the new content did on the code from before the change.
+#[derive(Serialize)]
+pub struct Before<'a> {
+    pub req: &'a str,
+    pub check: &'a str,
+    /// The tree it failed on, and the tree of the code before the change.
+    pub new: &'a str,
+    pub old: &'a str,
+    pub rc_new: i64,
+    pub rc_old: i64,
+    /// "same": it failed in the same way before; "different" or "unclear": the change broke it, and nobody approves it.
+    pub result: &'a str,
+    pub why: String,
+}
+
+/// Words of a line that reports a failure.
+const MARKS: [&str; 10] = ["fail", "error", "panic", "assert", "not ok", "exception", "traceback", "✗", "✘", "expected"];
+/// Ends of a word that is a duration.
+const UNITS: [&str; 7] = ["ms", "s", "sec", "secs", "seconds", "min", "m"];
+
+/// A word as it is on every run: durations, clock times, addresses and the folders it ran in are left out.
+fn steady(word: &str, folders: &[&str]) -> String {
+    let bare = word.trim_matches(|c: char| "()[]{},;:'\"".contains(c));
+    if folders.iter().any(|folder| !folder.is_empty() && bare.contains(folder)) || ["/tmp/", "/var/folders/", "/private/var/"].iter().any(|tmp| bare.contains(tmp)) {
+        return "<path>".to_string();
+    }
+    if bare.starts_with("0x") && bare.len() > 2 && bare[2..].chars().all(|c| c.is_ascii_hexdigit()) {
+        return "<addr>".to_string();
+    }
+    let digits = bare.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &bare[digits.len()..];
+    let number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.') && digits.chars().any(|c| c.is_ascii_digit());
+    if number && UNITS.contains(&unit) {
+        return "<time>".to_string();
+    }
+    if bare.len() >= 5 && bare.contains(':') && bare.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') {
+        return "<time>".to_string();
+    }
+    word.to_lowercase()
+}
+
+/// The failures that a check's output shows, each line as it is on every run.
+pub fn failures(log: &str, folders: &[&str]) -> BTreeSet<String> {
+    log.lines()
+        .filter(|line| {
+            let low = line.to_lowercase();
+            MARKS.iter().any(|mark| low.contains(mark))
+        })
+        .map(|line| line.split_whitespace().map(|word| steady(word, folders)).collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Did the check fail in the same way on the old code as on the new: the same exit code and the same failures? The
+/// reason when not, or when lbo can't tell.
+pub fn same_way(old: (i64, &str), new: (i64, &str), folders: &[&str]) -> Result<(), String> {
+    let (rc_old, log_old) = old;
+    let (rc_new, log_new) = new;
+    if let Some(code) = [rc_old, rc_new].into_iter().find(|code| matches!(code, 124 | 126 | 127)) {
+        return Err(format!("it did not run to its end (exit {code}), so lbo can't tell whether it failed before"));
+    }
+    if rc_old == 0 {
+        return Err("it passes on the code from before the change, so the change broke it".to_string());
+    }
+    if rc_old != rc_new {
+        return Err(format!("it ended with exit {rc_old} before the change and {rc_new} now"));
+    }
+    let (before, now) = (failures(log_old, folders), failures(log_new, folders));
+    if before.is_empty() || now.is_empty() {
+        return Err("its output names no failure, so lbo can't tell whether they are the same".to_string());
+    }
+    let new_ones: Vec<&String> = now.difference(&before).collect();
+    if !new_ones.is_empty() {
+        let shown: Vec<&str> = new_ones.iter().take(3).map(|line| line.as_str()).collect();
+        return Err(format!("it fails in a new way now: {}", shown.join(" | ")));
+    }
+    if now != before {
+        return Err("fewer failures than before, so it is not the same failure: fix the rest, or park".to_string());
+    }
+    Ok(())
+}
+
+impl Repo<'_> {
+    pub fn record_before(&self, before: &Before) -> Result<(), Failure> {
+        append(&self.state.join("logs/before.jsonl"), before)
+    }
+
+    /// Did lbo see this check fail in the same way before the change, for exactly the content of `tree`?
+    pub fn failed_before(&self, check: &str, tree: &str) -> bool {
+        let last = records_in(&self.state.join("logs/before.jsonl"))
+            .into_iter()
+            .rev()
+            .find(|seen: &Value| field(seen, "req") == self.fid && field(seen, "check") == check && field(seen, "new") == tree);
+        last.is_some_and(|seen| field(&seen, "result") == "same")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{failures, same_way};
+
+    #[test]
+    fn the_same_failure() {
+        let old = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.03s)\nfailures: b at /tmp/x1/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 0.31s\n";
+        let new = "running 3 tests\ntest a ... ok\ntest b ... FAILED (0.05s)\nfailures: b at /tmp/y2/src/b.rs:4\ntest result: FAILED. 2 passed; 1 failed; finished in 1.2s\n";
+        assert_eq!(same_way((1, old), (1, new), &[]), Ok(()));
+        let more = format!("{new}test c ... FAILED\n");
+        assert!(same_way((1, old), (1, &more), &[]).unwrap_err().contains("new way"));
+        assert!(same_way((1, old), (2, new), &[]).unwrap_err().contains("exit 1"));
+        assert!(same_way((124, old), (1, new), &[]).unwrap_err().contains("can't tell"));
+        assert!(same_way((127, ""), (1, new), &[]).is_err());
+        assert!(same_way((0, ""), (1, new), &[]).unwrap_err().contains("broke"));
+        assert!(same_way((1, ""), (1, ""), &[]).unwrap_err().contains("can't tell"));
+        assert!(same_way((1, "here /w/a failed\n"), (1, "here /w/b failed\n"), &["/w/a", "/w/b"]).is_ok());
+        assert_eq!(failures("a ok\n12:01:33 error at 0xdeadbeef\n", &[]).into_iter().collect::<Vec<_>>(), vec!["<time> error at <addr>".to_string()]);
+    }
+}

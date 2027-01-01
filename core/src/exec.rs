@@ -132,7 +132,7 @@ pub fn folder_for(ctx: &Ctx, project: &Project, requirement: &str, from: &Path) 
     let inside = format!("{}/", here.display());
     if here.starts_with(&worktrees)
         || here.starts_with(parent.join("full"))
-        || ["build-batch.", "build-verify.", "build-red."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
+        || ["build-batch.", "build-verify.", "build-red.", "build-before."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
     {
         return Ok(None); // full: what has landed, for the full run of a batch
     }

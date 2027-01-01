@@ -26,6 +26,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - **Credentials in Claude loops.** A Claude loop session can't read what programs sign in with, or the project's `.env` files, with its
   tools or through a command: lbo starts it with settings that deny them and Claude Code's sandbox on. The repository's own deny rules
   still apply. Codex loop sessions now also can't read the project's `.env` files. Known limit: `git worktree add` fails in the sandbox.
+- **A check that was already broken.** When a check fails in `lbo verify`, lbo runs it once on the code from before the change, in a
+  folder of its own, and says whether it failed in the same way: the same exit code and the same failures, leaving out times, temporary
+  paths and addresses. A run that didn't end, or output that names no failure, counts as not the same. What it saw is kept in
+  `logs/before.jsonl`. Approving a failed check is unchanged for now.
 - **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
 
 ### Changed

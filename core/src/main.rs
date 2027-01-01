@@ -18,6 +18,7 @@
 //! - The loop driver is found in the process table as `lbo-core drive ...` (`owner.rs`): keep that command line.
 
 mod args;
+mod before;
 mod calibration;
 mod check_lines;
 mod checks;

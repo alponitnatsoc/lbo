@@ -2447,6 +2447,14 @@ t_trust_failed_check() {   # only the person's yes lets a failed check land
   no_alone "cannot approve R01-checks itself" decide --check false R01-checks q APPROVE w; no_alone "cannot approve R01-checks itself" decide --by decider --check false R01-checks q APPROVE w
   ok decide --by person --check false R01-checks "land with it?" APPROVE "it failed before"; ok land ff
 }
+t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a failed check runs on the code from before the change, and lbo says whether it failed in the same way
+  proving 'echo "error: the clock is wrong at 12:01:33 (0.02s)"; false'; no "the same way before R01" verify
+  is "$S/logs/before.jsonl" '.result == "same" and .rc_old == 1 and .rc_new == 1'
+  proving 'if test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false'; no "Not the same failure as before R01: it fails in a new way now" verify
+  is "$S/logs/before.jsonl" '.result == "different"'
+  proving 'test ! -s src/a.x || { echo "error: broken"; false; }'; no "the change broke it" verify
+  proving 'echo fine; exit 3'; no "names no failure, so lbo can't tell" verify; is "$S/logs/before.jsonl" '.result == "unclear"'
+}
 t_trust_changed_test() {   # a weakened test needs a yes of somebody else than the one who changed it
   proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
   no_alone "cannot approve R01-testdiff itself" decide R01-testdiff q APPROVE w; no_alone "cannot approve R01-testdiff itself" decide --by decider R01-testdiff q APPROVE w

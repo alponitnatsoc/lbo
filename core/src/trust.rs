@@ -206,6 +206,11 @@ impl Repo<'_> {
         Some((self.rev(&format!("{from}^{{commit}}")).filter(|_| !from.is_empty())?, tip))
     }
 
+    /// The commit that the requirement's own change began from, and where it ends.
+    pub fn before_change(&self) -> Option<(String, String)> {
+        self.own_change()
+    }
+
     /// A requirement that changed nothing is not finished by that.
     pub fn nothing_changed(&self) -> Option<String> {
         if self.kind() == Kind::NotSaid {
