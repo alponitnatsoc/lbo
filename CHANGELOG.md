@@ -8,8 +8,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 - **lbo is now a Rust program.** `scripts/lbo.sh` and `scripts/loop.sh` only find it and start it; commands, messages and state
   files are the same. Running lbo no longer needs `jq`, `perl` or `awk`, and the Homebrew formula no longer depends on them.
-- The program is required for every command. Without it only `setup`, `check` and `version` answer; `status`, `report` and
-  `stale` no longer fall back to a shell version. In a clone, run `lbo setup` after updating.
+- The program is required for the commands. Without it only `help`, `setup`, `check` and `version` answer, and `help` says
+  what `setup` needs; `status`, `report` and `stale` no longer fall back to a shell version. In a clone, run `lbo setup` after updating.
 
 ### Fixed
 

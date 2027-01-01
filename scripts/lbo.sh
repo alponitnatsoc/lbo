@@ -81,7 +81,32 @@ core_install() {   # a clone's Rust program: built from its source when Rust is 
 [ -z "$CORE" ] || exec "$CORE" cli "$SOURCE_DIR/${self##*/}" "$@"
 
 # Without the program, only what tells the person where they are.
+needs_setup() {
+  echo "lbo's Rust program is missing or older than its source, so only help, version, check and setup work."
+  echo "For every other command, run: $SKILL_DIR/scripts/lbo.sh setup"
+  echo "  setup builds the program with Rust 1.101 or newer (https://rustup.rs). Without Rust it downloads the ready-made"
+  echo "  file of this version, which needs curl and tar and a published release."
+  echo "  Installed with Homebrew: brew reinstall lbo (ready-made, no Rust needed)."
+  echo "lbo also needs git, and Claude Code or Codex for agent work."
+}
+commands() {   # $1 = one command, or nothing for all: their lines in the text that the program embeds
+  local line on=""
+  while IFS= read -r line; do
+    case $line in
+      "#   lbo.sh "*) line=${line#"#   lbo.sh "}; [ -z "$1" ] || { on=""; [ "${line%% *}" != "$1" ] || on=1; }
+        [ -n "$1" ] && [ -z "$on" ] || echo "  lbo $line" ;;
+      "#    "*) [ -n "$1" ] && [ -z "$on" ] || echo "${line#\#}" ;;
+      *) on="" ;;
+    esac
+  done < "$SOURCE_DIR/../core/text/commands.txt"
+}
 case ${1:-} in
+  ""|help|-h|--help)
+    needs_setup
+    text=$(commands "${2:-}")
+    [ -n "$text" ] || { echo "lbo: no command '${2:-}'; run: lbo help" >&2; exit 1; }
+    printf '\nCommands:\n%s\n' "$text"
+    exit 0 ;;
   --version|-v) echo "lbo $(version)"; exit 0 ;;
   version)
     echo "lbo $(version)"

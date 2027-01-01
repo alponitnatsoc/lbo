@@ -129,6 +129,12 @@ rm -r "$T/clone/core/download"; csetup "$T/none" | grep -q "building the Rust pr
 sleep 1; touch "$T/clone/core/Cargo.lock"; csetup "$T/none" | grep -q "building the Rust program" || fail "setup should build again when the source is newer"
 csetup "$T/none" | grep -q "building the Rust program" && fail "setup should not build again without a change"
 "$L" setup >/dev/null   # the links and agents of the folder under test
+nocore() { LBO_CORE="" "$L" "$@"; }
+out=$(nocore help) || fail "help should work without the program"
+grep -q "lbo.sh setup" <<<"$out" && grep -q '^  lbo status ' <<<"$out" || fail "help without the program should say what setup needs and list the commands"
+out=$(nocore help land) && grep -q '^  lbo land ' <<<"$out" && ! grep -q '^  lbo status ' <<<"$out" || fail "help <command> without the program"
+nocore help nosuch >/dev/null 2>&1 && fail "help of an unknown command without the program should fail"
+nocore status >/dev/null 2>&1 && fail "status should still need the program"
 pass "the Rust program in a clone"
 
 # A release's files are never replaced, archive and checksum stay a pair, and `check` wants all eight. gh is a stub:

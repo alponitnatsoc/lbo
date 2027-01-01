@@ -82,6 +82,7 @@ command says so, says how to install it and changes nothing, and `lbo-loop` does
 |---|---|
 | `lbo setup` | Builds or downloads it, then sets up |
 | `lbo check` | Fails, and says that the program is what is missing |
+| `lbo help` | Says what `setup` needs and lists the commands, without the terminal layout |
 | `lbo version`, `lbo --version` | Say which version you run |
 
 Claude Code's status line records no usage until then.
