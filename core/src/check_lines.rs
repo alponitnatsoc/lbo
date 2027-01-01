@@ -1,4 +1,4 @@
-//! What `scripts/checks.jq` does: one line for each listed check, with the command that `exec` records for it. The
+//! What must be known of the listed checks: one line for each listed check, with the command that `exec` records for it. The
 //! arguments of a listed "lbo.sh exec ..." are read without running a shell.
 
 use serde::Serialize;

@@ -1,4 +1,4 @@
-//! scripts/config.sh: the user's settings over the installed defaults (the merge is `model::read_config`), and the
+//! The user's settings over the installed defaults (the merge is `model::read_config`), and the
 //! lock on the generated role files, which belong to the user's home even when project state has its own LBO_HOME.
 
 use std::fs::{File, OpenOptions};

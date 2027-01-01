@@ -1,4 +1,4 @@
-//! `lbo flow`, `lbo verify` and `lbo batch` (controller.sh). Check commands are passed as data. The other commands that
+//! `lbo flow`, `lbo verify` and `lbo batch`. Check commands are passed as data. The other commands that
 //! these call run in this process (`front::call`).
 
 use std::collections::BTreeSet;

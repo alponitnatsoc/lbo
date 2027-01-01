@@ -1,4 +1,4 @@
-//! What `init` and `doctor` find out and say about a project and the providers (`onboarding.sh`). The repository survey
+//! What `init` and `doctor` find out and say about a project and the providers. The repository survey
 //! uses paths and Git metadata only.
 
 use std::collections::BTreeSet;

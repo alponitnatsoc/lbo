@@ -765,7 +765,7 @@ impl Repo<'_> {
         last.into_iter().filter(|(_, r)| r.get("deferred") == Some(&Value::Bool(true))).map(|(check, _)| check).collect()
     }
 
-    /// The listed checks that a full run may prove now (`batch_plan` of controller.sh), each as its record, and whether
+    /// The listed checks that a full run may prove now (`batch_plan`), each as its record, and whether
     /// one of them is not listed any more. `reconcile` keeps only what a PARTIAL requirement waits for; `wanted` are the
     /// checks that wait.
     pub fn batch_plan(&self, head: &str, reconcile: bool, wanted: &[String]) -> Result<(Vec<Value>, bool), Failure> {

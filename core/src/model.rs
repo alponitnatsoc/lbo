@@ -618,7 +618,7 @@ pub fn config_defaults() -> Option<&'static Path> {
     CONFIG_DEFAULTS.get().map(std::path::PathBuf::as_path)
 }
 
-/// Merge the user's config over the installed defaults, matching jq's object merge in config.sh.
+/// Merge the user's config over the installed defaults, as jq's `*` merges objects.
 pub fn read_config<T: DeserializeOwned>(folders: &Folders) -> Result<T, Failure> {
     let path = folders.config();
     let source = path.display().to_string();

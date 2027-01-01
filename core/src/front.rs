@@ -1,5 +1,6 @@
 //! What a person or agent calls: `lbo-core cli <path of lbo.sh> [command ...]` for lbo, and `drive <path of loop.sh>`
-//! for lbo-loop. The launchers add the first two words; core/PORTING.md has the conventions.
+//! for lbo-loop. The launchers add the first two words. This does what is
+//! done around every command: the update note and role refresh, the laid-out view in a terminal, and the state lock.
 
 use std::collections::BTreeMap;
 use std::io::IsTerminal;

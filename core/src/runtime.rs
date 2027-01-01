@@ -1,4 +1,4 @@
-//! Provider diagnostics (`runtime.sh`): only the CLI's own authentication status, never a model or credential files.
+//! Provider diagnostics: only the CLI's own authentication status, never a model or credential files.
 
 use std::ffi::OsStr;
 use std::time::Duration;

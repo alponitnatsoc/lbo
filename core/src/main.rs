@@ -1,12 +1,21 @@
-//! lbo. `scripts/lbo.sh` and `scripts/loop.sh` start it as the front end (`front.rs`, core/PORTING.md); commands that
-//! are still shell call it to change any state file, and for `status`, `report` and `stale`:
+//! lbo. `scripts/lbo.sh` and `scripts/loop.sh` find this program and start it: `lbo-core cli <path of lbo.sh> [words...]`
+//! for lbo and `lbo-core drive <path of loop.sh> [words...]` for lbo-loop (`front.rs`, `cmd/`).
+//!
+//! There is also the interface of the commands on the state files, used inside the program (`front::internal`) and by tests:
 //!
 //!   lbo-core <command> --home <lbo home> --project <folder> --lane <folder> --root <checkout> [--option value ...] -- [words]
-//!   lbo-core lock <pid>      take the lock for the lbo.sh with this process id (LBO_HOME names the home)
+//!   lbo-core lock <pid>      take the lock for the process with this id (LBO_HOME names the home)
 //!
 //! Options: --tiers "role=t2 ..." (start, finish, tasks), --owner (start), --by (decide), --unattended (what a
 //! session without a person may not do), --met/--not-run/--not-passed (close, loop), --before/--after/--branch/--mode
 //! (landed), --runtime/--used/--resets/--ctx/--source/--keep (reading).
+//!
+//! Rules that are easy to miss:
+//! - Never print: a command writes to `Out`, and ends with a `Failure` (`die` of the shell: exit code 1).
+//! - The launcher `exec`s this program, so it keeps the launcher's process id and parent.
+//! - Start every subprocess with `process::command`, which passes the state lock on; `sys` is the only `unsafe` code.
+//! - `interface` tells a launcher that this build is a front end; change its word when a launcher needs more.
+//! - The loop driver is found in the process table as `lbo-core drive ...` (`owner.rs`): keep that command line.
 
 mod args;
 mod calibration;
@@ -84,7 +93,7 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
     let command = given.next().unwrap_or_default();
     // The front end: the launchers name themselves, so the program knows which one a person or agent called.
     if command == "interface" {
-        out.push_str("lbo-onboarding-v1\n");
+        out.push_str("lbo-cli-v1\n");
         return Ok(ExitCode::SUCCESS);
     }
     if command == "lock" {

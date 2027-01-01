@@ -39,7 +39,7 @@ pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<()
 
 /// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself. Some lists describe it in
 /// words (`diffcheck R01: only src`). With another command behind it, such as `&& make test`, it is a check to run.
-/// scripts/checks.jq has the same rule.
+/// `check_lines.rs` has the same rule.
 pub fn is_diffcheck(check: &str) -> bool {
     let mut words = check.split([' ', '\t']).filter(|word| !word.is_empty());
     let first = words.next().unwrap_or_default();
