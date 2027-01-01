@@ -19,17 +19,22 @@ not_newer() {   # is no file under $1, all of which may be compiled in, newer th
     if [ -d "$f" ]; then not_newer "$f" "$2" || return 1; elif [ "$f" -nt "$2" ]; then return 1; fi
   done
 }
-CORE=${LBO_CORE-$SKILL_DIR/bin/lbo-core}
-if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
-  CORE=$SKILL_DIR/core/target/release/lbo-core
-  if [ -x "$CORE" ]; then   # a build older than a clone's source is not used
-    if ! not_newer "$SKILL_DIR/core/src" "$CORE" || ! not_newer "$SKILL_DIR/core/text" "$CORE" ||
-      [ "$SKILL_DIR/core/Cargo.toml" -nt "$CORE" ] || [ "$SKILL_DIR/core/Cargo.lock" -nt "$CORE" ]; then CORE=""; fi
-  else
-    CORE=$SKILL_DIR/core/download/$(version 2>/dev/null || true)/lbo-core
+find_core() {   # the program of the skill folder $1; sets CORE, empty when there is none to use
+  CORE=${LBO_CORE-$1/bin/lbo-core}
+  if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
+    CORE=$1/core/target/release/lbo-core
+    if [ -x "$CORE" ]; then   # a build older than a clone's source is not used
+      if ! not_newer "$1/core/src" "$CORE" || ! not_newer "$1/core/text" "$CORE" ||
+        [ "$1/core/Cargo.toml" -nt "$CORE" ] || [ "$1/core/Cargo.lock" -nt "$CORE" ]; then CORE=""; fi
+    else
+      CORE=$1/core/download/$(version 2>/dev/null || true)/lbo-core
+    fi
   fi
-fi
-core_matches "$CORE" || CORE=""
+  core_matches "$CORE" || CORE=""
+}
+find_core "$SKILL_DIR"
+# LBO_SKILL_DIR names the folder that paths are written with; without a program there, the one beside this script runs.
+[ -n "$CORE" ] || [ "$SKILL_DIR" = "${SOURCE_DIR%/*}" ] || find_core "${SOURCE_DIR%/*}"
 NO_CORE="this needs lbo's Rust program, which is missing or older than its source; nothing was changed. Install it: $SKILL_DIR/scripts/lbo.sh setup   (Homebrew: brew reinstall lbo)"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0   # sourced by loop.sh
 

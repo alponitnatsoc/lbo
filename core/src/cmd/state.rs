@@ -65,7 +65,8 @@ pub fn status(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
 
 pub fn report(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
     let project = looked_at(ctx)?;
-    out.raw(waiting(ctx, &project)?);
+    // As in the shell, what cannot be read about deferred checks does not stop the report.
+    out.raw(waiting(ctx, &project).unwrap_or_default());
     core(ctx, &project, "report", &[], &[], out)
 }
 
