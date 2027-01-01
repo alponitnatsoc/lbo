@@ -282,6 +282,77 @@ t_2d_no_advice_to_widen_it() {   # the refusal and the rules say to park what al
   no_says "add a test that fails on the old code" "$SKILL/references/unattended.md"; says "never widen the request" "$SKILL/references/unattended.md"
 }
 
+# ---- part 3 --------------------------------------------------------------------------------------
+t_3_parked_without_a_question() {   # the closing list of the loop, and lbo decisions, name it with its reason
+  fresh; printf '%s\n' '"$L" next R01; "$L" park "the design has to say which colour"' > "$T/work"; loop 1; says "WAITING FOR YOU"; says "R01  (parked)  one"; says "why: the design has to say which colour"; says "backlog requeue <id>"
+  ok decisions open; says "the design has to say which colour"; ok decisions; says "WAITING FOR YOU"
+  ok decide R01-x "which one?" "ASK: which colour?" why; ok decisions open; says "ASK: which colour?"; says "R01  (parked)  one"; same 1 "$(grep -c "WAITING FOR YOU" "$T/out")" "headings"
+  ok backlog requeue R01; ok decide --by person R01-x "which one?" blue why; ok decisions open; no_says "WAITING FOR YOU"
+}
+t_3_only_real_decisions_count() {   # one decision, a question, and a second look: one was taken for you
+  fresh; ok decide R01-a q "use the small one" why; ok decide R01-b q "ASK: which?" why; ok report; says "decisions: 1 taken for you, 0 stopped at a hard limit, 1 waiting for you"
+  jq -c '. + {id: "R01-testdiff", by: "judge", decision: "APPROVE", judge: "m"}' <<< "$(head -1 "$S/decisions.jsonl")" >> "$S/decisions.jsonl"; ok report; says "decisions: 1 taken for you"
+}
+
+# ---- part 4 --------------------------------------------------------------------------------------
+t_4_another_copy_of_the_skill() {   # lbo-loop refuses and names both paths; its own prompt may go on; setup says what it keeps
+  fresh; mkdir -p "$T/other/scripts" "$HOME/.agents/skills" "$T/bin" "$T/claude/skills" "$HOME/.codex"; echo other > "$T/other/SKILL.md"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"; local r at
+  printf '#!/bin/sh\ncase "$1 $2" in "auth status") echo %s; exit ;; "login status") echo "Logged in using ChatGPT"; exit ;; "-p /usage") exit 1 ;; esac\n: > "$T/ran"; exec "$L" loop halt enough\n' "'"'{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'"'" > "$T/bin/claude"; chmod +x "$T/bin/claude"; cp "$T/bin/claude" "$T/bin/codex"
+  go() { rm -f "$T/ran"; "$L" loop run again > /dev/null 2>&1; PATH=$T/bin:$PATH CLAUDE_CONFIG_DIR=$T/claude LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" "$@" > "$T/out" 2>&1; }
+  for r in claude codex; do
+    at=$T/claude/skills/lbo; [ $r = claude ] || at=$HOME/.agents/skills/lbo
+    ln -sfn "$T/other" "$at"; go $r 1; same 2 $? "the exit code"; same no "$(there "$T/ran")" "a session ran"; says "$r would load another copy of lbo"; says "$at ($T/other)"; says "the program: $SKILL"; says "ln -sfn $SKILL $at"
+    LBO_PROMPT="go on with lbo" go $r 1; same yes "$(there "$T/ran")" "with a prompt that does not load the skill, a session ran"
+    ln -sfn "$SKILL" "$at"; go $r 1; same yes "$(there "$T/ran")" "with one copy, a session ran"
+  done
+  ln -sfn "$T/other" "$HOME/.agents/skills/lbo"; go claude codex 1; says "codex would load another copy of lbo"   # both tools are looked at before either starts
+  CLAUDE_CONFIG_DIR=$T/claude "$L" setup > "$T/out" 2>&1; says "kept existing $HOME/.agents/skills/lbo"; says "ATTENTION: that is another copy of lbo: $T/other"; says "To use this copy: ln -sfn $SKILL $HOME/.agents/skills/lbo"
+}
+
+# ---- part 5 --------------------------------------------------------------------------------------
+t_5_clear_words() {   # the brief, the rules of a session, and the commands that sessions guessed wrong in the trial
+  fresh; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/**"]}]'; ok wt _int; ok brief T1; cp "$(cat "$T/out")" "$T/brief" 2> /dev/null || cp "$T/out" "$T/brief"
+  says "Full paths for files, folders and lbo.sh; programs by their plain name (grep, cat, git)" "$T/brief"; no_says "one plain command per call, with full paths" "$T/brief"
+  ok backlog show R01; says "R01  ACTIVE  one"; says "asked: the file says new"; says "check: grep -q new src/a.x"; "$L" backlog show R9 > "$T/out" 2>&1; says "R9 is not in the backlog. It has: R01"
+  "$L" backlog set R01 > "$T/out" 2>&1; says "needs the fields to change"; says "backlog show R01"; "$L" handoff > "$T/out" 2>&1; says "Without a stopped task there is nothing to hand off"
+  echo ': ' > "$T/work"; printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" > "$T/prompt"' > "$T/session"; loop 1; says "No heredoc (<<)" "$T/prompt"
+}
+
+t_5_sessions_of_lbo_loop() {   # 5 and 1a: the command lines of the Decider, the second look and the fit question, for both tools, without old options
+  local r other
+  for r in claude codex; do
+    other=codex; [ $r = claude ] || other=claude
+    fresh '{"tags": ["security"], "data_risk": "none", "other_risk": "none"}'; mkdir -p "$T/bin" "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
+    cat > "$T/bin/claude" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+  "-p /usage") exit 1 ;;
+esac
+case " $* " in *" -p "*|" exec "*) ;; *) exit 0 ;; esac   # asked for something else, such as its version
+me=$(basename "$0")
+case "$*" in
+  *"You are the Decider"*) printf '%s\n' "$@" > "$T/args.decider.$me" ;; *"Reviewer in a loop"*) ;; *"You take a second look"*) printf '%s\n' "$@" > "$T/args.look.$me" ;;
+  *"Does this test show"*) printf '%s\n' "$@" > "$T/args.fit.$me" ;;
+esac
+exec "$T/session" "$@"
+SH
+    chmod +x "$T/bin/claude"; cp "$T/bin/claude" "$T/bin/codex"
+    work 'say src/a.x new; say tests/a_test.sh "true"; "$L" finish T1 DONE; "$L" verify; "$L" ask R01 security; echo q > "$S/findings/ask-R01-testdiff.md"; "$L" ask R01-testdiff; "$L" gate next; "$L" gate next; "$L" gate next; "$L" flow'
+    PATH=$T/bin:$PATH CLAUDE_CONFIG_DIR=$T/claude LBO_PROMPT="go on" LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" $r 1 --unattended > "$T/out" 2>&1; on_main new
+    for x in "decider.$r" "look.$other" "fit.$other"; do
+      checks=$((checks + 1)); [ -s "$T/args.$x" ] || { fail "nobody was asked: $x"; continue; }
+      no_says "model_reasoning_effort" "$T/args.$x"; no_says "Glob(//" "$T/args.$x"; same 1 "$(grep -cx -- --effort "$T/args.$x")" "--effort in $x"
+      case $x in
+        *.codex) says 'extends=":read-only"' "$T/args.$x"; no_says ":workspace" "$T/args.$x"; says '"~/.ssh"="deny"' "$T/args.$x" ;;
+        *) says "--strict-mcp-config" "$T/args.$x"; same "" "$(grep -A1 -x -- --tools "$T/args.$x" | grep -E 'Bash|Write|Edit')" "tools that change something in $x" ;;
+      esac
+    done
+    case $other in codex) says "gpt-6.2-sol" "$T/args.fit.codex" ;; *) says "sonnet" "$T/args.fit.claude" ;; esac; same medium "$(grep -A1 -x -- --effort "$T/args.fit.$other" | tail -1)" "the effort of the fit question"
+  done
+}
+
 # ---- running them --------------------------------------------------------------------------------
 if [ -n "${ONLY:-}" ]; then
   T=$(cd "$(mktemp -d)" && pwd -P); export T; export HOME=$T/user; mkdir -p "$HOME"; trap 'cd /; rm -rf "${T:?}"' EXIT; : > "$T/out"

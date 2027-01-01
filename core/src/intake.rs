@@ -459,7 +459,7 @@ fn sort_unique(list: &mut Vec<String>) {
 
 // ---- backlog -------------------------------------------------------------------------------------
 
-const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  partial <id> \"<what is missing>\"  |  requeue <id>";
+const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  partial <id> \"<what is missing>\"  |  requeue <id>  |  show <id>";
 
 pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -468,6 +468,8 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         }
         ["import", given] => import(folders, args::json_input(given)?, out),
         ["set", id, given] => set_item(folders, id, args::json_input(given)?, args, out),
+        ["set", id] => refuse(format!("lbo.sh backlog set {id} needs the fields to change, as JSON or a file with it: lbo.sh backlog set {id} '{{\"size\": \"S\"}}'. To read the requirement: lbo.sh backlog show {id}")),
+        ["show", id] => show(folders, id, out),
         ["project", given] => {
             let fields: Map<String, Value> = args::json_input(given)?;
             // What makes an approval critical is the person's to lower, not a session's that wants one to count.
@@ -482,6 +484,46 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         ["requeue", id] => requeue(folders, id, args, out),
         _ => refuse(BACKLOG_USAGE),
     }
+}
+
+/// One requirement as it is in the backlog, for a person or an agent to read.
+fn show(folders: &Folders, id: &str, out: &mut String) -> Result<(), Failure> {
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
+    let Some(item) = backlog.item(id) else {
+        let known: Vec<&str> = backlog.items.iter().map(|item| item.id.as_str()).collect();
+        return refuse(format!("{id} is not in the backlog. It has: {}", if known.is_empty() { "nothing yet".to_string() } else { known.join(" ") }));
+    };
+    let _ = writeln!(out, "{id}  {}  {}", item.status.as_ref().map(name).unwrap_or_default(), item.title.as_deref().unwrap_or_default());
+    let mut line = |label: &str, text: &str| {
+        if !text.trim().is_empty() {
+            let _ = writeln!(out, "  {label}: {}", text.replace('\n', "\n    "));
+        }
+    };
+    line("asked", item.plain.as_deref().unwrap_or_default());
+    line("set aside", item.parked.as_ref().and_then(|parked| parked.reason.as_deref()).unwrap_or_default());
+    line("waits for", &item.deps.join(" "));
+    line("may change", &item.writes.join("  "));
+    for check in &item.checks {
+        line("check", check);
+    }
+    for (at, accept) in item.accept_lines().iter().enumerate() {
+        line(&format!("acceptance line {}", at + 1), &format!("{}   [shown by: {}]", accept.text, accept.proof.as_deref().unwrap_or("nothing yet")));
+    }
+    for missing in &item.missing {
+        line("not shown yet", &format!("{} ({})", missing.text, missing.id));
+    }
+    for field in ["kind", "size", "data_risk", "other_risk", "tags", "already_worked"] {
+        let value = item.other.get(field).map(|value| match value {
+            Value::Array(list) => list.iter().map(model::text).collect::<Vec<_>>().join("; "),
+            value => model::text(value),
+        });
+        line(&field.replace('_', " "), &value.unwrap_or_default());
+    }
+    let text = folders.requirement(id);
+    if text.is_file() {
+        line("text", &text.display().to_string());
+    }
+    Ok(())
 }
 
 /// Adds a list of items, or `{"land": ..., "items": [...]}`, to the backlog.

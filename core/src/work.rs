@@ -313,7 +313,7 @@ fn refuse_running_checks(folders: &Folders, board: &Board, id: &str, role: Optio
 
 pub fn handoff(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let [id, given] = args.words.as_slice() else {
-        return Err(Failure::new(1, "usage: lbo.sh handoff <task> <file | JSON | ->"));
+        return Err(Failure::new(1, "usage: lbo.sh handoff <task> <file | JSON | ->   It keeps what a stopped agent left for the one that goes on: the task's id, and a file with its handoff. Without a stopped task there is nothing to hand off; lbo.sh status shows where things stand"));
     };
     let handoff: Map<String, Value> = args::json_input(given)?;
     let store = Store::open(folders)?;

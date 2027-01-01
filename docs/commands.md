@@ -401,6 +401,7 @@ Changes the list of requirements.
 | `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users`, `stage` ([what they mean](setup.md#settings)) |
 | `backlog requeue <id>` | Lets a parked or undone requirement start again. Its earlier work is used again |
 | `backlog partial <id> "<missing>"` | Marks a finished requirement as not finished after all |
+| `backlog show <id>` | Prints one requirement: what was asked, its checks and acceptance lines, and why it is set aside |
 | `backlog import <JSON>` | Adds a list of requirements. Saves nothing when one of them is wrong |
 
 ```bash

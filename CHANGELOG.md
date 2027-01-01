@@ -17,6 +17,9 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   code from before. All pass: the requirement is parked as "already works", with the proof. Some pass: `report` names them. Before a change of
   behavior lands, a second model (Sonnet or gpt-6.2-sol) is asked whether the test that failed on the old code is about what you asked for; something
   extra parks it. With you there, `verify` shows the same facts and the agent asks you. lbo no longer advises to add a test that fails.
+- **One copy of lbo.** Before a loop starts, lbo checks that the skill each tool would load is the copy that runs. When it is another one, it refuses,
+  names both paths and says how to fix it. `lbo setup` says clearly when it keeps a link to another copy.
+- **`lbo backlog show <id>`:** one requirement with its text, checks, acceptance lines and why it waits.
 - **The loop stops when your branch moves without it.** It says from where to where, and undoes nothing.
 - **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
   tests, and the requirement lands only when one fails there. The Analyst states it. An item without one counts as `behavior`,
@@ -76,6 +79,12 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 
 ### Fixed
 
+- **Nothing that waits for you is missing.** "WAITING FOR YOU" lists every parked requirement with its reason, also when the session recorded no
+  question. `lbo report` counts only real decisions as taken for you, not questions or second looks.
+- An interrupted landing that a hook had changed counts as landed only when all of the work is on the branch.
+- Briefs and the rules of a loop session ask for full paths for files and lbo.sh, and plain names for programs: Claude Code's sandbox refuses
+  `/usr/bin/grep`. Clearer answers to `lbo handoff` and `lbo backlog set <id>` without the rest.
+- The second look starts without an unused `Glob` rule and without Codex's deprecated `model_reasoning_effort` option.
 - `close` refused a landing that was interrupted after a commit hook had changed it, right after `gate next` had accepted it.
 - `doctor` said `ready: yes` while Claude Code's settings kept it from reading the skill's files. It now names the folders to add.
 - Commands that lbo prints work when the path of the skill has a space.

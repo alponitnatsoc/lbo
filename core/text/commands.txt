@@ -88,6 +88,7 @@
 #   lbo.sh accept <draft> --delegated "<why>"     an agent confirms a bug, or what came up in testing, in the person's name
 #   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
 #   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
+#   lbo.sh backlog show <id>                one requirement: its text, checks, acceptance lines and why it waits
 #   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs, clean_repo, has_users)
 #   lbo.sh backlog partial <id> "<missing>" a DONE item that is not finished: what depends on it waits
 #   lbo.sh backlog requeue <id>             let a parked or rolled-back item start again

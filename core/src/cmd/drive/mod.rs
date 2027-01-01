@@ -1203,7 +1203,7 @@ impl<'a> Driver<'a> {
         if runtime == "claude" {
             // It writes and runs nothing, whatever the person's settings allow, and every read is denied: the packet is all it gets.
             let mut command = words(&["claude", "-p", &prompt, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob"]);
-            command.extend(words(&["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch", "Read(//**)", "Grep(//**)", "Glob(//**)"]));
+            command.extend(words(&["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch", "Read(//**)", "Grep(//**)"])); // Read covers Glob
             return command;
         }
         // Codex prints only its last message on standard output. Its commands can write nothing, and cannot read the project
@@ -1211,7 +1211,7 @@ impl<'a> Driver<'a> {
         let root = self.ctx.root().unwrap_or_default().display().to_string();
         let home = self.ctx.home.display().to_string();
         words(&[
-            "codex", "exec", "-C", &empty.display().to_string(), "--skip-git-repo-check", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"",
+            "codex", "exec", "-C", &empty.display().to_string(), "--skip-git-repo-check", "-m", model, "--effort", &effort, "-c", "default_permissions=\"lbo\"",
             "-c", &read_only_profile(&[&root, &home, &self.setup.git_dir]), "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}",
             "-c", "features.apps=false", &prompt,
         ])
