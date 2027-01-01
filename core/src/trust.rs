@@ -364,8 +364,13 @@ impl Repo<'_> {
         if list.is_empty() {
             return Ok(None);
         }
+        let way = if crate::desk::served().is_some() {
+            format!("lbo.sh ask {} <role>", self.fid)
+        } else {
+            format!("lbo.sh diff; lbo.sh brief, start, dispatch and finish {} <role>", self.fid)
+        };
         Ok(Some(format!(
-            "  reviews that have not passed on this content:{list}\n  Run the review (lbo.sh diff; lbo.sh brief, start, dispatch and finish {fid} <role>; conformance is the architect). Findings: fix them, then review again.\n  A finding that needs no fix: ask the person (unattended: the Decider, with the id {fid}-review), then: lbo.sh decide --by person {fid}-review \"<question>\" \"APPROVE\" \"<why>\"{look}",
+            "  reviews that have not passed on this content:{list}\n  Run the review ({way}; conformance is the architect). Findings: fix them, then review again.\n  A finding that needs no fix: ask the person (unattended: the Decider, with the id {fid}-review), then: lbo.sh decide --by person {fid}-review \"<question>\" \"APPROVE\" \"<why>\"{look}",
             fid = self.fid,
             look = self.about_look("review")
         )))

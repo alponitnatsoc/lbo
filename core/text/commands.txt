@@ -34,6 +34,7 @@
 #   lbo.sh deferred drop <n> "<why>"        a check that can never pass again, only on the person's word
 #   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
 #   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
+#   lbo.sh ask <id> [role]      in an unattended loop: lbo-loop starts the Decider (or the security, performance or architect review) itself
 #   lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]   record the task's outcome
 #   lbo.sh finish <id> <role> <status> [actual_pct]                        record a role step's outcome
 #   lbo.sh handoff <task> <file|JSON|->     store a stopped agent's handoff in its task

@@ -26,9 +26,8 @@ What the person has answered stands: you and the Decider can only ask again (`AS
 2. **The Decider** takes a choice whose evidence is large or whose effect outlasts this
    requirement: the draft of a bug and its placement, a test proposal, a product defect, a `NEEDS_UPDATE`
    item. Write `findings/ask-<id>.md` (20 lines or fewer: the question first, the options one
-   line each with the default first, the evidence paths), then `lbo.sh brief <id> decider`,
-   `lbo.sh start <id> decider`, dispatch, `lbo.sh finish <id> decider DONE`, which logs it. Act
-   on its `Decision:` line. One question per decision point: all of a test proposal's entries go
+   line each with the default first, the evidence paths), then `lbo.sh ask <id>`. `lbo-loop` starts the Decider itself and
+   records the answer, which the command prints: wait for it, it can take minutes. Act on its `Decision:` line. One question per decision point: all of a test proposal's entries go
    in one question.
 3. **The person** gets only what is needed to do the work and is theirs to say: what no one can know from the goals, the map, the code or
    measurements (taste, business, money, law, outside accounts); work that could damage something delicate (data that cannot be
@@ -42,11 +41,17 @@ Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R
 `R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, and `R18-files` and `R18-review` when `land` names them: for changed tests and review findings only the Decider's own answer counts, never yours. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
-**Critical approvals.** When the Decider's `finish` says that a yes to `-testdiff`, `-files` or `-review` is critical (lbo decides it: a risk of the
-requirement, lost data, access, money, private data), it does not count yet. Write the handoffs and end the session, without `park` or `halt`:
-`loop.sh` asks a top model, of the other provider when it can work, and the next session goes on. When that model does not agree, fix what
-it names, or ask the Decider once more with evidence against it in the question file. After a second no the safer option holds: undo
-that part, or park. An approval that the requirement keeps for the person is an `ASK:` from the start.
+**Critical approvals.** A yes to `-testdiff`, `-files` or `-review` can be critical (lbo decides it: a risk of the
+requirement, lost data, access, money, private data). `lbo.sh ask` then also puts it to a top model, of the other provider when it can
+work, before it answers. When that model does not agree, fix what it names, or ask once more with evidence against it in the question
+file. After a second no the safer option holds: undo that part, or park. An approval that the requirement keeps for the person is an
+`ASK:` from the start.
+
+**What counts.** `lbo-loop` keeps its own records where a session cannot write, and goes only by those. It asks the Decider and the
+reviewers (`lbo.sh ask <id> security`, `performance` or `architect`), and at `land` it runs the deciding checks itself, in a sandbox
+without network, credentials or env files, on the exact commit that would land. Then it lands that commit. So `land` can take as long as
+the checks: wait for it. Never write an answer, a verdict or a check record by hand, and never merge into, commit to or reset the
+person's branch: the loop stops when that branch moves without it.
 
 | Decision point | What the Decider may approve |
 |---|---|

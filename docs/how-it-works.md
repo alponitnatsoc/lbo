@@ -61,6 +61,8 @@ A small item normally needs one Worker and automated verification.
   on exactly the content that lands, only allowed files changed, each review that is on has passed, and you said yes to changed assertions. A change of behavior also needs a check that failed
   on the old code with the new tests, seen by lbo itself. Nobody approves their own work: a failed check needs your own yes. lbo records the content with every check run,
   so nothing runs twice: a check that passed is asked for again only when a file changed that is not under the project's `docs` paths.
+  In an unattended loop the session's records do not count: `lbo-loop` runs the deciding checks again itself, in a sandbox, and lands
+  ([What counts as proof](unattended.md#what-counts-as-proof)).
 - **Tests by risk.** A small change can land on its own tests, and a slow suite runs once for several landings. The orchestrator weighs what could be
   lost or broken; it does not count lines. Checks left for later stay in `status` and `report` until they have passed. What deletes, overwrites or
   migrates data is tested on fake data before it lands, always, and no test runs on your real files.

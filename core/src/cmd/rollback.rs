@@ -70,6 +70,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     let given = |at: usize| args.get(at).map(String::as_str).filter(|word| !word.is_empty());
     let Some(id) = given(0) else { return die("usage: lbo.sh rollback <id> [--reset | --done]") };
     let mut how = given(1).unwrap_or("revert").to_string();
+    if crate::desk::served().is_some() {
+        return die("in an unattended loop only lbo-loop moves the person's branch, so this session rolls nothing back. Build a fix as a requirement, or ask: lbo.sh decide <id> \"<question>\" \"ASK: <question>\" \"<why>\"");
+    }
     let project = ctx.project()?;
     let repo = Repo::new(ctx, &project)?;
     let backlog = repo.backlog().unwrap_or_default();

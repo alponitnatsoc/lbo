@@ -11,9 +11,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::{ExitCode, Stdio};
 
 use crate::context::Ctx;
-use crate::landing::{LandingState, Repo, agent_files, array, branch_in, fed, field, nul_list, nul_names, shown, stop_at};
+use crate::landing::{LandingState, Repo, agent_files, array, branch_in, fed, field, nul_list, nul_names, shown, stop_at, strings};
 use crate::out::Out;
-use crate::{Failure, front, git, owner};
+use crate::{Failure, desk, front, git, owner};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -142,6 +142,19 @@ fn take_back(repo: &Repo, before: &str, after: &str, tip: &str) -> Option<Vec<Ve
     None
 }
 
+/// In an unattended loop nothing that the session recorded counts: lbo-loop runs the checks itself, and lands.
+fn by_driver(repo: &Repo, tip: &str, want: &str, msg: &str, out: &mut Out) -> Result<(), Failure> {
+    let checks = repo.board().get("feature").map(|feature| strings(feature, "checks")).unwrap_or_default();
+    let about = serde_json::json!({"id": repo.fid, "tip": tip, "mode": want, "message": msg, "checks": checks});
+    let answer = desk::ask(&repo.state, "land", &about)?;
+    if answer.code == 0 {
+        out.say(answer.said);
+        return Ok(());
+    }
+    super::ask::set_aside(repo.ctx, &answer, out)?;
+    die(answer.said)
+}
+
 pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let given = |at: usize| args.get(at).map(String::as_str).filter(|word| !word.is_empty());
     let (want, msg) = (given(0).unwrap_or("ff"), given(1).unwrap_or_default());
@@ -180,7 +193,8 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
             record(&repo, &landing.before, &after, &on, &landing.how, out)?;
             repo.reconcile_checks(out);
             let more = repo.after_landing(&fid, &after, out)?;
-            out.say(format!("finished an interrupted landing: {fid} is on {on} at {after} (not pushed); undo with: lbo.sh rollback {fid}"));
+            let what = if desk::served().is_some() { "recorded" } else { "finished an interrupted landing" };
+            out.say(format!("{what}: {fid} is on {on} at {after} (not pushed); undo with: lbo.sh rollback {fid}"));
             all_landed(&repo, &after, &more)?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -251,6 +265,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     owner::not_halted(&repo.state, &format!("{fid} was not landed"))?;
     if owner::session_over() {
         return die(format!("the session that started this has ended; {fid} was not landed"));
+    }
+    if desk::served().is_some() {
+        by_driver(&repo, &tip, want, msg, out)?;
+        return run(ctx, args, out); // the landing is there, and is recorded as one that was interrupted
     }
     if landing.before.is_empty() || landing.on != here {
         landing.before = git::run(&repo.root, &["rev-parse", "HEAD"])?;

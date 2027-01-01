@@ -52,7 +52,10 @@ impl Gate<'_> {
                 }
                 out.say("      a failing check: Diagnostician first, then a fix task (\"fix\": n) whose check is the command that failed (references/closing.md)");
             }
-            "REVIEW" => out.text(with_id(&include_str!("../text/gate/review.txt").replace("{reviewers}", &self.reviewers.join(" ")))),
+            "REVIEW" => {
+                let steps = if crate::desk::served().is_some() { include_str!("../text/gate/review-ask.txt") } else { include_str!("../text/gate/review.txt") };
+                out.text(with_id(&steps.replace("{reviewers}", &self.reviewers.join(" "))));
+            }
             "DOCS" => out.say("  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)"),
             "LAND" => {
                 out.text(with_id(&include_str!("../text/gate/land.txt").replace("{land}", &self.land_mode())));
@@ -177,9 +180,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                     if gate.land_mode() != "manual" && repo.rev(&format!("refs/heads/{integration}^{{commit}}")).is_some() {
                         let landing = repo.landing(fid);
                         if landing.state == LandingState::CannotTell {
-                            // something was committed since that landing was interrupted: has it anything of this one?
+                            // something was committed since that landing was interrupted: has it all of this one?
                             if !repo.landed_by_halves(&integration, "HEAD") {
-                                return die(format!("{fid} has not landed: nothing of {integration} is in {}. Merge it by hand, then: lbo.sh land", branch_in(&repo.root)));
+                                return die(format!("{fid} has not landed: not all of {integration} is in {}. Merge it by hand, then: lbo.sh land", branch_in(&repo.root)));
                             }
                         } else if at != git::run(&repo.root, &["rev-parse", "HEAD"])? && !repo.brought_in(&integration, "HEAD") {
                             let mode = plain(gate.board.get("feature").and_then(|f| f.get("land")).unwrap_or(&Value::Null));

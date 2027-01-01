@@ -216,6 +216,7 @@ goes back with the instruction to restore them (a new task if it is already `DON
 
 1. `lbo.sh diff` writes the feature's diff to `findings/<feature>.diff` and prints its size.
    Over about 1,500 lines, split the review by directory, one dispatch each.
+   In an unattended loop skip steps 1 and 2: `lbo.sh ask <feature-id> security` (or `performance`, `architect`) has `lbo-loop` run the review.
 2. `lbo.sh brief <feature-id> security` (or `performance`), start, dispatch. The brief already
    lists the rules from the map. Findings go to `findings/<role>-<feature>.md`, which begins with `Verdict: CLEAR` or
    `Verdict: FINDINGS <count>`. `lbo.sh finish` records that verdict with the commit the review began on.

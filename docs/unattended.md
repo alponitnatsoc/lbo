@@ -126,6 +126,28 @@ lbo-loop claude 200 --unattended
 It needs a project map with objectives, and `squash` or `ff` landing:
 `lbo backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
 
+## What counts as proof
+
+A session writes its own records: it has to, to work. So in an unattended loop those records prove nothing. `lbo-loop` keeps a second set in
+`<LBO_HOME>-driver/<project>` (normally `~/.agent-orchestrator-driver`), with its own clone, backlog, decisions and check results. The sandboxes of
+Claude and Codex let no session write there.
+
+- **Answers.** A session asks with `lbo ask`. `lbo-loop` starts the Decider, the reviewers and the second look itself, in sessions that can only
+  read, and records what they print.
+- **Landings.** At `lbo land` the session waits. `lbo-loop` runs the deciding checks itself, on the old code and on the exact commit that would land,
+  and lands that commit. The project's git hooks do not run at such a landing.
+- **Your branch.** When the project's branch moves and `lbo-loop` did not move it, the loop stops, says from where to where, and undoes nothing. That
+  is also so for a commit of your own: make those when the loop is done.
+- **Your request.** The text, acceptance lines and checks of each requirement count as they were when the loop started.
+
+**The checks run in a sandbox**, because an agent wrote what they run: no network, none of your credentials or env files, and no writing to the
+project, lbo's records or git's data. They get a clean checkout of the commit in a temporary folder, and a few variables such as `PATH`, `HOME` and
+`LANG`. On macOS that is `sandbox-exec`, on Linux [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt-get install bubblewrap`).
+`lbo-loop` tries it before it starts; when it does not work, `--unattended` refuses to start and says why.
+
+A check that needs something which is not in git, such as `node_modules`, or the network, a simulator or a program in the background, does not pass
+there. Such a requirement does not land in an unattended loop: it is parked, and you land it with `lbo land` in a session with you.
+
 ## Permissions
 
 ### Claude Code

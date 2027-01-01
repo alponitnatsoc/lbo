@@ -1,7 +1,9 @@
 //! lbo-loop (scripts/loop.sh): runs sessions until the backlog is done or needs the person, and waits for usage windows.
 //! Run from inside the target repository. The lbo commands it needs are run as the script beside loop.sh.
 
-mod guard;
+mod desk;
+pub mod guard;
+mod judge;
 mod turn;
 mod usage;
 
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -102,7 +104,11 @@ struct Driver<'a> {
     works: String,
     fails: u32,
     stale: u32,
-    turn: Option<Child>,
+    /// The session that runs, and on top of it one that lbo-loop started to answer it.
+    turns: Vec<Child>,
+    /// The driver's own records, in an unattended loop, and the folder they go in.
+    desk: Option<desk::Desk>,
+    desk_folder: Option<PathBuf>,
     /// How often a second look at this decision ended at a usage limit.
     waited: BTreeMap<String, u32>,
     /// The lock of the role files and the lock of the project's driver.
@@ -196,9 +202,11 @@ fn prompt_for(runtime: &str) -> Step<String> {
 
 /// The permissions of a Codex session, for its `-c`: it writes in its checkout and these folders, and cannot read credentials.
 /// `--sandbox` would make Codex ignore them. One table, since Codex splits a key at its dots.
-fn codex_profile(writable: &[&str]) -> String {
+/// `desk` is the driver's own folder, and the first of `writable` is lbo's home, whose settings decide what the driver does.
+fn codex_profile(writable: &[&str], desk: Option<&Path>) -> String {
     let roots: Vec<String> = writable.iter().map(|folder| format!("{}=true", Value::from(*folder))).collect(); // a JSON string is one in TOML too
-    format!("permissions.lbo={{extends=\":workspace\",workspace_roots={{{}}},filesystem={{{}}}}}", roots.join(","), denied())
+    let kept: String = desk.into_iter().flat_map(|desk| [desk.display().to_string(), format!("{}/config.json", writable.first().unwrap_or(&""))]).map(|path| format!(",{}=\"read\"", Value::from(path))).collect();
+    format!("permissions.lbo={{extends=\":workspace\",workspace_roots={{{}}},filesystem={{{}{kept}}}}}", roots.join(","), denied())
 }
 
 /// Is a usage window used up? The CLIs round, so 99% can be all of it.
@@ -387,7 +395,9 @@ impl<'a> Driver<'a> {
             works: String::new(),
             fails: 0,
             stale: 0,
-            turn: None,
+            turns: Vec::new(),
+            desk: None,
+            desk_folder: None,
             waited: BTreeMap::new(),
             locks: vec![agents],
             marked: None,
@@ -422,6 +432,11 @@ impl<'a> Driver<'a> {
             let map = read_value(&self.setup.state.join("map.json"));
             if length(given(&map, "/objectives")) == 0 {
                 return fail(2, "loop: --unattended needs a project map with objectives, which the Decider decides against (lbo.sh map-seed, then add them)");
+            }
+            let root = self.ctx.root().map_err(|_| Quit(2))?;
+            match desk::probe(self.ctx, &self.setup.state, &root, Path::new(&self.setup.git_dir)) {
+                Ok(folder) => self.desk_folder = Some(folder),
+                Err(why) => return fail(2, format!("loop: --unattended can't start: {why}")),
             }
             self.say(format!("loop: unattended; decisions go to the Decider and are logged in {}/decisions.jsonl; review with lbo.sh report", self.setup.state.display()))?;
         }
@@ -529,10 +544,12 @@ impl<'a> Driver<'a> {
         }
         turn::looked_at(&self.setup.state);
         let folders = Folders { home: self.ctx.home.clone(), ..looks::folders_of(&self.setup.state, &self.ctx.root().unwrap_or_default()) };
-        if let Err(failure) = review::before_the_loop(&folders, self.out) {
+        let project = self.project()?;
+        if let Err(failure) = crate::desk::passing_on(self.ctx, &project, || review::before_the_loop(&folders, self.out)) {
             warn(format!("loop: cannot ask about what was decided in your name: {}", failure.message))?;
         }
         check()?;
+        self.open_desk()?;
         self.sessions()
     }
 
@@ -566,12 +583,15 @@ impl<'a> Driver<'a> {
                 self.one_worktree = true;
             }
             i += 1;
+            self.before_session()?;
             let before = self.progress()?;
             let rc = self.run_turn(self.session_command(), &self.runtime.clone(), None);
             (self.session_dir, self.one_worktree) = (None, false);
             let rc = rc?;
             turn::ask(&self.setup.state, &self.here, self.out);
             self.still_read()?;
+            self.main_is_ours()?;
+            self.after_session()?;
             match self.loop_status().as_str() {
                 "DONE" | "HALT" => return self.ended(),
                 "WAIT" => {
@@ -1023,7 +1043,16 @@ impl<'a> Driver<'a> {
     /// own that changes nothing. It is the driver that asks and records, so no working session can answer for it.
     /// False when the usage limit ended one: it is asked again after the reset.
     fn second_looks(&mut self) -> Step<bool> {
-        for asked in looks::waiting(&looks::folders_of(&self.setup.state, Path::new("."))) {
+        if self.desk.is_some() {
+            return Ok(true); // the driver asks the Decider itself, and looks at once (`judge.rs`)
+        }
+        let (ctx, state) = (self.ctx, self.setup.state.clone());
+        self.looks_in(ctx, &state, &ctx.root().unwrap_or_default())
+    }
+
+    /// The same for the records in `state`, of the repository at `root`.
+    fn looks_in(&mut self, ctx: &Ctx, state: &Path, root: &Path) -> Step<bool> {
+        for asked in looks::waiting(&looks::folders_of(state, Path::new("."))) {
             let id = asked.id.clone().unwrap_or_default();
             let mine = asked.other.get("provider").and_then(Value::as_str).unwrap_or(&self.runtime).to_string();
             let other = if mine == "claude" { "codex" } else { "claude" };
@@ -1031,8 +1060,7 @@ impl<'a> Driver<'a> {
             if env("LBO_CMD").is_none() && self.can_look(other)? {
                 order.insert(0, other.to_string());
             }
-            self.show_approved(&asked);
-            let root = self.ctx.root().unwrap_or_default();
+            show_approved(state, root, &asked);
             let mut found = None;
             'runtimes: for runtime in order {
                 let model = self.look_model(&runtime);
@@ -1041,18 +1069,19 @@ impl<'a> Driver<'a> {
                 // One packet, and one more with what the reviewer named. It never explores the project itself.
                 let mut wanted = String::new();
                 for round in 1..=2 {
-                    let packet = looks::packet(&root, &self.setup.state, &asked, &wanted);
-                    looks::write_own(&looks::packet_file(&self.setup.state, &id, round), &packet.text);
+                    let packet = looks::packet(root, state, &asked, &wanted);
+                    looks::write_own(&looks::packet_file(state, &id, round), &packet.text);
                     // Not in the project: nothing of it (its memory, its instructions) loads before the reads are denied.
                     let Some(empty) = looks::empty_folder() else {
                         self.say(format!("loop: no empty folder could be made for the second look at {id}"))?;
                         break 'runtimes;
                     };
-                    let command = self.look_command(&runtime, &model, &asked, &packet, round, &empty);
+                    let command = self.look_command((ctx, state), (&runtime, &model), &asked, &packet, round, &empty);
                     let mut heard = Vec::new();
-                    self.session_dir = Some(empty.clone());
+                    let before = self.session_dir.replace(empty.clone());
+                    let one = std::mem::take(&mut self.one_worktree);
                     let rc = self.run_turn(command, &runtime, Some(&mut heard));
-                    self.session_dir = None;
+                    (self.session_dir, self.one_worktree) = (before, one);
                     let _ = fs::remove_dir_all(&empty);
                     let rc = rc?;
                     let heard = String::from_utf8_lossy(&heard).into_owned();
@@ -1063,13 +1092,13 @@ impl<'a> Driver<'a> {
                             continue;
                         }
                         let why = format!("the second look had two packets and still needs: {missing}");
-                        if let Err(failure) = looks::give_up_because(self.ctx, &self.setup.state, &asked, &why) {
+                        if let Err(failure) = looks::give_up_because(ctx, state, &asked, &why) {
                             return fail(1, format!("loop: cannot save the question {id}: {}", failure.message));
                         }
                         found = Some(format!("{id}: {why}. It waits for you (lbo decisions open); other work goes on"));
                         break 'runtimes;
                     }
-                    match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model, &heard) {
+                    match looks::record(ctx, state, &asked, &runtime, &model, &heard) {
                         Ok(Some(said)) => {
                             found = Some(said);
                             break 'runtimes;
@@ -1084,7 +1113,7 @@ impl<'a> Driver<'a> {
             match found {
                 Some(said) => self.say(format!("loop: {said}"))?,
                 None => {
-                    if let Err(failure) = looks::give_up(self.ctx, &self.setup.state, &asked) {
+                    if let Err(failure) = looks::give_up(ctx, state, &asked) {
                         return fail(1, format!("loop: cannot save the question {id}: {}", failure.message));
                     }
                     self.say(format!("loop: no model could look at {id}, so it waits for you: lbo decisions open"))?;
@@ -1093,16 +1122,6 @@ impl<'a> Driver<'a> {
             (self.fails, self.stale) = (0, 0);
         }
         Ok(true)
-    }
-
-    /// The change as it was when the Decider approved it: work may have gone on since.
-    fn show_approved(&self, asked: &Decision) {
-        let board: Value = model::read(&self.setup.state.join("board.json")).unwrap_or_default();
-        let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
-        let range = format!("{base}...{}", asked.tip.as_deref().unwrap_or_default());
-        let Ok(root) = self.ctx.root() else { return };
-        let change = git::command(&root, &["diff", "--no-ext-diff", "--no-textconv", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
-        let _ = fs::write(looks::change_file(&self.setup.state, asked.id.as_deref().unwrap_or_default()), secrets::hide(&String::from_utf8_lossy(&change)).as_ref());
     }
 
     /// A look that ended at a usage limit is asked again, but not for ever.
@@ -1143,10 +1162,9 @@ impl<'a> Driver<'a> {
         named.unwrap_or_else(|| looks::look_default(runtime).to_string())
     }
 
-    fn look_command(&self, runtime: &str, model: &str, asked: &Decision, packet: &looks::Packet, round: usize, empty: &Path) -> Vec<String> {
-        let state = &self.setup.state;
+    fn look_command(&self, (ctx, state): (&Ctx, &Path), (runtime, model): (&str, &str), asked: &Decision, packet: &looks::Packet, round: usize, empty: &Path) -> Vec<String> {
         let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
-        let prompt = looks::question(self.ctx, state, asked, packet, round);
+        let prompt = looks::question(ctx, state, asked, packet, round);
         if let Some(mut command) = turn::words_of("LBO_CMD") {
             command.push(prompt);
             return command;
@@ -1191,7 +1209,10 @@ impl<'a> Driver<'a> {
             // Nor may it read what programs sign in with, or the project's env files, with a tool or through a command;
             // the repository's deny rules still count.
             let root = fs::canonicalize(self.ctx.root().unwrap_or_default()).unwrap_or_default();
-            let settings = guard::claude_settings(&root, start.unwrap_or(&root), &setup.git_dir, &[&home]);
+            let settings = guard::claude_settings(&root, start.unwrap_or(&root), &setup.git_dir, &[&home], self.desk.as_ref().map(|desk| desk.folder.as_path()));
+            if let Some(desk) = &self.desk {
+                command.extend([format!("Edit(/{}/**)", desk.folder.display()), format!("Edit(/{home}/config.json)")]);
+            }
             // It reads the project from a folder outside it, which Claude would ask about. What is denied stays denied.
             command.extend(["--allowedTools".to_string(), format!("Read(/{}/**)", root.display()), "--settings".to_string(), settings]);
             command
@@ -1204,7 +1225,7 @@ impl<'a> Driver<'a> {
                     || ["--sandbox=", "--profile=", "--dangerously", "sandbox_mode", "default_permissions"].iter().any(|start| flag.starts_with(start))
             };
             if !flags.iter().any(is_own) {
-                command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir])]));
+                command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir], self.desk.as_ref().map(|desk| desk.folder.as_path()))]));
             }
             command.extend(flags);
             // Codex hands variables named like a key, a secret or a token to every command unless told not to.
@@ -1241,25 +1262,39 @@ impl<'a> Driver<'a> {
         if env("LBO_CMD").is_none() && runtime == "claude" && env(CEILING).is_none() {
             command.env(CEILING, setup.timeout.saturating_mul(1000).to_string());
         }
+        for name in [crate::desk::MARK, crate::desk::DRIVER] {
+            command.env_remove(name);
+        }
+        let asks = heard.is_none() && self.desk.is_some();
+        if let Some(desk) = self.desk.as_ref().filter(|_| asks) {
+            command.env(crate::desk::MARK, desk.folder.join("answers")).env(crate::desk::DRIVER, std::process::id().to_string());
+        }
         for lock in &self.locks {
             command.arg(lock.as_raw_fd().to_string());
             sys::keep_open(&mut command, lock);
         }
-        command.arg(&setup.state).arg(&self.here).arg(setup.timeout.to_string()).arg(&setup.poll);
+        // One that answers the session has its own place for the notes of a turn.
+        let helper = self.desk.as_ref().filter(|_| !self.turns.is_empty()).map(|desk| desk.folder.join("helper"));
+        if let Some(helper) = &helper {
+            command.env("LBO_HOME", helper.join("home"));
+        }
+        command.arg(helper.as_ref().unwrap_or(&setup.state)).arg(&self.here).arg(setup.timeout.to_string()).arg(&setup.poll);
         command.args(words);
         if heard.is_some() {
             command.stdout(Stdio::piped());
         }
         check()?;
-        let turn = match command.spawn() {
-            Ok(turn) => self.turn.insert(turn),
+        let mut turn = match command.spawn() {
+            Ok(turn) => turn,
             Err(e) => {
                 warn(format!("loop: cannot start a session: {e}"))?;
                 return Ok(127);
             }
         };
         let (sender, said) = mpsc::channel::<Vec<u8>>();
-        if let Some(mut pipe) = turn.stdout.take() {
+        let pipe = turn.stdout.take();
+        self.turns.push(turn);
+        if let Some(mut pipe) = pipe {
             thread::spawn(move || {
                 let mut part = [0; 8192];
                 while let Ok(length @ 1..) = pipe.read(&mut part) {
@@ -1269,11 +1304,18 @@ impl<'a> Driver<'a> {
                 }
             });
         }
+        let mut looked = Instant::now();
         loop {
             check()?;
+            if asks && looked.elapsed() >= Duration::from_millis(250) {
+                self.main_is_ours()?;
+                self.serve()?;
+                looked = Instant::now();
+            }
+            let Some(turn) = self.turns.last_mut() else { return Ok(127) };
             match turn.try_wait() {
                 Ok(Some(status)) => {
-                    self.turn = None;
+                    self.turns.pop();
                     if let Some(heard) = heard {
                         // what it left running may hold the pipe open
                         while let Ok(part) = said.recv_timeout(Duration::from_millis(500)) {
@@ -1285,7 +1327,7 @@ impl<'a> Driver<'a> {
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(20)),
                 Err(_) => {
-                    self.turn = None;
+                    self.turns.pop();
                     return Ok(127);
                 }
             }
@@ -1295,12 +1337,7 @@ impl<'a> Driver<'a> {
     /// However the run ends, unless it is killed: the turn ends first, and the board no longer says that nobody is
     /// there. Then checks that it deferred and that have not passed, and questions still open.
     fn leave(&mut self) {
-        if let Some(mut turn) = self.turn.take() {
-            if let Ok(pid) = i32::try_from(turn.id()) {
-                let _ = sys::kill(pid, sys::SIGTERM);
-            }
-            let _ = turn.wait();
-        }
+        self.stop_turns();
         let Some(marked) = self.marked.take() else { return };
         let marker = self.logs("loop-driver");
         let current = fs::read_to_string(&marker).unwrap_or_default();
@@ -1328,6 +1365,15 @@ impl<'a> Driver<'a> {
             }
         }
     }
+}
+
+/// The change as it was when the Decider approved it: work may have gone on since.
+fn show_approved(state: &Path, root: &Path, asked: &Decision) {
+    let board: Value = model::read(&state.join("board.json")).unwrap_or_default();
+    let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
+    let range = format!("{base}...{}", asked.tip.as_deref().unwrap_or_default());
+    let change = git::command(root, &["diff", "--no-ext-diff", "--no-textconv", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+    let _ = fs::write(looks::change_file(state, asked.id.as_deref().unwrap_or_default()), secrets::hide(&String::from_utf8_lossy(&change)).as_ref());
 }
 
 /// `%a %H:%M` in the local time.

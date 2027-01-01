@@ -1,5 +1,6 @@
 //! The user-facing commands: one module each (or per group), one arm here.
 
+pub mod ask;
 pub mod graph;
 mod dash;
 mod help;
@@ -32,6 +33,7 @@ mod gate;
 use std::process::ExitCode;
 
 /// lbo-loop (scripts/loop.sh).
+pub use drive::guard::{CREDENTIALS, expand, is_env_file};
 pub use drive::run as drive;
 pub use state::LOW_RISK;
 
@@ -75,16 +77,17 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "report" => state::report(ctx, out),
         "request" => state::request(ctx, args, out),
         "map-seed" | "map-set" | "accept" => state::plain(ctx, command, args, out),
+        "ask" => ask::run(ctx, args, out),
         "start" => state::start(ctx, args, out),
         "finish" => state::finish(ctx, args, out),
         "tasks" => state::tasks(ctx, args, out),
         "handoff" | "feature" | "backlog" => state::change(ctx, command, args, out),
         "loop" => state::run_loop(ctx, args, out),
         "stale" => state::stale(ctx, args, out),
-        "decide" => state::decide(ctx, args, out),
+        "decide" => crate::desk::passing_on(ctx, &ctx.project()?, || state::decide(ctx, args, out)),
         "recover" => recover::run(ctx, args, out),
         "decisions" => show::decisions(ctx, args, out),
-        "review" => review::run(ctx, args, out),
+        "review" => crate::desk::passing_on(ctx, &ctx.project()?, || review::run(ctx, args, out)),
         "impact" => show::impact(ctx, args, out),
         "map" => show::map(ctx, args, out),
         "coverage" => show::coverage(ctx, out),

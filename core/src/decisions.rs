@@ -122,6 +122,8 @@ fn refuse_for_oneself(args: &Args, entry: &Decision) -> Result<(), Failure> {
         "Nobody but the person can approve a failed check: fix it (Diagnostician, then a fix task), or: lbo.sh park \"<reason>\"".to_string()
     } else if ONLY_THE_PERSON.iter().any(|end| id.ends_with(end)) {
         "Only the person's own yes counts here: lbo.sh park \"<reason>\", and go on with other work".to_string()
+    } else if crate::desk::served().is_some() {
+        format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh ask {id}. lbo-loop starts it, and records its answer")
     } else {
         format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh brief {id} decider, lbo.sh start {id} decider, dispatch, lbo.sh finish {id} decider DONE, which records its answer")
     };

@@ -569,6 +569,19 @@ lbo flow
 
 Marks a task or a role as running, so that no second agent takes it. Refuses what does not fit your quota now (exit code 75).
 
+### `ask`
+
+For a session of `lbo-loop --unattended`. lbo-loop itself starts the Decider, or the security, performance or architect review, and records
+the answer where no session can write. The command waits for it and prints it; after a time limit of the tool, the same command waits on.
+
+```bash
+lbo ask R07-testdiff
+lbo ask R07 security
+```
+
+**If it refuses:** the question is missing (`findings/ask-<id>.md`), the model gave no answer, or you are not in an unattended loop. There,
+use `brief`, `start` and `finish`.
+
 ### `finish`
 
 Records how a task or a role ended: `DONE`, `PAUSED`, `BLOCKED`, `FAILED` or `READY`. Refuses `DONE` while its check still runs. For a review it reads

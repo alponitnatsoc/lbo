@@ -80,6 +80,9 @@ pub fn request(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fa
 /// `map-seed`, `map-set`, `accept`: nothing to do first.
 pub fn plain(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let words = if command == "map-seed" { &[] } else { args };
+    if command == "accept" {
+        super::ask::accept_first(ctx, args, out)?;
+    }
     core(ctx, &ctx.project()?, command, &[], words, out)
 }
 
@@ -87,6 +90,7 @@ pub fn start(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let config = ctx.config()?;
     let project = ctx.project()?;
     owner::not_halted(&project.state, "nothing new starts")?;
+    super::ask::refuse_own(ctx, args)?;
     let tiers = roles::tiers(&config)?;
     let owner = owner::owner_proc().unwrap_or_default();
     core(ctx, &project, "start", &[("tiers", &tiers), ("owner", &owner)], args, out)
@@ -98,6 +102,7 @@ pub const LOW_RISK: &str = "no";
 pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let config = ctx.config()?;
     let project = ctx.project()?;
+    super::ask::refuse_own(ctx, args)?;
     // The older full verifier entry point can settle exactly the checks it proved.
     let word = |n: usize| args.get(n).map(String::as_str);
     let full = args.join(" ") == "full verifier DONE" || (word(0), word(1), word(2)) == (Some("full"), Some("verifier"), Some("DONE"));

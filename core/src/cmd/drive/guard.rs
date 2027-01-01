@@ -112,7 +112,9 @@ pub fn repo_denies(root: &Path, folders: &[&Path]) -> Vec<String> {
 /// to its tools and, through the sandbox, to every command it runs; a command can't leave the sandbox, and the session
 /// does not start without one. It starts in `start`, a worktree of the project at `root`, and writes there, in the
 /// project (to land), in `writable` and in a temporary folder; not in files that start programs for the person later.
-pub fn claude_settings(root: &Path, start: &Path, git_dir: &str, writable: &[&str]) -> String {
+/// `desk` is the driver's own folder in an unattended loop: the session reads its answers there, and writes nothing. Nor
+/// does it then change lbo's settings, which decide what the driver does (the first of `writable` is lbo's home).
+pub fn claude_settings(root: &Path, start: &Path, git_dir: &str, writable: &[&str], desk: Option<&Path>) -> String {
     let places = [root, start];
     let mut files = env_files(root);
     files.extend(env_files(start));
@@ -153,6 +155,11 @@ pub fn claude_settings(root: &Path, start: &Path, git_dir: &str, writable: &[&st
         // A command may read the folder that the session starts in, where the person's home is closed: so the project is
         // opened by name. What is denied above lies inside it, and stays denied.
         readable.insert(0, project.clone());
+    }
+    if let Some(desk) = desk {
+        closed.push(desk.display().to_string());
+        closed.extend(writable.first().map(|home| format!("{home}/config.json")));
+        readable.push(desk.join("answers").display().to_string());
     }
     json!({
         "permissions": {"deny": rules},
