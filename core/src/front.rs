@@ -87,6 +87,12 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
     if locks {
         lock::state(&ctx.home)?;
     }
+    // What a person looks at is laid out for a terminal, from the same lines that a pipe gets. LBO_VIEW does it in a
+    // pipe too. Each command named here prints nothing but through `out`.
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if matches!(command, "status" | "report" | "impact" | "decisions") && !set("LBO_PLAIN") && (out.is_terminal() || set("LBO_VIEW")) {
+        return laid_out(ctx, command, args, out);
+    }
     cmd::run(ctx, command, args, out)
 }
 

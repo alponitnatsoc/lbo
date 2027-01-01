@@ -19,6 +19,12 @@ mod next;
 mod worktrees;
 mod projects;
 mod deferred;
+mod changes;
+mod pending;
+mod recover;
+mod show;
+mod state;
+mod testdiff;
 
 use std::process::ExitCode;
 
@@ -57,6 +63,26 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "try" => worktrees::try_version(ctx, args, out),
         "projects" => projects::run(ctx, args, out),
         "deferred" => deferred::run(ctx, args, out),
+        "status" => state::status(ctx, out),
+        "report" => state::report(ctx, out),
+        "request" => state::request(ctx, args, out),
+        "map-seed" | "map-set" | "accept" => state::plain(ctx, command, args, out),
+        "start" => state::start(ctx, args, out),
+        "finish" => state::finish(ctx, args, out),
+        "tasks" => state::tasks(ctx, args, out),
+        "handoff" | "feature" | "backlog" => state::change(ctx, command, args, out),
+        "loop" => state::run_loop(ctx, args, out),
+        "stale" => state::stale(ctx, args, out),
+        "decide" => state::decide(ctx, args, out),
+        "recover" => recover::run(ctx, args, out),
+        "decisions" => show::decisions(ctx, args, out),
+        "impact" => show::impact(ctx, args, out),
+        "map" => show::map(ctx, args, out),
+        "coverage" => show::coverage(ctx, out),
+        "diff" => changes::diff(ctx, out),
+        "diffcheck" => changes::diffcheck(ctx, args, out),
+        "commit" => changes::commit(ctx, args, out),
+        "testdiff" => testdiff::run(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),
