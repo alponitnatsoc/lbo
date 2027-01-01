@@ -625,7 +625,7 @@ impl<'a> Driver<'a> {
         let project = self.project()?;
         let held = lock::count();
         lock::state(&self.ctx.home).or_else(|failure| fail(1, failure.message))?;
-        if self.running() != Some(0) {
+        if one_worktree::is_in_use(&self.board(), &project.state) {
             lock::release_since(held);
             return fail(2, "loop: another session still works on this project (lbo.sh status). End it first; if it is gone: lbo.sh finish <id> READY");
         }

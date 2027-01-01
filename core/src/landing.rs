@@ -113,7 +113,7 @@ pub fn field<'a>(value: &'a Value, name: &str) -> &'a str {
 }
 
 /// The worktree a task uses.
-fn task_worktree(task: &Value) -> &str {
+pub fn task_worktree(task: &Value) -> &str {
     task.get("wt").and_then(Value::as_str).unwrap_or_else(|| field(task, "id"))
 }
 

@@ -201,6 +201,15 @@ fn unlock(folder: &Path) {
     }
 }
 
+/// Whether somebody still works in one of lbo's worktrees: a running task in its own, or a running step, in any.
+pub fn is_in_use(board: &Value, state: &Path) -> bool {
+    let has = |name: &str| state.join("wt").join(name).join(".git").exists();
+    let any = || fs::read_dir(state.join("wt")).into_iter().flatten().flatten().any(|folder| folder.path().join(".git").exists());
+    let runs = |task: &&Value| crate::landing::field(task, "status") == "IN_PROGRESS";
+    let mut tasks = crate::landing::array(board, "tasks").iter().filter(runs);
+    tasks.any(|task| has(crate::landing::task_worktree(task)) || has("_int")) || (!crate::landing::array(board, "steps").is_empty() && any())
+}
+
 /// What the driver does before each Claude session, outside the sandbox: the integration worktree is there, sound, and on
 /// the branch of the requirement that is open, with what is not committed in it. Without one, it is on no branch at the
 /// last commit of the person's branch, ready for whichever comes next. Gives its folder.
@@ -275,7 +284,7 @@ fn put_other_away(repo: &Repo, board: &Value, folder: &Path, out: &mut Out) -> R
 
 /// Tasks that are not finished and had a worktree of their own go on in the one of the requirement, with their work.
 fn bring_tasks(repo: &Repo, board: &Value, out: &mut Out) -> Result<(), Failure> {
-    let waits = |task: &&Value| crate::landing::field(task, "status") != "DONE" && repo.wt_of(crate::landing::field(task, "id")) != "_int";
+    let waits = |task: &&Value| !matches!(crate::landing::field(task, "status"), "DONE" | "IN_PROGRESS") && repo.wt_of(crate::landing::field(task, "id")) != "_int";
     let moved: Vec<String> = crate::landing::array(board, "tasks").iter().filter(waits).map(|task| crate::landing::field(task, "id").to_string()).collect();
     if moved.is_empty() {
         return Ok(());
