@@ -2,17 +2,17 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-31
 
-- `init` distinguishes a fresh project, an existing codebase and existing LBO state. It lists project agent instructions by path and records your audit and review choices.
-- `doctor --providers` checks CLI installation and authentication. It works outside Git and needs no open agent session.
-- Personal config overrides inherit installed defaults. Legacy files get a backup and generated agents refresh at a safe startup boundary.
-- A submodule or `--separate-git-dir` checkout now keeps its state under its own folder. `init` and `doctor` point out state an earlier version kept elsewhere.
-- Role files that differ from what this version would write are kept; move one aside and run `lbo setup` to replace it.
-- Map refresh is serialized with other state writers. Coverage flags missing requirements, and worktree views use the main checkout's project state.
+Clearer terminal output, guided project onboarding and safer upgrades.
 
 ### Added
 
+- **Project onboarding.** `lbo init` tells a new project from existing code and from existing LBO state. `--audit` or `--incremental` records how
+  existing code gets its map; `--keep-agent-files` or `--review-agent-files` records what to do with its agent instructions, which are listed by path and not read.
+  While a chosen audit has no map, `next`, `map-seed`, `flow` and `accept` refuse.
+- `lbo doctor --providers` checks that each agent CLI is installed and how it is signed in. It works outside Git and starts no session.
+- `lbo setup --config-baseline <file>` drops settings that equal the given original template, so that they follow the installed defaults again.
 - **[Commands](docs/commands.md): a guide with every command,** what it does, when you need it, an example and what to do when it refuses. `lbo help <command>` shows the same.
 - The README, the guide and `help` keep apart what you type in the agent (`/lbo`, `$lbo`) and in your terminal (`lbo`). `lbo add`, `resume`, `plan` and `run` say where they belong.
 - The README has the way to start for a new and for an existing project, how to update, and the first things to do when something goes wrong.
@@ -21,6 +21,13 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ### Changed
 
+- **`lbo-loop` starts only a CLI signed in with a subscription.** With an API key or a gateway it refuses, unless `--allow-alternative-auth` is given.
+- **`config.json` holds only your own settings,** laid over the installed defaults. An older file is backed up and keeps its values, and a runtime
+  without `max_parallel` keeps having no limit. A linked file is left as it is, with what to add to it.
+- Role files refresh by themselves after an upgrade, at a start with no loop running. One that differs from what this version would write is kept;
+  move it aside and run `lbo setup` to replace it. Only the `LBO_HOME` that wrote them refreshes them by itself.
+- A submodule or `--separate-git-dir` checkout keeps its state under its own folder. `init` and `doctor` point out state an earlier version kept elsewhere.
+- A bare repository with worktrees and no main checkout is refused with the reason. Nothing could be built in one before either.
 - **What you read in a terminal is laid out for people.** `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions` show names, one state
   for each line, colours and the width of your window. In a pipe they print the same lines as before, so agents and scripts see no difference,
   except that `doctor` now also reports the providers and names the project differently.
@@ -32,6 +39,7 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ### Fixed
 
+- Map refresh waits for other writers of the state. Coverage flags requirements the map names and the backlog does not have.
 - A command without its arguments shows how to use it, not an error of the shell with a file and a line number.
 - `decisions open`, `decisions <id>` and `clean` say so when there is nothing to show or remove. `request` without a text no longer waits in silence.
 - `map-set` removes the draft it installed, so that an old one is not installed again later.

@@ -65,7 +65,7 @@ What happens in each case: [new](docs/setup.md#a-new-project), [existing](docs/s
 Without Homebrew, clone a release:
 
 ```bash
-git clone --branch v0.10.1 https://github.com/alponitnatsoc/lbo.git
+git clone --branch v0.11.0 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
 
