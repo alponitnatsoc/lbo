@@ -23,8 +23,8 @@ pub const GRAPHIFY_FIX: &str = "uv tool install graphifyy   (optional)";
 
 const HOOK_ON: &str = "post-commit: installed";
 
-const LOOKUPS: [&str; 12] = [
-    "def", "callers", "callees", "chain", "importers", "tests", "outline", "affected", "query", "path", "explain", "god-nodes",
+const LOOKUPS: [&str; 13] = [
+    "def", "callers", "callees", "chain", "importers", "tests", "outline", "affected", "query", "path", "explain", "god-nodes", "cycles",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub fn lookup(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     }
     // Read-only lookups on the local graph; nothing here can call a model.
     let verb = args.first().map(String::as_str).unwrap_or_default();
-    if !LOOKUPS.contains(&verb) && verb != "cycles" {
+    if !LOOKUPS.contains(&verb) {
         return Err(Failure::new(1, "g allows only: def callers callees chain importers tests outline affected query path explain god-nodes cycles"));
     }
     let mut graphify = process::command("graphify");
