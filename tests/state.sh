@@ -820,6 +820,14 @@ t_land_hooks() {
   two_tasks; hook pre-commit "echo f >> src/a.x; git add src/a.x"; stops moved land squash one; ok land; says "finished"; ok rollback R01; undone
   two_tasks; was=$(refs); git config tag.gpgSign true; git config gpg.program false; no "could not write the tag" land ff; same "$was" "$(refs)" "after a tag that failed"
 }
+t_land_keeps_swept() {   # a hook that puts an untracked file into a squash commit: refusing or taking back the commit keeps the file
+  two_tasks; ok backlog project '{"clean_repo":true}'; echo mine > CLAUDE.md; echo .env >> .git/info/exclude; echo key > .env
+  hook pre-commit "git add -A; git add -f .env; exit 1"; no "git refused the commit" land squash one
+  same "mine key" "$(cat CLAUDE.md 2>/dev/null) $(cat .env 2>/dev/null)" "the untracked files after a refused commit"
+  edit board.json '.feature.checks = ["make test"] | .feature.deferred = ["make test"]'; hook pre-commit "git add -A; git add -f .env"
+  no "a hook changed files" land squash one; same "mine key" "$(cat CLAUDE.md 2>/dev/null) $(cat .env 2>/dev/null)" "the untracked files after the commit was taken back"
+  same "?? CLAUDE.md" "$(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; same "mine key" "$(cat CLAUDE.md) $(cat .env)" "the files after landing"
+}
 t_land_refuses() {   # also without a stop: nothing to land, or nowhere to land it; no empty checkpoint is written
   two_tasks; git checkout -q --detach; no "no branch is checked out" land ff; git checkout -q main; git merge -q lbo/R01/integration; ok land ff; says "nothing to land; go on with: lbo.sh gate next"
   is "$S/backlog.json" '.items[0].checkpoint == null'; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; ok close

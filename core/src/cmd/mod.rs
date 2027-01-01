@@ -12,6 +12,9 @@ pub mod setup;
 mod exec;
 mod watch;
 mod usage;
+mod land;
+mod park;
+mod rollback;
 
 use std::process::ExitCode;
 
@@ -40,6 +43,9 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "doctor" => doctor::run(ctx, args, out),
         "exec" => exec::run(ctx, args, out),
         "watch" => watch::run(ctx, args, out),
+        "land" => land::run(ctx, args, out),
+        "park" => park::run(ctx, args, out),
+        "rollback" => rollback::run(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),

@@ -10,6 +10,7 @@
 
 mod args;
 mod calibration;
+mod check_lines;
 mod checks;
 mod cmd;
 mod config;
@@ -24,6 +25,7 @@ mod git;
 mod install;
 mod intake;
 mod json;
+mod landing;
 mod ledger;
 mod locate;
 mod lock;
@@ -35,6 +37,7 @@ mod out;
 mod owner;
 mod paths;
 mod process;
+mod proof;
 mod quota;
 mod report;
 mod requirement;

@@ -232,3 +232,10 @@ pub fn calendar(seconds: i64, zone: Option<&str>) -> Option<Calendar> {
         offset: tm.tm_gmtoff,
     })
 }
+
+/// Whether a text matches a pattern of the shell, as in `case`: `*` matches `/` too.
+pub fn matches(pattern: &str, text: &str) -> bool {
+    let (Ok(pattern), Ok(text)) = (std::ffi::CString::new(pattern), std::ffi::CString::new(text)) else { return false };
+    // SAFETY: both are NUL-terminated strings that live through the call.
+    unsafe { libc::fnmatch(pattern.as_ptr(), text.as_ptr(), 0) == 0 }
+}
