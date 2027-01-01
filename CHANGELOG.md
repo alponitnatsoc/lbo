@@ -35,6 +35,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   one backlog item to fix it (none when one that isn't finished is there already).
 - **Changed tests with you present.** Only your own yes, or the answer of a Decider that ran, approves them. The orchestrator's
   yes doesn't count, also with you present.
+- **Review findings have a category.** Reviewers write `Category: security`, `data loss`, `money` or `other` under each finding;
+  one without a category counts as serious. A yes to leave findings covers the findings it saw, and no later one.
+- **The second look starts in an empty folder**, so nothing of the project (its memory, its instructions) loads.
+- **`lbo-loop` starts no Claude session while your settings have `sandbox.excludedCommands`**, and says what to change.
 - **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
 
 ### Changed

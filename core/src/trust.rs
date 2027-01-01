@@ -334,12 +334,19 @@ impl Repo<'_> {
         }
         let tree = self.tree_of(tip);
         let mut list = String::new();
-        let accepted = self.approved_now("review", tip); // leaves findings as they are; it is no review
+        // A yes leaves the findings it saw as they are; it is no review, and covers no finding that came later.
+        let approved = self.approved_now("review", tip);
+        let folders = Folders { home: PathBuf::new(), project: self.state.clone(), lane: self.state.clone(), root: self.root.clone() };
+        let yes = decisions::latest(&decisions::all(&folders).unwrap_or_default(), &format!("{}-review", self.fid)).cloned();
+        let covers = |review: &str, file: &str| {
+            let said = yes.as_ref().and_then(|yes| yes.other.get("findings")).and_then(|seen| seen.get(review)).and_then(Value::as_u64);
+            approved && said == Some(u64::from(crate::context::cksum(&std::fs::read(file).unwrap_or_default())))
+        };
         for review in reviewers(self)? {
             let why = match feature.get("reviews").and_then(|reviews| reviews.get(review)) {
                 None => "has no recorded verdict".to_string(),
                 Some(seen) if self.same_content(&self.tree_of(field(seen, "tip")), field(seen, "tip"), &tree).is_err() => "was of other content than what would land".to_string(),
-                Some(seen) if field(seen, "verdict") != "pass" && !accepted => format!("has findings: {}", field(seen, "file")),
+                Some(seen) if field(seen, "verdict") != "pass" && !covers(review, field(seen, "file")) => format!("has findings: {}", field(seen, "file")),
                 Some(_) => continue,
             };
             list.push_str(&format!("\n    {review}: {why}"));

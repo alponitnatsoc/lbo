@@ -2093,9 +2093,11 @@ reviewed() {   # R01 is low risk; the review $1 found $2, and the Decider of a l
 t_followup_serious_finding() {   # proves 2.6: a serious finding gets the second look, also when the requirement is low risk
   reviewed security "src/a.x:1 the name is shown without escaping"; says "it does not count yet"
   is "$S/decisions.jsonl" 'select(.id == "R01-review") | .level == "critical" and (.risk | startswith("a security finding of the security review"))'
-  reviewed performance "src/a.x:1 a retry can lose data when the disk is full"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a data loss finding")'
-  reviewed performance "src/a.x:1 a refund is charged twice on retry"; says "it does not count yet"
-  reviewed performance "src/a.x:1 the list is sorted twice"; no_says "it does not count yet"
+  reviewed performance "$(printf 'src/a.x:1 a retry erases all saved orders\nCategory: data loss')"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a data loss finding")'
+  reviewed performance "$(printf 'src/a.x:1 a refund on retry\nCategory: money')"; says "it does not count yet"
+  reviewed performance "$(printf 'src/a.x:1 the list is sorted twice\nCategory: other')"; no_says "it does not count yet"
+  # review finding 8: a finding without a category counts as serious
+  reviewed performance "src/a.x:1 the list is sorted twice"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a finding without a category")'
 }
 t_look_low() {   # a Decider's yes of low risk counts at once; one that was given with the person there too
   weaker '{"data_risk": "none", "other_risk": "none"}'; ok_alone land ff; says "approved in your name, not by you: R01-testdiff, by decider"; no_says "critical"
@@ -2576,6 +2578,24 @@ t_trust_reviews() {   # a review that is on needs a recorded pass on what lands
   reviewed '.items[0].tags = ["security"]'; ok start R01 security; put "$I" src/a.x later late; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; no "was of other content" gate next
 }
 
+t_followup_review_seen() {   # review finding 6: a yes to leave findings covers the findings it saw, and no later one
+  review() { ok start R01 "$1"; mkdir -p "$S/findings"; printf '%s\n\ntext\n' "$2" > "$S/findings/$1-R01.md"; ok finish R01 "$1" DONE; }
+  kinded refactor 'test -s src/a.x'; edit backlog.json '.items[0].tags = ["security", "performance"]'; put "$I" src/a.x tidier work; ok verify; edit board.json '.feature.gate = "REVIEW"'
+  setting '.runtimes.claude.t3_calls_per_window = 9'; review performance "$(printf 'Verdict: FINDINGS 1\nsorted twice\nCategory: other')"; review security "Verdict: CLEAR"
+  ok decide --by person R01-review q APPROVE "minor"; review security "$(printf 'Verdict: FINDINGS 1\nthe token is logged\nCategory: security')"; at_land
+  no "security: has findings" land ff; no_says "performance: has findings"
+  ok decide --by person R01-review q APPROVE "seen both"; ok land ff
+}
+t_followup_look_folder() {   # review finding 1: the second look starts in an empty folder, not in the project
+  weaker "$RISKY"; printf '%s\n' 'pwd -P > "$R/where"' "printf 'Decision: AGREE\nWhy: x\n'" > "$R/do.1"; relay claude 2 0; says "agrees"
+  checks=$((checks + 1)); grep -q "lbo-look-" "$R/where" || fail "the look should start in an empty folder, not $(cat "$R/where")"
+}
+t_followup_excluded() {   # review finding 2: no Claude session while the person's settings let commands leave the sandbox
+  clis; fresh; ok backlog import "$ITEMS"; echo '{"permissions":{"allow":["Bash"]},"sandbox":{"excludedCommands":["docker *"]}}' > "$T/claude/settings.json"
+  ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true
+  says "sandbox.excludedCommands (docker *)"; says "Remove the list"; checks=$((checks + 1)); [ ! -e "$T/args" ] || fail "a Claude session began with commands outside the sandbox"
+  begins codex 1   # Codex doesn't read Claude's settings
+}
 t_trust_findings() {   # what the review of these rules found: each was a way around one of them
   local answer base
   # a draft cannot say that it landed already

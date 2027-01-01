@@ -60,6 +60,9 @@ pub fn session(argv: &[String]) -> Result<ExitCode, Failure> {
     let Some((program, args)) = argv.split_first() else { return Ok(ExitCode::from(127)) };
     let mut command = Command::new(program);
     command.args(args).process_group(0);
+    if let Some(folder) = std::env::var_os("LBO_SESSION_DIR").filter(|folder| !folder.is_empty()) {
+        command.current_dir(folder).env_remove("LBO_SESSION_DIR");
+    }
     sys::default_signals(&mut command, AS_NEW);
     command.env("LBO_OWNER_PID", std::process::id().to_string());
     // A sandbox may not let the session's commands find it.

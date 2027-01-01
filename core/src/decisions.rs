@@ -58,6 +58,21 @@ pub fn is_separate(yes: &Decision) -> bool {
     yes.is_by_person() || (matches!(yes.by.as_deref(), Some("decider" | "judge")) && yes.file.is_some())
 }
 
+/// The review findings that a yes to `<id>-review` is said to: each open review with a checksum of its file. It covers
+/// those and no finding that comes later.
+pub fn seen_findings(board: &Board) -> Value {
+    let reviews = board.feature.other.get("reviews").and_then(Value::as_object).cloned().unwrap_or_default();
+    let seen: Map<String, Value> = reviews
+        .iter()
+        .filter(|(_, review)| review.get("verdict").and_then(Value::as_str) != Some("pass"))
+        .map(|(name, review)| {
+            let file = review.get("file").and_then(Value::as_str).unwrap_or_default();
+            (name.clone(), Value::from(crate::context::cksum(&std::fs::read(file).unwrap_or_default())))
+        })
+        .collect();
+    Value::Object(seen)
+}
+
 /// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place, and what
 /// they have answered is not decided again.
 fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Result<(), Failure> {
@@ -130,6 +145,9 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     entry.decision = decision.to_string();
     entry.why = Some(why.to_string());
     entry.limit = Some(if limit.is_empty() { "none" } else { limit }.to_string());
+    if id.ends_with("-review") && entry.is_yes() {
+        entry.other.insert("findings".to_string(), seen_findings(&board));
+    }
     refuse_in_their_place(folders, args, &entry)?;
     refuse_for_oneself(args, &entry)?;
     if let Some(check) = args.option("check").filter(|_| entry.is_yes()) {
@@ -222,6 +240,9 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
     entry.file = Some(path.display().to_string());
     if let Some(wrong) = after("If wrong:") {
         entry.other.insert("if_wrong".to_string(), Value::String(wrong));
+    }
+    if id.ends_with("-review") {
+        entry.other.insert("findings".to_string(), seen_findings(board));
     }
     // Without the person lbo says how much is at stake. When it was not asked, that is not little.
     let unknown = args.option("unattended").map(|_| "how much is at stake was not looked at");

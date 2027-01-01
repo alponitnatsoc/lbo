@@ -56,27 +56,24 @@ pub fn stage_of(backlog: &Value) -> Stage {
     }
 }
 
-/// The words of a review finding that make it serious: security, data loss or money.
-const FINDING_WORDS: [(&str, &str); 24] = [
-    ("security", "security"), ("secret", "security"), ("secrets", "security"), ("credential", "security"), ("credentials", "security"), ("password", "security"),
-    ("injection", "security"), ("xss", "security"), ("csrf", "security"), ("authentication", "security"), ("authorization", "security"), ("leak", "security"),
-    ("leaks", "security"), ("corrupt", "data loss"), ("corrupts", "data loss"), ("corruption", "data loss"), ("truncate", "data loss"), ("payment", "money"),
-    ("payments", "money"), ("billing", "money"), ("refund", "money"), ("refunds", "money"), ("invoice", "money"), ("money", "money"),
-];
-const FINDING_PHRASES: [(&str, &str); 7] = [
-    ("data loss", "data loss"), ("lose data", "data loss"), ("loses data", "data loss"), ("lost data", "data loss"), ("deletes data", "data loss"), ("drop table", "data loss"),
-    ("charged twice", "money"),
-];
-
-/// What makes this review finding serious, if anything: security, data loss or money. A security review's findings are
-/// about security by what it looks for.
+/// What makes this review's findings serious, if anything: a finding of the security review, a finding whose
+/// `Category:` line says security, data loss or money, or one without a category (fewer category lines than findings).
 pub fn serious_finding(review: &str, text: &str) -> Option<&'static str> {
     if review == "security" {
         return Some("security");
     }
-    let low = text.to_lowercase();
-    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
-    FINDING_PHRASES.iter().find(|(phrase, _)| low.contains(phrase)).or_else(|| FINDING_WORDS.iter().find(|(word, _)| words.contains(word))).map(|(_, what)| *what)
+    let plain = |line: &str| line.trim().trim_start_matches(['-', '*', ' ']).to_lowercase();
+    let count = text.lines().map(plain).find_map(|line| {
+        let rest = line.strip_prefix("verdict:")?.trim().to_string();
+        let number = rest.strip_prefix("findings").or_else(|| rest.strip_prefix("violations"))?.trim().to_string();
+        Some(number.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1))
+    });
+    let categories: Vec<String> = text.lines().map(plain).filter_map(|line| line.strip_prefix("category:").map(|rest| rest.trim().to_string())).collect();
+    let named = [("security", "security"), ("data", "data loss"), ("money", "money")];
+    if let Some((_, what)) = named.iter().find(|(word, _)| categories.iter().any(|category| category.contains(word))) {
+        return Some(what);
+    }
+    (categories.len() < count.unwrap_or(1).max(1)).then_some("uncategorized")
 }
 
 pub fn folders_of(state: &Path, root: &Path) -> Folders {
@@ -188,7 +185,8 @@ impl Repo<'_> {
         reviews.iter().filter(|(_, seen)| field(seen, "verdict") != "pass").find_map(|(review, seen)| {
             let text = file_text(Path::new(field(seen, "file")));
             let what = serious_finding(review, &text)?;
-            Some(format!("a {what} finding of the {review} review: {}", field(seen, "file")))
+            let what = if what == "uncategorized" { "a finding without a category".to_string() } else { format!("a {what} finding") };
+            Some(format!("{what} of the {review} review: {}", field(seen, "file")))
         })
     }
 
@@ -540,10 +538,11 @@ mod tests {
     #[test]
     fn serious_findings() {
         assert_eq!(serious_finding("security", "anything"), Some("security"));
-        assert_eq!(serious_finding("performance", "a retry can lose data"), Some("data loss"));
-        assert_eq!(serious_finding("conformance", "D3: the Payment total is rounded"), Some("money"));
-        assert_eq!(serious_finding("conformance", "D4: the token leaks into the log"), Some("security"));
-        assert_eq!(serious_finding("performance", "the list is sorted twice; the tokenizer is slow"), None);
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 1\nsrc/a.rs:3 a retry\nCategory: data loss"), Some("data loss"));
+        assert_eq!(serious_finding("conformance", "Verdict: VIOLATIONS 2\n- D3 total\n  Category: money\n- D4 name\n  Category: other"), Some("money"));
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 2\nx\nCategory: other\ny\nCategory: other"), None);
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 2\nx\nCategory: other\ny"), Some("uncategorized"));
+        assert_eq!(serious_finding("performance", "Verdict: FINDINGS 1\nsorted twice"), Some("uncategorized"));
     }
 
     #[test]

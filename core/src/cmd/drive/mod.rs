@@ -90,6 +90,8 @@ struct Driver<'a> {
     here: PathBuf,
     out: &'a mut Out,
     setup: Setup,
+    /// Where the next session starts, when not in the project: a second look starts in an empty folder.
+    session_dir: Option<PathBuf>,
     /// LBO_NOW for what this run starts, once the clock of the tests has been asked.
     now_given: Option<String>,
     known: BTreeMap<String, Known>,
@@ -246,6 +248,18 @@ fn allowed(settings: &[PathBuf], script: &str) -> bool {
 fn claude_permissions(here: &Path) -> Result<(), String> {
     let config = env("CLAUDE_CONFIG_DIR").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"), PathBuf::from);
     let settings = [config.join("settings.json")];
+    // Lists from the person's settings are added to lbo's, and a command they exclude runs outside the sandbox: it could
+    // read what the loop must not.
+    for file in settings.iter().chain([config.join("settings.local.json")].iter()) {
+        let excluded = read_value(file).pointer("/sandbox/excludedCommands").and_then(Value::as_array).filter(|list| !list.is_empty()).cloned();
+        if let Some(list) = excluded {
+            let shown: Vec<String> = list.iter().map(|one| one.as_str().unwrap_or_default().to_string()).collect();
+            return Err(format!(
+                "loop: {} has sandbox.excludedCommands ({}). Those commands would run outside the sandbox in a loop session, where they could read\n  credentials and env files. Remove the list (or move it to a project's own .claude/settings.local.json), then run again",
+                file.display(), shown.join(", ")
+            ));
+        }
+    }
     let missing: Vec<String> = [here.join("lbo.sh"), config.join("skills/lbo/scripts/lbo.sh")]
         .iter()
         .filter(|script| script.exists())
@@ -357,6 +371,7 @@ impl<'a> Driver<'a> {
             here,
             out,
             setup,
+            session_dir: None,
             now_given: None,
             known: BTreeMap::new(),
             runtime: first,
@@ -989,7 +1004,11 @@ impl<'a> Driver<'a> {
                     looks::write_own(&looks::packet_file(&self.setup.state, &id, round), &packet.text);
                     let command = self.look_command(&runtime, &model, &asked, &packet, round);
                     let mut heard = Vec::new();
-                    let rc = self.run_turn(command, &runtime, Some(&mut heard))?;
+                    // Not in the project: nothing of it (its memory, its instructions) loads before the reads are denied.
+                    self.session_dir = Some(looks::empty_folder());
+                    let rc = self.run_turn(command, &runtime, Some(&mut heard));
+                    self.session_dir = None;
+                    let rc = rc?;
                     let heard = String::from_utf8_lossy(&heard).into_owned();
                     if let Some(missing) = looks::not_enough(&heard) {
                         if round == 1 {
@@ -1146,6 +1165,10 @@ impl<'a> Driver<'a> {
         let setup = &self.setup;
         let mut command = turn::this_program(self.ctx, turn::TURN);
         command.env("LBO_HOME", &self.ctx.home).stdin(Stdio::null());
+        match &self.session_dir {
+            Some(folder) => command.env("LBO_SESSION_DIR", folder),
+            None => command.env_remove("LBO_SESSION_DIR"),
+        };
         for name in self.left_out() {
             command.env_remove(name);
         }
