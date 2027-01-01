@@ -21,6 +21,7 @@ mod projects;
 mod deferred;
 mod changes;
 mod recover;
+pub mod review;
 mod show;
 mod state;
 pub mod testdiff;
@@ -82,6 +83,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "decide" => state::decide(ctx, args, out),
         "recover" => recover::run(ctx, args, out),
         "decisions" => show::decisions(ctx, args, out),
+        "review" => review::run(ctx, args, out),
         "impact" => show::impact(ctx, args, out),
         "map" => show::map(ctx, args, out),
         "coverage" => show::coverage(ctx, out),

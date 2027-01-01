@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use crate::cmd::review;
 use crate::cmd::testdiff::is_test_file;
 use crate::landing::{Repo, field};
 use crate::{Failure, git, proof};
@@ -187,7 +188,7 @@ impl Repo<'_> {
         )))
     }
 
-    fn dangers(&self, base: &str, tip: &str) -> Result<Vec<(Danger, String)>, Failure> {
+    pub fn dangers(&self, base: &str, tip: &str) -> Result<Vec<(Danger, String)>, Failure> {
         let args = ["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=AM", base, tip];
         let answer = git::command(&self.root, &args).output().ok().filter(|answer| answer.status.success());
         let Some(answer) = answer else { return Err(Failure::new(1, format!("git could not compare {base} with {tip}"))) };
@@ -227,6 +228,10 @@ impl Repo<'_> {
         let (danger, what) = all.iter().find(|(danger, _)| *danger == Danger::Outside).or(all.first()).cloned()?;
         if danger == Danger::Data && (!is_unattended || self.needed_checks().iter().any(|check| check.data && check.cmd.as_deref() == Some(command))) {
             return None;
+        }
+        let open = if danger == Danger::Outside { review::critical(&self.state, &self.root) } else { Vec::new() };
+        if !open.is_empty() {
+            return Some(format!("no check was run: {what} reaches outside this computer, and critical decisions taken in the person's name are not confirmed yet: {}. The person confirms them with: lbo.sh review", open.join(", ")));
         }
         let id = format!("{}-risk", self.fid);
         // a no names no command: it takes back every yes before it

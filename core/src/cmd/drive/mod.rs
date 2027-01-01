@@ -16,6 +16,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::cmd::review;
+use crate::folders::Folders;
+use crate::model::Decision;
+use crate::{decisions, looks};
 use crate::context::{Ctx, cksum};
 use crate::out::Out;
 use crate::{Failure, cmd, config, git, model, owner, process, rules, runtime, sys};
@@ -193,11 +197,24 @@ const CREDENTIALS: [&str; 17] = [
 /// The permissions of a Codex session, for its `-c`: it writes in its checkout and these folders, and cannot read credentials.
 /// `--sandbox` would make Codex ignore them. One table, since Codex splits a key at its dots.
 fn codex_profile(writable: &[&str]) -> String {
-    let quoted = |text: &str| Value::from(text).to_string(); // a JSON string is one in TOML too
-    let roots: Vec<String> = writable.iter().map(|folder| format!("{}=true", quoted(folder))).collect();
+    let roots: Vec<String> = writable.iter().map(|folder| format!("{}=true", Value::from(*folder))).collect(); // a JSON string is one in TOML too
+    format!("permissions.lbo={{extends=\":workspace\",workspace_roots={{{}}},filesystem={{{}}}}}", roots.join(","), denied())
+}
+
+/// Is a usage window used up? The CLIs round, so 99% can be all of it.
+fn is_full(used: &str) -> bool {
+    used.parse::<f64>().is_ok_and(|used| used >= 99.0)
+}
+
+/// The same for a session that only reads.
+fn read_only_profile() -> String {
+    format!("permissions.lbo={{extends=\":read-only\",filesystem={{{}}}}}", denied())
+}
+
+fn denied() -> String {
     let moved = env("CODEX_HOME").map(|home| format!("{home}/auth.json"));
-    let denied: Vec<String> = CREDENTIALS.iter().map(ToString::to_string).chain(moved).map(|path| format!("{}=\"deny\"", quoted(&path))).collect();
-    format!("permissions.lbo={{extends=\":workspace\",workspace_roots={{{}}},filesystem={{{}}}}}", roots.join(","), denied.join(","))
+    let denied: Vec<String> = CREDENTIALS.iter().map(ToString::to_string).chain(moved).map(|path| format!("{}=\"deny\"", Value::from(path))).collect();
+    denied.join(",")
 }
 
 /// Is there a Bash rule in these settings that matches the script?
@@ -479,6 +496,11 @@ impl<'a> Driver<'a> {
             self.say(format!("loop: {}", shown.join("\n")))?;
         }
         turn::looked_at(&self.setup.state);
+        let folders = Folders { home: self.ctx.home.clone(), ..looks::folders_of(&self.setup.state, &self.ctx.root().unwrap_or_default()) };
+        if let Err(failure) = review::before_the_loop(&folders, self.out) {
+            warn(format!("loop: cannot ask about what was decided in your name: {}", failure.message))?;
+        }
+        check()?;
         self.sessions()
     }
 
@@ -501,9 +523,12 @@ impl<'a> Driver<'a> {
                 continue;
             }
             self.no_other_session()?;
+            if !self.second_looks()? {
+                continue;
+            }
             i += 1;
             let before = self.progress()?;
-            let rc = self.run_turn()?;
+            let rc = self.run_turn(self.session_command(), &self.runtime.clone())?;
             turn::ask(&self.setup.state, &self.here, self.out);
             self.still_read()?;
             match self.loop_status().as_str() {
@@ -513,6 +538,10 @@ impl<'a> Driver<'a> {
                     continue;
                 }
                 _ => {}
+            }
+            if rc == 0 && !looks::waiting(&looks::folders_of(&self.setup.state, Path::new("."))).is_empty() {
+                (self.fails, self.stale) = (0, 0); // it ended for the second look
+                continue;
             }
             if rc != 0 && !self.is_relay() && self.hit_a_limit()? {
                 (self.fails, self.stale) = (0, 0); // the next turn of this loop waits
@@ -776,8 +805,6 @@ impl<'a> Driver<'a> {
         }
         let runtime = self.runtime.clone();
         let Some(figures) = self.usage_of(&runtime)? else { return Ok(false) };
-        // The CLIs round, so 99% can be all of it.
-        let is_full = |used: &str| used.parse::<f64>().is_ok_and(|used| used >= 99.0);
         let (what, used, reset) = if is_full(&figures.week) {
             ("week", &figures.week, &figures.week_reset)
         } else if is_full(&figures.five) {
@@ -928,6 +955,105 @@ impl<'a> Driver<'a> {
         true
     }
 
+    /// Critical approvals that the Decider gave: the top model of the other provider looks at each, in a session of its
+    /// own that changes nothing. It is the driver that asks and records, so no working session can answer for it.
+    /// False when the usage limit ended one: it is asked again after the reset.
+    fn second_looks(&mut self) -> Step<bool> {
+        for asked in looks::waiting(&looks::folders_of(&self.setup.state, Path::new("."))) {
+            let id = asked.id.clone().unwrap_or_default();
+            let mine = asked.other.get("provider").and_then(Value::as_str).unwrap_or(&self.runtime).to_string();
+            let other = if mine == "claude" { "codex" } else { "claude" };
+            let mut order = vec![mine.clone()];
+            if env("LBO_CMD").is_none() && self.can_look(other)? {
+                order.insert(0, other.to_string());
+            }
+            capture(&mut self.lbo(&["diff"]));
+            let mut found = None;
+            for runtime in order {
+                let model = given(&self.setup.settings, &format!("/models/t3/{runtime}")).map(raw).unwrap_or_default();
+                let same = if runtime == mine { ", of the same provider, as no other can work now" } else { "" };
+                self.say(format!("loop: {id} is critical, so {runtime} {model} takes a second look{same}"))?;
+                let _ = fs::remove_file(looks::answer_file(&self.setup.state, &id));
+                let command = self.look_command(&runtime, &model, &asked);
+                let rc = self.run_turn(command, &runtime)?;
+                let root = self.ctx.root().unwrap_or_default();
+                let now = decisions::all(&looks::folders_of(&self.setup.state, &root)).unwrap_or_default();
+                if !decisions::latest(&now, &id).is_some_and(looks::waits_for_look) {
+                    found = Some(format!("{id} was answered meanwhile"));
+                    break;
+                }
+                match looks::record(self.ctx, &self.setup.state, &asked, &runtime, &model) {
+                    Ok(Some(said)) => {
+                        found = Some(said);
+                        break;
+                    }
+                    Ok(None) if rc != 0 && runtime == self.runtime && self.ended_at_limit()? => return Ok(false),
+                    Ok(None) => self.say(format!("loop: {runtime} gave no answer about {id}"))?,
+                    Err(failure) => return fail(1, format!("loop: cannot save the second look at {id}: {}", failure.message)),
+                }
+            }
+            match found {
+                Some(said) => self.say(format!("loop: {said}"))?,
+                None => {
+                    if let Err(failure) = looks::give_up(self.ctx, &self.setup.state, &asked) {
+                        return fail(1, format!("loop: cannot save the question {id}: {}", failure.message));
+                    }
+                    self.say(format!("loop: no model could look at {id}, so it waits for you: lbo decisions open"))?;
+                }
+            }
+            (self.fails, self.stale) = (0, 0);
+        }
+        Ok(true)
+    }
+
+    /// Did this runtime just meet its usage limit? Then the next turn of the loop waits.
+    fn ended_at_limit(&mut self) -> Step<bool> {
+        if !self.is_relay() {
+            return self.hit_a_limit();
+        }
+        let figures = self.usage_of(&self.runtime.clone())?;
+        Ok(figures.is_some_and(|figures| is_full(&figures.five) || is_full(&figures.week)))
+    }
+
+    /// Is this provider there, signed in, and with room for one more question?
+    fn can_look(&mut self, runtime: &str) -> Step<bool> {
+        let auth = runtime::status(runtime, &self.left_out());
+        check()?;
+        if !runtime::ready(auth, self.setup.auth_policy) {
+            return Ok(false);
+        }
+        let Some(figures) = self.usage_of(runtime)? else { return Ok(true) };
+        let has_room = |used: &str| used.parse::<f64>().map_or(true, |used| used < 90.0);
+        Ok(has_room(&figures.five) && has_room(&figures.week))
+    }
+
+    fn look_command(&self, runtime: &str, model: &str, asked: &Decision) -> Vec<String> {
+        let state = &self.setup.state;
+        let file = looks::answer_file(state, asked.id.as_deref().unwrap_or_default()).display().to_string();
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let by_file = looks::question(self.ctx, state, asked, &format!("Write your answer to {file}, and nothing else anywhere."));
+        if let Some(mut command) = turn::words_of("LBO_CMD") {
+            command.push(by_file);
+            return command;
+        }
+        let effort = given(&self.setup.settings, "/models/t3/effort").map(raw).unwrap_or_else(|| "high".to_string());
+        if runtime == "claude" {
+            let home = self.ctx.home.display().to_string();
+            // Nobody can answer a permission question, so it can write the one file that is allowed here, and no other.
+            let only = format!("Edit(/{file})");
+            let mut command = words(&["claude", "-p", &by_file, "--add-dir", &home, "--model", model, "--effort", &effort, "--permission-mode", "default", "--tools", "Read,Grep,Glob,Write", "--allowedTools", &only]);
+            command.extend(self.setup.claude_closed.iter().cloned());
+            command.push(format!("Edit(/{}/**)", self.ctx.root().unwrap_or_default().display()));
+            return command;
+        }
+        // Codex itself writes its last message into the file; its commands can write nothing.
+        let prompt = looks::question(self.ctx, state, asked, "Your last message is the answer.");
+        words(&[
+            "codex", "exec", "-m", model, "-c", &format!("model_reasoning_effort=\"{effort}\""), "-c", "default_permissions=\"lbo\"", "-c", &read_only_profile(),
+            "-c", "shell_environment_policy.ignore_default_excludes=false", "--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false", "-o", &file, &prompt,
+        ])
+    }
+
     /// The command of one session.
     fn session_command(&self) -> Vec<String> {
         let setup = &self.setup;
@@ -966,8 +1092,8 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Runs one session to its end; its exit code.
-    fn run_turn(&mut self) -> Step<i32> {
+    /// Runs one session of this runtime to its end; its exit code.
+    fn run_turn(&mut self, words: Vec<String>, runtime: &str) -> Step<i32> {
         let setup = &self.setup;
         let mut command = turn::this_program(self.ctx, turn::TURN);
         command.env("LBO_HOME", &self.ctx.home).stdin(Stdio::null());
@@ -980,7 +1106,7 @@ impl<'a> Driver<'a> {
         // `claude -p` stops what still runs in the background 10 minutes after its last turn, so a longer check never
         // finished. A session that hangs is stopped by the turn, at the same limit or when `stale` reports it.
         const CEILING: &str = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS";
-        if env("LBO_CMD").is_none() && self.runtime == "claude" && env(CEILING).is_none() {
+        if env("LBO_CMD").is_none() && runtime == "claude" && env(CEILING).is_none() {
             command.env(CEILING, setup.timeout.saturating_mul(1000).to_string());
         }
         for lock in &self.locks {
@@ -988,7 +1114,7 @@ impl<'a> Driver<'a> {
             sys::keep_open(&mut command, lock);
         }
         command.arg(&setup.state).arg(&self.here).arg(setup.timeout.to_string()).arg(&setup.poll);
-        command.args(self.session_command());
+        command.args(words);
         check()?;
         let turn = match command.spawn() {
             Ok(turn) => self.turn.insert(turn),

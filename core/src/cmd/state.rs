@@ -102,7 +102,12 @@ pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
         lock::state(&ctx.home)?;
     }
     let tiers = roles::tiers(&config)?;
-    let code = core(ctx, &project, "finish", &[("tiers", &tiers)], args, out)?;
+    // In a session without the person the code says how much an answer of the Decider's puts at stake, not the Decider.
+    let alone = (word(1), word(2)) == (Some("decider"), Some("DONE")) && owner::unattended(&project.state).is_some();
+    let critical = if alone { Repo::new(ctx, &project)?.why_critical()? } else { None };
+    let mut options = vec![("tiers", tiers.as_str())];
+    options.extend(critical.as_deref().map(|why| ("critical", why)));
+    let code = core(ctx, &project, "finish", &options, args, out)?;
     if full {
         Repo::new(ctx, &project)?.reconcile_checks(out);
     }

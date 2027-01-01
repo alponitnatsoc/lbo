@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value, json};
 
-use crate::Failure;
+use crate::{Failure, looks};
 use crate::args::{Args, file_text};
 use crate::folders::Folders;
 use crate::git::read as git;
@@ -51,10 +51,10 @@ const NOT_FOR_ONESELF: [&str; 5] = ["-checks", "-testdiff", "-red", "-review", "
 /// Where a Decider's yes does not count either.
 const ONLY_THE_PERSON: [&str; 3] = ["-checks", "-red", "-risk"];
 
-/// A yes of somebody other than the one who did the work: the person, or a Decider that ran (its answer comes from its
-/// file). A typed `--by decider` is the orchestrator's own word.
+/// A yes of somebody other than the one who did the work: the person, or a Decider or a second model that ran (their
+/// answers come from their files). A typed `--by decider` is the orchestrator's own word.
 pub fn is_separate(yes: &Decision) -> bool {
-    yes.is_by_person() || (yes.by.as_deref() == Some("decider") && yes.file.is_some())
+    yes.is_by_person() || (matches!(yes.by.as_deref(), Some("decider" | "judge")) && yes.file.is_some())
 }
 
 /// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place, and what
@@ -72,6 +72,16 @@ fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Re
         )));
     }
     let decisions = all(folders)?;
+    if entry.is_yes() && let Some((fid, what)) = looks::judged(id) {
+        if let Some(why) = looks::reserved(&folders.project, fid, what) {
+            return Err(Failure::new(1, format!(
+                "{id} is the person's own yes: {why}. lbo.sh decide {id} \"<question>\" \"ASK: <question>\" \"<why>\", then lbo.sh park \"waits for the person: {id}\", and go on with other work{}", args.way_out()
+            )));
+        }
+        if looks::is_settled(&decisions, id) {
+            return Err(Failure::new(1, format!("two models disagreed about {id} twice, so the safer option holds: no approval. Undo that part (one task), or lbo.sh park \"<reason>\"{}", args.way_out())));
+        }
+    }
     let Some(last) = latest(&decisions, id) else { return Ok(()) };
     if last.waits_for_person() && !entry.waits_for_person() {
         return Err(Failure::new(1, format!("{id} waits for the person's own answer (lbo.sh decisions open); an unattended session cannot give it{}", args.way_out())));
@@ -192,7 +202,7 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
         .ok_or_else(|| Failure::new(1, format!("{} must begin with a Decision: line", path.display())))?;
     let limit = after("Limit:").unwrap_or("none".to_string());
     let is_reason = |line: &&str| {
-        !(line.starts_with("Decision:") || line.starts_with("Limit:") || line.starts_with('#'))
+        !(line.starts_with("Decision:") || line.starts_with("Limit:") || line.starts_with("If wrong:") || line.starts_with('#'))
             && !line.trim().is_empty()
             && !line.trim_end().ends_with(':')
     };
@@ -209,6 +219,16 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
     entry.why = Some(why.to_string());
     entry.limit = Some(limit);
     entry.file = Some(path.display().to_string());
+    if let Some(wrong) = after("If wrong:") {
+        entry.other.insert("if_wrong".to_string(), Value::String(wrong));
+    }
+    if let Some(why) = args.option("critical") {
+        let about = [("level", "critical".to_string()), ("risk", why.to_string()), ("provider", looks::provider(board))];
+        entry.other.extend(about.map(|(name, value)| (name.to_string(), Value::String(value))));
+    }
     refuse_in_their_place(folders, args, &entry)?;
+    if looks::waits_for_look(&entry) {
+        let _ = writeln!(out, "  it is critical ({}), so it does not count yet: a top model looks at it when this session ends", args.option("critical").unwrap_or_default());
+    }
     Ok(entry)
 }

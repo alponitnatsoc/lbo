@@ -39,6 +39,7 @@ mod landing;
 mod ledger;
 mod locate;
 mod lock;
+mod looks;
 mod look;
 mod model;
 mod onboarding;

@@ -13,7 +13,7 @@ const COMMANDS: &str = include_str!("../../text/commands.txt");
 
 const GROUPS: [(&str, &str); 5] = [
     ("Get started", "setup check init doctor version help"),
-    ("See where things stand", "status dash watch report coverage map roles decisions deferred impact projects stale usage"),
+    ("See where things stand", "status dash watch report coverage map roles decisions review deferred impact projects stale usage"),
     ("Change something yourself", "request decide backlog batch try rollback park loop clean"),
     ("The code graph (optional)", "graph g graph-int"),
     ("Orchestration commands used by the skill", "next accept map-seed map-set tasks feature flow start finish handoff recover wt brief ref path exec commit diffcheck testdiff diff verify gate land set-aside close statusline"),

@@ -525,19 +525,21 @@ impl Repo<'_> {
                 if !ok {
                     let lines: Vec<&str> = said.lines().filter(|line| !line.starts_with("WARNING")).collect();
                     return Ok(Some(format!(
-                        "  changed files outside its allowed paths and the project's docs:\n{}  Not needed: one task (\"wt\": \"_int\", \"writes\": these files) that puts them back to git show {}:<path>, or deletes new ones.\n  Needed: ask the person (unattended: the Decider, with the id {fid}-files), then: lbo.sh decide --by person {fid}-files \"<question>\" \"APPROVE\" \"<why>\"",
+                        "  changed files outside its allowed paths and the project's docs:\n{}  Not needed: one task (\"wt\": \"_int\", \"writes\": these files) that puts them back to git show {}:<path>, or deletes new ones.\n  Needed: ask the person (unattended: the Decider, with the id {fid}-files), then: lbo.sh decide --by person {fid}-files \"<question>\" \"APPROVE\" \"<why>\"{look}",
                         indented(&lines.join("\n"), 20),
                         base.get(..9).unwrap_or(&base),
-                        fid = self.fid
+                        fid = self.fid,
+                        look = self.about_look("files")
                     )));
                 }
             }
             let (ok, said) = captured(self.ctx, "testdiff", &["all"]);
             if !ok {
                 return Ok(Some(format!(
-                    "  assertions or tests that existed before were changed or removed:\n{}  Ask the person (unattended: the Decider, with the id {fid}-testdiff), then: lbo.sh decide --by person {fid}-testdiff \"<question>\" \"APPROVE\" \"<why>\"\n  On a no: one task (\"wt\": \"_int\") that restores them",
+                    "  assertions or tests that existed before were changed or removed:\n{}  Ask the person (unattended: the Decider, with the id {fid}-testdiff), then: lbo.sh decide --by person {fid}-testdiff \"<question>\" \"APPROVE\" \"<why>\"\n  On a no: one task (\"wt\": \"_int\") that restores them{look}",
                     indented(&said, 20),
-                    fid = self.fid
+                    fid = self.fid,
+                    look = self.about_look("testdiff")
                 )));
             }
         }
@@ -927,12 +929,13 @@ impl Repo<'_> {
             }
         }
         if let Some(decisions) = self.decisions() {
-            let ids = ["files", "checks", "testdiff"].map(|kind| format!("{}-{kind}", self.fid));
+            let ids = ["files", "checks", "testdiff", "review"].map(|kind| format!("{}-{kind}", self.fid));
             let last: BTreeMap<&str, &Value> = decisions.iter().map(|d| (field(d, "id"), d)).collect();
             for (id, d) in last {
                 if ids.iter().any(|own| own == id) && field(d, "by") != "person" && is_approve(field(d, "decision")) {
                     let value = |name: &str| plain(d.get(name).unwrap_or(&Value::Null));
-                    out.say(format!("approved in your name, not by you: {id}, by {}: {}", value("by"), value("why")));
+                    let confirm = if field(d, "level") == "critical" { ". It is critical: please confirm it, lbo.sh review" } else { "" };
+                    out.say(format!("approved in your name, not by you: {id}, by {}: {}{confirm}", value("by"), value("why")));
                 }
             }
         }

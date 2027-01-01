@@ -7,6 +7,7 @@ use std::process::Stdio;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::looks;
 use crate::cmd::testdiff::is_test_file;
 use crate::decisions;
 use crate::folders::Folders;
@@ -223,7 +224,7 @@ impl Repo<'_> {
         let all: Vec<Decision> = decisions::all(&folders).unwrap_or_default();
         let Some(yes) = decisions::latest(&all, &format!("{}-{what}", self.fid)) else { return false };
         let at = yes.tip.clone().unwrap_or_default();
-        let whose = if what == "review" { decisions::is_separate(yes) } else { yes.is_by_person() };
+        let whose = yes.is_by_person() || (what == "review" && decisions::is_separate(yes) && !looks::waits_for_look(yes) && looks::reserved(&self.state, &self.fid, what).is_none());
         yes.is_yes() && whose && !at.is_empty() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(tip)).is_ok()
     }
 
@@ -342,8 +343,9 @@ impl Repo<'_> {
             return Ok(None);
         }
         Ok(Some(format!(
-            "  reviews that have not passed on this content:{list}\n  Run the review (lbo.sh diff; lbo.sh brief, start, dispatch and finish {fid} <role>; conformance is the architect). Findings: fix them, then review again.\n  A finding that needs no fix: ask the person (unattended: the Decider, with the id {fid}-review), then: lbo.sh decide --by person {fid}-review \"<question>\" \"APPROVE\" \"<why>\"",
-            fid = self.fid
+            "  reviews that have not passed on this content:{list}\n  Run the review (lbo.sh diff; lbo.sh brief, start, dispatch and finish {fid} <role>; conformance is the architect). Findings: fix them, then review again.\n  A finding that needs no fix: ask the person (unattended: the Decider, with the id {fid}-review), then: lbo.sh decide --by person {fid}-review \"<question>\" \"APPROVE\" \"<why>\"{look}",
+            fid = self.fid,
+            look = self.about_look("review")
         )))
     }
 

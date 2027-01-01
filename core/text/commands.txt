@@ -70,6 +70,8 @@
 #   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
 #   lbo.sh decide [--by who] <id> "<question>" "<decision | ASK: question>" "<why>" [limit]   log a decision and why
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
+#   lbo.sh review              what was decided in your name, the riskiest first: keep it, or give another answer
+#   lbo.sh review keep <id>|all | change <id> "<your answer>" | check     check: fails while a critical one is not confirmed
 #   lbo.sh projects             every onboarded project with its loop and backlog status
 #   lbo.sh clean                remove this repo's external worktrees (branches are kept)
 #   lbo.sh roles [item]         which roles run for a requirement, and with which model on Claude Code and Codex

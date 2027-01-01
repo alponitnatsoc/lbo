@@ -13,7 +13,7 @@ use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::model::{self, Decision, text};
 use crate::out::Out;
-use crate::{Failure, content, decisions, git, owner, process};
+use crate::{Failure, content, decisions, git, looks, owner, process};
 
 /// jq's `//`.
 fn given(value: Option<&Value>) -> Option<&Value> {
@@ -83,11 +83,12 @@ impl Work {
     }
 
     /// The tip of the integration branch when the last decision `<feature>-<what>` said APPROVE; empty otherwise. A yes to
-    /// changed tests that only calls itself the Decider's does not count, and in an unattended session neither does one
+    /// changed tests that only calls itself the Decider's or a second model's does not count, and in an unattended session neither does one
     /// that an earlier version let such a session give itself.
     pub fn approved(&self, what: &str) -> Result<String, Failure> {
         let alone = what == "testdiff" && owner::unattended(&self.project.state).is_some();
-        let counts = |yes: &Decision| yes.is_yes() && (what != "testdiff" || !(alone || yes.by.as_deref() == Some("decider")) || decisions::is_separate(yes));
+        let counts = |yes: &Decision| yes.is_yes() && (what != "testdiff" || !(alone || matches!(yes.by.as_deref(), Some("decider" | "judge"))) || decisions::is_separate(yes));
+        let counts = |yes: &Decision| counts(yes) && !looks::waits_for_look(yes) && (yes.is_by_person() || looks::reserved(&self.project.state, &self.id, what).is_none());
         Ok(self.last_decision(what)?.filter(counts).and_then(|decision| decision.tip).unwrap_or_default())
     }
 

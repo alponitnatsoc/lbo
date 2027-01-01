@@ -513,7 +513,7 @@ pub struct Rule {
 
 // ---- decisions.jsonl -----------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Decision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Number>,

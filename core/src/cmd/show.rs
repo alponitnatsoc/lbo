@@ -107,7 +107,10 @@ fn decision_lines(all: &[Value], items: &[Value], want: &str) -> Vec<String> {
             lines.push(format!("{shown}  {title}  {status}{checkpoint}"));
             for d in group {
                 let by = field(d, "by");
-                let who = if by == "person" { "person".to_string() } else { format!("in your name, by {by}") };
+                let mut who = if by == "person" { "person".to_string() } else { format!("in your name, by {by}") };
+                if let Some(judge) = given(d, "judge").filter(|_| by == "judge") {
+                    who = format!("{who} ({})", text(judge));
+                }
                 lines.push(format!(
                     "  {}  {who}  {}\n    Q: {}\n    -> {}{}\n    why: {}{}",
                     when(d), field(d, "id"), field(d, "question"), field(d, "decision"), limit(d), field(d, "why"), detail(d)

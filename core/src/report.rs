@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use crate::Failure;
+use crate::{Failure, looks};
+use crate::cmd::review;
 use crate::folders::Folders;
 use crate::status::{in_your_name, show_missing};
 use crate::model::{self, Backlog, Decision, Item, ItemStatus, shown, text};
@@ -24,6 +25,15 @@ pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
     let decisions = folders.decisions();
     if decisions.is_file() {
         show_decisions(&model::read_lines(&decisions)?, out);
+        let critical = review::critical(&folders.project, &folders.root);
+        if !critical.is_empty() {
+            let _ = writeln!(out, "approved for you, please confirm: {}   (lbo.sh review)", critical.join(" "));
+        }
+        let all: Vec<Decision> = model::read_lines(&decisions)?;
+        let same = all.iter().filter(|one| looks::is_by_judge(one) && one.other.get("same_provider") == Some(&Value::Bool(true))).count();
+        if same > 0 {
+            let _ = writeln!(out, "  {same} second look(s) came from the same provider as the work, as no other could work then");
+        }
     }
 
     let proposals = folders.home.join("skill-proposals.md");
