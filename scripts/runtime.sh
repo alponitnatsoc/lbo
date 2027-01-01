@@ -17,6 +17,7 @@ runtime_probe() {  # deadline, stdout or both, then the status command
       exec @ARGV or exit 127;
     }
     $SIG{ALRM} = sub { kill "KILL", -$pid, $pid; exit 124; };
+    $SIG{$_} = sub { kill "KILL", -$pid, $pid; exit 130; } for qw(INT TERM HUP);
     alarm $seconds;
     while (<$output>) { print; }
     close $output;

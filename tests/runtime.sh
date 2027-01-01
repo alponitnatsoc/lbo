@@ -71,6 +71,12 @@ if grep -Ev '^claude auth status$|^codex login status$' "$RUNTIME_CALLS"; then f
 rc=0
 runtime_probe 1 stdout /bin/sh -c 'sleep 20 & wait' || rc=$?
 [ "$rc" = 124 ] || fail 'a CLI wrapper with children exceeded the probe deadline'
+# Stopping the caller stops the CLI too, not only the deadline.
+( set -m; runtime_probe 20 stdout /bin/sh -c 'echo $$ > "$1"; exec sleep 20' sh "$T/cli" >/dev/null & echo $! > "$T/probe" )
+for _ in $(seq 50); do [ ! -s "$T/cli" ] || break; sleep 0.1; done
+kill -TERM -- "-$(cat "$T/probe")"   # the whole process group, as a terminal or a supervisor does
+for _ in $(seq 50); do kill -0 "$(cat "$T/cli")" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$(cat "$T/cli")" 2>/dev/null || fail 'a stopped probe left the CLI running'
 help=$(cd "$T" && "$SKILL/scripts/loop.sh" --help)
 [[ $help == *'lbo doctor --providers'* ]] || fail 'loop help should explain how to check providers'
 echo 'provider authentication status passed'

@@ -90,4 +90,21 @@ for backup in "$cfg.lbo-bak."*; do
   if cmp -s "$backup" "$T/before-compact"; then found=1; fi
 done
 [ "$found" = 1 ] || fail 'explicit migration did not retain the previous settings'
+# A migrated config keeps its inherited limit when compared with a baseline again.
+printf '%s\n' '{"runtimes":{"claude":{"plan_scale":5}}}' > "$cfg"
+"$L" setup --config-baseline "$defaults" > "$T/out" || fail 'repeated baseline migration failed'
+jq -e '.runtimes.claude | has("max_parallel") | not' "$cfg" >/dev/null || fail 'a migrated config lost its parallel limit'
+# Another LBO_HOME does not rewrite the shared role files by itself.
+cp "$worker" "$T/shared"
+mkdir -p "$T/other"; echo '{"models":{"t2":{"claude":"other-model"}}}' > "$T/other/config.json"
+LBO_HOME=$T/other "$L" _refresh-agents > "$T/out" 2>&1 || fail 'refresh from a second home failed'
+cmp -s "$worker" "$T/shared" || fail 'a second home rewrote the role files'
+# A linked legacy config is left alone and keeps its old meaning; setup goes on.
+rm "$LBO_HOME/.config-overrides" "$cfg"
+echo '{"runtimes":{"claude":{"plan_scale":5}}}' > "$T/linked.json"; cp "$T/linked.json" "$T/linked.before"
+ln -s "$T/linked.json" "$cfg"
+"$L" setup > "$T/out" 2>&1 || fail 'setup failed on a linked config'
+grep -q 'left the linked' "$T/out" || fail 'setup did not say that it left the link'
+[ -L "$cfg" ] && cmp -s "$T/linked.json" "$T/linked.before" || fail 'the linked config changed'
+[ ! -e "$LBO_HOME/.config-overrides" ] || fail 'an unmigrated config was marked as migrated'
 echo 'config-upgrade: ok'

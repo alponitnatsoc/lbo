@@ -876,6 +876,12 @@ root() {   # main checkout root, also with linked worktrees or a separate Git di
     return
   fi
   primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+  # A bare repository has no primary checkout. A folder with a .git file pointing to it stands in for one.
+  if [ "$(git config --file "$common/config" --bool core.bare 2>/dev/null)" = true ]; then
+    [ -e "$(dirname "$common")/.git" ] || die "a bare repository with worktrees has no main checkout, which lbo needs to land work; use a normal clone"
+    dirname "$common"
+    return
+  fi
   if [ -e "$primary/.git" ]; then
     printf '%s\n' "$primary"
     return
@@ -1203,12 +1209,13 @@ write_agents() {  # $1 = claude config dir or "", $2 = codex home or ""
 }
 
 migrate_config() {
-  local baseline=${1:-} backup=$CFG_PATH.lbo-bak compact temp
+  local baseline=${1:-} backup=$CFG_PATH.lbo-bak compact temp legacy=true
+  [ ! -f "$LBO_HOME/.config-overrides" ] || legacy=false
   [ -n "$baseline" ] || [ ! -f "$LBO_HOME/.config-overrides" ] || return 0
   if [ -n "$baseline" ]; then
     [ -f "$baseline" ] || die "the original config template does not exist: $baseline"
     [ ! -L "$CFG_PATH" ] || die "explicit config migration requires a regular file at $CFG_PATH"
-    compact=$(jq -e --slurpfile old "$baseline" "$legacy_parallel"'
+    compact=$(jq -e --slurpfile old "$baseline" --argjson legacy "$legacy" "$legacy_parallel"'
       def delta($base):
         reduce to_entries[] as $entry ({};
           ($entry.key) as $key | $entry.value as $value |
@@ -1217,11 +1224,16 @@ migrate_config() {
             ($value | delta($base[$key])) as $diff | if $diff == {} then . else .[$key] = $diff end
           else .[$key] = $value end);
       if ($old | length) == 1 and ($old[0] | type) == "object" and type == "object"
-      then legacy_parallel | delta($old[0]) else error("both config files must be JSON objects") end' "$CFG_PATH") ||
+      then (if $legacy then legacy_parallel else . end) | delta($old[0]) else error("both config files must be JSON objects") end' "$CFG_PATH") ||
       die "could not compare settings to $baseline"
   fi
   if [ -z "$baseline" ]; then
     compact=$(jq -er "$legacy_parallel"' (. as $before | legacy_parallel | if . == $before then "" else . end)' "$CFG_PATH") || return 1
+  fi
+  # A linked file belongs to whoever keeps it. Without the marker its settings are still read with their old meaning.
+  if [ -z "$baseline" ] && [ -n "$compact" ] && [ -L "$CFG_PATH" ]; then
+    echo "  left the linked $CFG_PATH as it is; to finish the upgrade, add \"max_parallel\": null to each runtime in it that sets no limit"
+    return 0
   fi
   # Preserve existing values and the legacy meaning of omitted parallel caps.
   if ! cmp -s "$CFG_PATH" <(printf '{}\n'); then
@@ -1265,7 +1277,7 @@ agent_file_changed() {
 install_agent_file() {
   local wanted=$1 file=$2 last=$3
   if agent_file_changed "$wanted" "$file" "$last"; then
-    echo "  kept existing $file (differs from the last generated version)"
+    echo "  kept existing $file (differs from the last generated version); to replace it, move it aside and run: lbo setup"
     return 0
   fi
   if ! cmp -s "$wanted" "$file"; then
@@ -1287,7 +1299,7 @@ driver_active() {
 
 refresh_agents() (  # auto | setup; optional original config template
   local mode=$1 baseline=${2:-} rt h ext saved file temp='' key have=0
-  trap '[ -z "$temp" ] || rm -rf "$temp"' EXIT
+  trap '[ -z "${temp:-}" ] || rm -rf "$temp"' EXIT
   if [ "$mode" = auto ]; then
     for rt in claude codex; do
       h=$(homes "$rt"); [ -n "$h" ] || continue
@@ -1313,6 +1325,8 @@ refresh_agents() (  # auto | setup; optional original config template
     saved=$h/.lbo-generated
     case $rt in claude) ext=md ;; codex) ext=toml ;; esac
     [ "$mode" != auto ] || [ "$(cat "$saved/inputs" 2>/dev/null)" != "$key" ] || continue
+    # Role files are shared by every LBO_HOME: by itself, only the one that wrote them refreshes them.
+    [ "$mode" != auto ] || [ ! -f "$saved/home" ] || [ "$(cat "$saved/home")" = "$LBO_HOME" ] || continue
     mkdir -p "$h/agents" "$saved" || return 1
     [ -n "$temp" ] || temp=$(mktemp -d) || return 1
     if [ "$rt" = claude ]; then write_agents "$temp" "" || return 1
@@ -1321,6 +1335,7 @@ refresh_agents() (  # auto | setup; optional original config template
       install_agent_file "$file" "$h/agents/${file##*/}" "$saved/${file##*/}" || return 1
     done
     printf '%s\n' "$key" > "$temp/inputs" && replace_install_file "$temp/inputs" "$saved/inputs" || return 1
+    printf '%s\n' "$LBO_HOME" > "$temp/home" && replace_install_file "$temp/home" "$saved/home" || return 1
     echo "  $rt agents -> $h/agents"
   done
 )
@@ -1497,7 +1512,7 @@ EOF
         for role in $ROLES; do
           f=$h/agents/lbo-$role.$ext
           if agent_file_changed "$src/lbo-$role.$ext" "$f" "$h/.lbo-generated/lbo-$role.$ext"; then
-            echo "kept existing: $f (differs from the generated version)"; bad=1
+            echo "kept existing: $f (differs from the generated version; to replace it, move it aside)"; bad=1
           elif ! cmp -s "$src/lbo-$role.$ext" "$f"; then
             echo "stale or missing: $f"; bad=1
           fi

@@ -164,6 +164,7 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
         [id, "--delegated", why] if !why.trim().is_empty() => (id.to_string(), false, Some(why.to_string())),
         _ => return refuse("usage: lbo.sh accept <draft-id> [--confirmed-replace | --delegated \"<why you may approve it in the person's name>\"]"),
     };
+    crate::onboarding::require_baseline(folders)?;
     let store = Store::open(folders)?;
     let path = folders.draft(&format!("{id}.json"));
     if !path.is_file() {

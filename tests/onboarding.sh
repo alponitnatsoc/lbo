@@ -43,6 +43,9 @@ output '".claude/"'; output '"AGENTS.md"'
 S=$(state_path); jq -e '.survey == "audit" and .instructions == "keep"' "$S/onboarding.json" >/dev/null
 "$L" backlog import '[{"id":"R1","title":"first change","checks":["true"]}]' >/dev/null
 refused "$L" next; output 'chose a baseline audit'
+S=$(state_path); mkdir -p "$S/drafts" "$S/requirements"; echo text > "$S/requirements/R2.md"
+echo '{"item":{"id":"R2","title":"second change"}}' > "$S/drafts/R2.json"
+refused "$L" accept R2; output 'chose a baseline audit'; test ! -e "$S/map.json"
 refused env LBO_LOOP_SESSION=1 "$L" map-seed; output 'chose a baseline audit'
 refused "$L" doctor; output 'baseline-audit-pending'
 refused env LBO_LOOP_SESSION=1 "$L" init --incremental; output "person's terminal"
@@ -65,6 +68,23 @@ S=$(state_path)
 git worktree add -qb variant "$T/linked" >/dev/null
 cd "$T/linked"
 test "$S" = "$(state_path)"
+
+git clone -q --bare "$T/existing" "$T/bare/repo.git"
+git -C "$T/bare/repo.git" worktree add -q "$T/bare/one" main
+cd "$T/bare/one"
+refused "$L" init; output 'bare repository with worktrees has no main checkout'
+git clone -q --bare "$T/existing" "$T/pointer/.bare"; echo 'gitdir: ./.bare' > "$T/pointer/.git"
+git -C "$T/pointer" worktree add -q "$T/pointer/one" main
+cd "$T/pointer/one"
+case $("$L" path) in */projects/pointer-*) ;; *) echo "FAIL expected the state of the folder that holds .bare"; exit 1 ;; esac
+
+mkdir "$T/meta"
+git init -qb main --separate-git-dir="$T/meta/old" "$T/moved"
+cd "$T/moved"
+echo code > app.sh; git add app.sh; git commit -qm work
+old=$LBO_HOME/projects/meta-$(printf %s "$(cd "$T/meta" && pwd -P)" | cksum | cut -d' ' -f1)
+mkdir -p "$old"; echo '{"items":[]}' > "$old/backlog.json"
+"$L" init --incremental > "$T/out"; output "Earlier state: $old"
 
 new_repo legacy
 echo code > small.sh; git add small.sh; git commit -qm work

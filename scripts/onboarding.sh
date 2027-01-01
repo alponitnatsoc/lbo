@@ -49,6 +49,15 @@ project_inventory() {
 show_project_setup() {
   local info=$1 recorded=$s/onboarding.json survey="pending" instructions="pending" paths
   paths=$(jq -c .instruction_paths <<<"$info")
+  # Up to 0.10.1 a submodule or separate Git directory was keyed by the folder above its metadata. Several
+  # checkouts can share that folder, so its state is pointed out and never taken over.
+  local earlier
+  earlier=$(git -C "$r" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && earlier=$(project_path "$(dirname "$earlier")")
+  if [ -n "$earlier" ] && [ "$earlier" != "$s" ] && [ ! -f "$s/backlog.json" ] && [ ! -f "$s/map.json" ] &&
+    { [ -f "$earlier/backlog.json" ] || [ -f "$earlier/map.json" ]; }; then
+    echo "Earlier state: $earlier"
+    echo "  An earlier version kept state there. If it belongs to this checkout, move its files to $s"
+  fi
   if [ -f "$recorded" ]; then
     survey=$(jq -r .survey "$recorded")
     instructions=$(jq -r --argjson paths "$paths" 'if .instruction_paths == $paths then .instructions else "pending" end' "$recorded")

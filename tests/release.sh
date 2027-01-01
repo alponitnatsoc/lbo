@@ -35,7 +35,7 @@ printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [
   tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/controller.sh" "$T/r/tests/driver.sh" \
       "$T/r/tests/onboarding.sh" "$T/r/tests/runtime.sh" "$T/r/tests/config-upgrade.sh" "$T/r/tests/terminal.sh" > "$T/r/tests/writers.sh"
 # HOLD: it waits, and then fails. SWITCH: meanwhile somebody checks out another commit
-{ echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
+{ echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ -d "$FAKE" ] && [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
   echo '[ -z "${SWITCH:-}" ] || git switch -q --detach HEAD~1'; tail -1 "$T/r/tests/smoke.sh"; } > "$T/r/tests/state.sh"
 printf '#!/bin/sh\n' > "$T/r/packaging/build-core.sh"
 printf '#!/bin/sh\necho "files $1" >> "$LOG"\n' > "$T/r/packaging/release-files.sh"

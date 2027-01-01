@@ -7,6 +7,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 - `init` distinguishes a fresh project, an existing codebase and existing LBO state. It lists project agent instructions by path and records your audit and review choices.
 - `doctor --providers` checks CLI installation and authentication. It works outside Git and needs no open agent session.
 - Personal config overrides inherit installed defaults. Legacy files get a backup and generated agents refresh at a safe startup boundary.
+- A submodule or `--separate-git-dir` checkout now keeps its state under its own folder. `init` and `doctor` point out state an earlier version kept elsewhere.
+- Role files that differ from what this version would write are kept; move one aside and run `lbo setup` to replace it.
 - Map refresh is serialized with other state writers. Coverage flags missing requirements, and worktree views use the main checkout's project state.
 
 ### Added
@@ -20,7 +22,8 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 ### Changed
 
 - **What you read in a terminal is laid out for people.** `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions` show names, one state
-  for each line, colours and the width of your window. In a pipe they print the same lines as before, so agents and scripts see no difference.
+  for each line, colours and the width of your window. In a pipe they print the same lines as before, so agents and scripts see no difference,
+  except that `doctor` now also reports the providers and names the project differently.
   `LBO_VIEW=1` gives the layout in a pipe, and `| cat` the plain lines in a terminal.
 - `coverage` has one line for each feature with its name and one state, taken from the backlog, and says how much of each objective is done.
   This is new in a pipe too.
