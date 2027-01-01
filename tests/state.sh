@@ -827,6 +827,16 @@ t_land_keeps_swept() {   # a hook that puts an untracked file into a squash comm
   no "a hook changed files" land squash one; same "mine key" "$(cat CLAUDE.md 2>/dev/null) $(cat .env 2>/dev/null)" "the untracked files after the commit was taken back"
   same "?? CLAUDE.md" "$(git status --porcelain)" "the checkout"; rm .git/hooks/pre-commit; ok land squash one; same "mine key" "$(cat CLAUDE.md) $(cat .env)" "the files after landing"
 }
+t_rollback_keeps_swept() {   # a hook that put untracked files into a squash landing: rolling it back leaves them on disk, also when a rollback was stopped
+  local how at
+  for how in --reset revert; do for at in none undone; do
+    two_tasks; ok backlog project '{"clean_repo":true}'; echo mine > CLAUDE.md; printf '.env\nd ir/\n' >> .git/info/exclude; echo key > .env; mkdir -p "d ir/s"; echo é > "d ir/s/ñ x"
+    hook pre-commit "git add -A; git add -f .env 'd ir'"; ok land squash one; rm .git/hooks/pre-commit; same "" "$(git status --porcelain)" "the checkout after the landing"
+    [ $at = none ] || stops $at rollback R01 ${how#revert}
+    ok rollback R01 ${how#revert}; says "left on disk, untracked"; gone_from src/a.x; is "$S/backlog.json" '.items[0].status == "ROLLED_BACK"'
+    same "mine key é" "$(cat CLAUDE.md .env "d ir/s/ñ x" | tr '\n' ' ' | sed 's/ $//')" "the swept files after rollback $how, stopped at $at"; same "?? CLAUDE.md" "$(git status --porcelain)" "the checkout"
+  done; done
+}
 t_land_refuses() {   # also without a stop: nothing to land, or nowhere to land it; no empty checkpoint is written
   two_tasks; git checkout -q --detach; no "no branch is checked out" land ff; git checkout -q main; git merge -q lbo/R01/integration; ok land ff; says "nothing to land; go on with: lbo.sh gate next"
   is "$S/backlog.json" '.items[0].checkpoint == null'; edit board.json '.feature.gate = "LAND" | .tasks = []'; ok gate next; ok close

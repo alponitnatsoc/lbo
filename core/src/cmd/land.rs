@@ -2,8 +2,8 @@
 //! pushes. Git holds the plan (the tag) before the branch moves, and the backlog has the checkpoint before anything is
 //! removed, so a stopped `land` can be repeated.
 //!
-//! One rule for a squash that git or a hook refuses: a file that the landing did not bring is never deleted from disk,
-//! also when a hook put it into the commit.
+//! One rule for a squash that git or a hook refuses, and for `rollback`: a file that the landing did not bring is never
+//! deleted from disk, also when a hook put it into the commit.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -58,13 +58,13 @@ fn all_landed(repo: &Repo, after: &str, more: &str) -> Result<(), Failure> {
 }
 
 /// The names a git command lists with -z.
-fn names(repo: &Repo, args: &[&str]) -> Vec<Vec<u8>> {
+pub(super) fn names(repo: &Repo, args: &[&str]) -> Vec<Vec<u8>> {
     let answer = repo.git(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
     nul_names(&answer.map(|answer| answer.stdout).unwrap_or_default())
 }
 
 /// Of the files that `diff` lists as added, those that the integration commit does not have: a hook put them there.
-fn swept(repo: &Repo, diff: &[&str], tip: &str) -> Vec<Vec<u8>> {
+pub(super) fn swept(repo: &Repo, diff: &[&str], tip: &str) -> Vec<Vec<u8>> {
     let mut args = vec!["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z"];
     args.extend(diff);
     let mut added = names(repo, &args);

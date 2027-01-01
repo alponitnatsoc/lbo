@@ -3,12 +3,15 @@
 //! --done is for the person: it only records an undo that lbo cannot prove, and is refused when all of the landing is
 //! still there.
 
-use std::process::ExitCode;
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::process::{ExitCode, Stdio};
 
 use serde_json::Value;
 
 use crate::context::Ctx;
-use crate::landing::{Repo, array, field, plain, shown, stop_at, strings};
+use crate::landing::{Repo, array, fed, field, nul_list, plain, shown, stop_at, strings};
 use crate::out::Out;
 use crate::{Failure, front, git, owner};
 
@@ -19,6 +22,48 @@ fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
 /// Takes back what a revert staged.
 fn reset(repo: &Repo) -> Result<(), Failure> {
     shown(&mut repo.git(&["reset", "-q", "--merge"]))
+}
+
+/// The files that a hook put into the squash commit of `id`: added by before..after, and not in the integration branch
+/// that landed (the tag lbo/<id> names it). Undoing the landing leaves them on disk, untracked, as they were before it.
+fn swept_in(repo: &Repo, id: &str, before: &str, after: &str) -> Vec<Vec<u8>> {
+    let tip = repo.landed_tip(id);
+    if tip.is_empty() || tip.contains('\n') || tip == after || repo.rev(&format!("refs/tags/lbo/{id}^{{commit}}")).as_deref() != Some(after) {
+        return Vec::new();
+    }
+    super::land::swept(repo, &[before, after], &tip)
+}
+
+/// The checkout has changes that stop the rollback. Untracked files that a hook had put into the landing do not: an
+/// earlier run that was stopped left them there.
+fn changed(repo: &Repo, swept: &[Vec<u8>]) -> Result<bool, Failure> {
+    if swept.is_empty() {
+        return Ok(!git::run(&repo.root, &["status", "--porcelain"])?.is_empty());
+    }
+    if !git::run(&repo.root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+        return Ok(true);
+    }
+    let swept: BTreeSet<&Vec<u8>> = swept.iter().collect();
+    Ok(super::land::names(repo, &["ls-files", "-z", "--others", "--exclude-standard"]).iter().any(|file| !swept.contains(file)))
+}
+
+/// Puts back on disk, untracked, the swept files that the undo removed; a file that is there, or tracked, is left alone.
+fn put_back(repo: &Repo, swept: &[Vec<u8>], after: &str, out: &mut Out) {
+    if swept.is_empty() {
+        return;
+    }
+    let tracked: BTreeSet<Vec<u8>> = super::land::names(repo, &["ls-files", "-z"]).into_iter().collect();
+    let gone: Vec<&Vec<u8>> = swept.iter().filter(|file| !tracked.contains(*file) && repo.root.join(OsStr::from_bytes(file)).symlink_metadata().is_err()).collect();
+    let listed = swept.iter().map(|file| String::from_utf8_lossy(file).into_owned()).collect::<Vec<_>>().join(", ");
+    if !gone.is_empty() {
+        let mut command = repo.git(&["--literal-pathspecs", "restore", "-q", &format!("--source={after}"), "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+        command.stderr(Stdio::inherit());
+        if !fed(&mut command, &nul_list(&gone), false).is_some_and(|answer| answer.status.success()) {
+            out.say(format!("a hook had put files into the landing, and git could not put them back on disk: {listed}. They are in git show {after}"));
+            return;
+        }
+    }
+    out.say(format!("left on disk, untracked, as a hook had put them into the landing: {listed}"));
 }
 
 pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
@@ -56,6 +101,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     if git::run(&repo.root, &["rev-parse", "--abbrev-ref", "HEAD"])? != branch {
         return die(format!("check out {branch} first; {id} landed there"));
     }
+    let swept = swept_in(&repo, id, &before, &after);
     let mut mid = String::new();
     for name in ["REVERT_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "sequencer", "rebase-merge", "rebase-apply"] {
         let path = git::run(&repo.root, &["rev-parse", "--path-format=absolute", "--git-path", name])?;
@@ -69,7 +115,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
         how = "staged".to_string();
     } else if !mid.is_empty() {
         return die("git is in the middle of a revert, merge or rebase in the checkout; finish or abort it (see: git status), then run this again");
-    } else if !git::run(&repo.root, &["status", "--porcelain"])?.is_empty() {
+    } else if changed(&repo, &swept)? {
         return die("the checkout has uncommitted changes; rollback refuses to touch it");
     } else if !repo.holds(&after, "HEAD") {
         how = "revert".to_string(); // tried, but only to see whether anything is left of it
@@ -141,6 +187,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
             }
         }
     }
+    put_back(&repo, &swept, &after, out);
     stop_at("undone");
     repo.no_longer_deferred(|record| field(record, "req") == id, &format!("{id} was rolled back"))?;
     let mut text = String::new();
