@@ -208,7 +208,8 @@ done
 # The reader of its output leaves (`lbo-loop | head`): the run ends, and the board no longer says that nobody is there.
 printf '#!/bin/sh\nsleep 1\n"$L" loop "done" x >/dev/null\n' > "$T/session"; "$L" loop run >/dev/null; mkfifo "$T/reader"
 (exec 3< "$T/reader"; exec sleep 0.3) &
-rc=0; "$LOOP" claude 1 > "$T/reader" 2>/dev/null || rc=$?
+# A CI runner may start its jobs with SIGPIPE ignored, which bash cannot take back; a terminal does not.
+rc=0; perl -e '$SIG{PIPE} = "DEFAULT"; exec @ARGV' bash "$LOOP" claude 1 > "$T/reader" 2>/dev/null || rc=$?
 [ "$rc" = 141 ] && [ ! -e "$S/logs/loop-driver" ] && [ "$(jq -r .loop.mode "$S/board.json")" = interactive ] || fail "the reader left: exit $rc, mode $(jq -r .loop.mode "$S/board.json"), $(ls "$S/logs")"
 "$L" loop run >/dev/null
 
