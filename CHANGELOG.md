@@ -41,6 +41,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - Variables named like a key, a secret or a token no longer reach the commands of a Codex loop session.
 - With `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or a cloud-provider variable set, `lbo-loop` says so and keeps it from its sessions, so they run on your
   subscription. `--allow-alternative-auth` passes it on.
+- lbo finds by itself what a change or a check can do that cannot be taken back. Dropping or migrating data needs a passing data check or your own yes;
+  deploying, publishing or pushing needs your own yes. Before, this depended on what the draft said.
 
 ## [0.12.0] - 2027-01-01
 

@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, RandomState};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -17,8 +17,10 @@ use serde_json::{Map, Value};
 
 use crate::check_lines::{Diffcheck, diffcheck};
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
+use crate::landing::Repo;
 use crate::model::{self, text};
 use crate::out::Out;
+use crate::rules::in_session;
 use crate::time::Seconds;
 use crate::{Failure, content, git, process, sys, unset};
 
@@ -289,6 +291,10 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     let state = &project.state;
     let board: Value = model::read(&project.board())?;
     let requirement = board.pointer("/feature/id").and_then(Value::as_str).unwrap_or_default();
+    // A person who types it in a terminal has decided it.
+    if (in_session() || !std::io::stdout().is_terminal()) && let Some(refused) = Repo::new(ctx, &project)?.refused_command(request.command, in_session()) {
+        return Err(Failure::new(1, refused));
+    }
     let mut name = plain_name(request.name.as_bytes());
     if !requirement.is_empty()
         && let Some(short) = name.strip_prefix(&format!("{requirement}-"))

@@ -98,6 +98,10 @@ that tests the change, and for a check that has failed on this content: that als
 a narrower test, which can then be named as a proof. A data risk you find while building: `lbo.sh backlog set <id>` with `checks`, `data_risk` and
 `data_checks`; those checks then have to pass before this landing. Not sure: ask; unattended: run it, or park the item and go on with others.
 
+lbo also looks itself, at what the change adds and at the commands it is asked to run. A change that drops or migrates data lands with a passing
+data check, or with the person's own yes (`<id>-risk`). One that deploys, publishes or pushes needs that yes; so does a check that does it, for exactly
+that command. Unattended: park.
+
 The graph alone never picks the tests: an empty `tests` or `affected` result proves nothing. Search the tests for the names too.
 
 **Batch verification.** Run `lbo.sh batch` after closing, or when a dependency waits. It runs each listed command once in a detached worktree at HEAD and reconciles the proven checks with their landings. A failed check keeps its log and worktree. Unrelated acceptance lines stay open. `lbo.sh deferred` lists what landings left for later and prints the commands; `status`, `report` and `next` show it too, until each check has

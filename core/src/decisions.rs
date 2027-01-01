@@ -45,9 +45,11 @@ fn line_named(backlog: &Backlog, id: &str) -> Option<String> {
     })
 }
 
-/// What nobody may approve for their own work: a failed check, a changed test, a check that never failed on the old code, and
-/// a review that did not pass.
-const NOT_FOR_ONESELF: [&str; 4] = ["-checks", "-testdiff", "-red", "-review"];
+/// What nobody may approve for their own work: a failed check, a changed test, a check that never failed on the old code, a
+/// review that did not pass, and what cannot be taken back.
+const NOT_FOR_ONESELF: [&str; 5] = ["-checks", "-testdiff", "-red", "-review", "-risk"];
+/// Where a Decider's yes does not count either.
+const ONLY_THE_PERSON: [&str; 3] = ["-checks", "-red", "-risk"];
 
 /// A yes of somebody other than the one who did the work: the person, or a Decider that ran (its answer comes from its
 /// file). A typed `--by decider` is the orchestrator's own word.
@@ -91,6 +93,8 @@ fn refuse_for_oneself(args: &Args, entry: &Decision) -> Result<(), Failure> {
     }
     let way = if id.ends_with("-checks") {
         "Nobody but the person can approve a failed check: fix it (Diagnostician, then a fix task), or: lbo.sh park \"<reason>\"".to_string()
+    } else if ONLY_THE_PERSON.iter().any(|end| id.ends_with(end)) {
+        "Only the person's own yes counts here: lbo.sh park \"<reason>\", and go on with other work".to_string()
     } else {
         format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh brief {id} decider, lbo.sh start {id} decider, dispatch, lbo.sh finish {id} decider DONE, which records its answer")
     };
@@ -135,7 +139,7 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     })) {
         entry.other.insert("criterion".to_string(), json!(line));
     }
-    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff", "-red", "-review"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
+    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff", "-red", "-review", "-risk"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
     if entry.is_by_person() && !entry.is_yes() && !entry.waits_for_person() && needs_a_yes {
         settled.push_str("  counts as a no: a yes begins with APPROVE\n");
     }

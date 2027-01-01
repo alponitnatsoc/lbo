@@ -25,6 +25,7 @@ mod cmd;
 mod config;
 mod context;
 mod content;
+mod danger;
 mod decisions;
 mod driver;
 mod exec;

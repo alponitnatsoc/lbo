@@ -75,6 +75,11 @@ the change. A check that protects data, proves an acceptance line, or has failed
 this content runs before landing. Record what data could be lost in `data_risk` and
 name the checks that exercise it on fake data in `data_checks`.
 
+lbo also looks for this itself, whatever the draft says. A change that adds `DROP TABLE`, a migration and the like lands only
+with a passing data check or your own yes: `lbo decide --by person <id>-risk "<question>" APPROVE "<why>"`. A change that
+deploys, publishes or pushes needs that yes. So does a check that does it: add `--check "<exact command>"`. It reads known
+commands and statements, so a script that hides them in another program is not found.
+
 An acceptance entry has `text`, `proof` (an exact listed check or `person`), and
 `control` (where it starts, or `none`). For personal confirmation use
 `lbo decide --by person <id>-line-<number> "<question>" APPROVE "<why>"`.

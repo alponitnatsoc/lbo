@@ -1848,6 +1848,27 @@ printf "%s\\n" "$1 key=[$ANTHROPIC_API_KEY] codex=[$CODEX_API_KEY]" >> "$T_SEEN/
 }
 says_args() { checks=$((checks + 1)); grep -qF -- "$1" "$T/args" || { cp "$T/args" "$T/out"; fail "the session should be told: $1"; }; }
 no_says_in() { checks=$((checks + 1)); ! grep -qF -- "$2" "$1" || fail "$1 should not have: $2"; }
+t_danger_diff() {   # what can lose data or deploys is found in the change, whatever the draft says, in every way of landing
+  local how
+  for how in ff squash manual; do
+    proving; way $how; put "$I" src/a.x "DROP TABLE users;" drop; ok exec check-1 "$CHECK"; no "src/a.x:1: drop table" "${LAND[@]}"; says "data_checks"
+    ok decide R01-risk "may it?" "APPROVE" "orchestrator"; no "src/a.x:1: drop table" "${LAND[@]}"   # nobody else's yes
+    ok decide --by person R01-risk "may it?" "APPROVE" "the table is empty"; ok "${LAND[@]}"
+  done
+  proving; put "$I" src/a.x "DROP TABLE users;" drop; ok exec check-1 "$CHECK"   # a check on fake data, which then has to pass
+  ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; ok land ff
+  proving; put "$I" src/a.x "  run: npm publish" deploy; ok exec check-1 "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; no "src/a.x:1: npm publish" land ff; says "Only the person"
+  ok decide --by person R01-risk "may it?" "APPROVE" "yes"; put "$I" src/a.x "  run: cargo publish" other; ok exec check-1 "$CHECK"; no "src/a.x:1: cargo publish" land ff   # the yes was to other content
+  proving; export LBO_LOOP_SESSION=1; no "Only the person's own yes counts" decide R01-risk "may it?" "APPROVE" "x"; unset LBO_LOOP_SESSION
+}
+t_danger_command() {   # a check that deploys runs only with the person's yes to exactly that command; one that can lose data too, when nobody is there
+  proving; mkdir -p "$T/fake"; printf '#!/bin/sh\necho "$0 $*" >> "%s/called"\n' "$T" | tee "$T/fake/kubectl" > "$T/fake/dropdb"; chmod +x "$T"/fake/*; local PATH="$T/fake:$PATH"
+  no "kubectl apply reaches outside" exec deploy "kubectl apply -f x"; gone_from "$T/called"; ok exec deploy "kubectl get pods"; rm "$T/called"
+  ok decide --by person --check "kubectl apply -f x" R01-risk "may it?" "APPROVE" "the test cluster"; ok exec deploy "kubectl apply -f x"; no "reaches outside" exec deploy "kubectl apply -f y"
+  ok decide --by person --check "kubectl apply -f x" R01-risk "may it?" "no" "not any more"; no "reaches outside" exec deploy "kubectl apply -f x"
+  rm "$T/called"; ok exec data "dropdb test"; rm "$T/called"; export LBO_LOOP_SESSION=1; no "dropdb can lose data" exec data "dropdb test"; gone_from "$T/called"
+  unset LBO_LOOP_SESSION; ok backlog set R01 '{"checks":["dropdb test"],"data_risk":"all","data_checks":["dropdb test"]}'; export LBO_LOOP_SESSION=1; ok exec data "dropdb test"; unset LBO_LOOP_SESSION
+}
 t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
   local x
   for x in "diffcheck R01: only \`touch $T/ran\`; touch $T/ran" "$L diffcheck R01: \$(touch $T/ran) & nothing else" "diffcheck: a | touch $T/ran"; do

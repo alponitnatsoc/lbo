@@ -50,6 +50,7 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 | Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
 | A `DONE` task that is not merged | Leaving it out, when no acceptance criterion needs its work or it is there in another form |
 | No check fails without the change (`<id>-red`) | Nothing: add a test that fails on the old code, or park |
+| The change loses data without a data check, or deploys, publishes or pushes (`<id>-risk`) | Nothing: add the data check, or park |
 | A review finding (`<id>-review`) | Leaving it, when the finding has no path to harm in this change |
 | A failed check (`<id>-checks`) | Nothing: no model approves a failed check. Fix it or park |
 | A cause found in the product | A fix task now, or a request for later |

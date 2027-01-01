@@ -218,7 +218,7 @@ impl Repo<'_> {
     }
 
     /// The last yes `<id>-<what>` of the person, or a Decider where theirs counts, when what they said it to is still the content.
-    fn approved_now(&self, what: &str, tip: &str) -> bool {
+    pub fn approved_now(&self, what: &str, tip: &str) -> bool {
         let folders = Folders { home: PathBuf::new(), project: self.state.clone(), lane: self.state.clone(), root: self.root.clone() };
         let all: Vec<Decision> = decisions::all(&folders).unwrap_or_default();
         let Some(yes) = decisions::latest(&all, &format!("{}-{what}", self.fid)) else { return false };
