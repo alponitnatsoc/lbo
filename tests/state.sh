@@ -119,14 +119,14 @@ kills() {
   local c d want done_first=0
   for c in "$@"; do
     "k_$c"; ok "${CMD[@]}"; want=$(picture)
-    for d in 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
+    for d in 0 0.002 0.005 0.01 0.03 0.05 0.07 0.09 0.12 0.16 0.22; do
       "k_$c"; set -m; "$L" "${CMD[@]}" > "$T/out" 2>&1 & pid=$!; set +m
       sleep "$d"; if kill -9 -- "-$pid" 2>/dev/null; then :; else done_first=$((done_first + 1)); fi; wait "$pid" 2>/dev/null || true
       "$L" "${CMD[@]}" > "$T/out" 2>&1 || true
       same "$want" "$(picture)" "$c killed after ${d}s, then run again"; clean_up_left "$c killed after ${d}s"
     done
   done
-  [ "$done_first" -lt $(($# * 8)) ] || fail "no command was killed in time"
+  [ "$done_first" -lt $(($# * 11)) ] || fail "no command was killed in time"
 }
 t_dead_lock() {   # what a killed command, also one of 0.8.1, leaves does not stop the next one
   working; sleep 0 & local gone=$!; wait
