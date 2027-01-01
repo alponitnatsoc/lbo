@@ -112,19 +112,25 @@ fn claude_settings(ctx: &Ctx, home: &Path, out: &mut Out) -> Result<(), Failure>
     fs::copy(&file, &backup).map_err(failed)?;
     let content = fs::read(&backup).map_err(failed)?;
     let statusline = format!("{}/scripts/lbo.sh statusline", ctx.skill_dir.display());
-    let changed = if content.iter().all(u8::is_ascii_whitespace) {
-        Some(String::new())
+    // An empty file says nothing, as `{}` does.
+    let read: Result<Json, String> = if content.iter().all(u8::is_ascii_whitespace) {
+        Ok(Json::Object(Vec::new()))
     } else {
-        let read: Result<Json, _> = serde_json::from_slice(&content);
-        let read = read.map_err(|e| eprintln!("{}: {e}", backup.display())).ok();
-        let new = read.and_then(|settings| with_lbo(settings, &ctx.home.to_string_lossy(), statusline));
-        new.map(|new| format!("{}\n", serde_json::to_string_pretty(&new).unwrap_or_default()))
+        serde_json::from_slice(&content).map_err(|e| e.to_string())
     };
-    // As the shell's `jq ... > settings.json`: what cannot be read leaves the file empty, and the backup has it.
-    fs::write(&file, changed.as_deref().unwrap_or_default()).map_err(failed)?;
-    if changed.is_some() {
-        out.say(format!("  updated {} (backup: settings.json.lbo-bak)", file.display()));
-    }
+    let new = read.and_then(|settings| {
+        with_lbo(settings, &ctx.home.to_string_lossy(), statusline).ok_or_else(|| "permissions is not in the expected form".to_string())
+    });
+    // The shell's `jq ... > settings.json` emptied a file it could not read; the person's settings stay as they are.
+    let new = match new {
+        Ok(new) => new,
+        Err(why) => {
+            out.say(format!("  left {} as it is: {why}; add {} to permissions.additionalDirectories by hand", file.display(), ctx.home.display()));
+            return Ok(());
+        }
+    };
+    fs::write(&file, format!("{}\n", serde_json::to_string_pretty(&new).unwrap_or_default())).map_err(failed)?;
+    out.say(format!("  updated {} (backup: settings.json.lbo-bak)", file.display()));
     Ok(())
 }
 
