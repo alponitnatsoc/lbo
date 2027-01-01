@@ -19,6 +19,8 @@ In place of a goal the argument may be:
 - `map <objectives or document>`: record the product's top-level objectives and existing features.
 - `next [id]`: start the next backlog item, or the one named. `resume`: continue the active one.
 - `run <role> [item]`: run one role as a single step (for example `run validator`, `run security R07`).
+- `review`: what was decided in the user's name. Print `lbo.sh review`, ask about one decision at a time, and record their answer with
+  `lbo.sh review keep <id>` or `change <id> "<their words>"`. Never answer for them.
 - `status`, `report`, `projects`, `coverage`, `roles [item]`, `gate`, `deferred`, `stale`, `watch`, `usage codex`,
   `usage <pct>`, `version`: run that `lbo.sh` command, print it, stop. `dash` and `help` are for the user's
   terminal (`lbo dash`, `lbo help`): point them there instead of running them.

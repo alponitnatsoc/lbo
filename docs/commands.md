@@ -54,6 +54,7 @@ Both must be used inside the project's repository. You can use the terminal whil
 | See what is done and what is left | terminal: `lbo status`, `lbo coverage` |
 | Know whether something waits for you | terminal: `lbo decisions open` |
 | Answer it | terminal: `lbo decide --by person ...`, or tell the agent |
+| See what was decided in your name, and keep or change it | terminal: `lbo review`, or agent: `/lbo review` |
 | Undo something that landed | terminal: `lbo rollback <id>` |
 | Try the version from before it | terminal: `lbo try <id> --before` |
 | Let it work alone | terminal: `lbo-loop claude --unattended` |
@@ -89,6 +90,7 @@ In Claude Code type `/lbo`, in Codex `$lbo`. The examples use `/lbo`.
 | `/lbo plan <file or list>` | Brings an existing list of requirements into the backlog, without starting any |
 | `/lbo map <objectives or file>` | Records what the product is for and what it already does. Later requests are checked against that |
 | `/lbo run <role> [id]` | Runs one role as a single step, for example `/lbo run security R07` |
+| `/lbo review` | Asks you about what an unattended run decided in your name, one at a time |
 | `/lbo status`, `report`, `coverage`, `roles`, `gate`, `deferred`, `stale`, `watch`, `usage` | Prints what the command of the same name says in the terminal |
 
 Example, from a wish to finished code:
@@ -281,6 +283,29 @@ What was decided and why, first the questions that wait for you. It says whether
 ```bash
 lbo decisions open     # only what waits for you
 lbo decisions R19      # one requirement
+```
+
+### `review`
+
+What an unattended run decided in your name and you have not confirmed, in plain words: what was chosen, why, and what comes of it if it was
+wrong. The critical ones come first, one at a time; those of low risk are one list. In a terminal it asks: Enter keeps the decision, `s` leaves it
+for later, and anything else you type is another answer.
+
+- **Keep** records it as yours, for exactly what was approved. You are not asked again.
+- **Another answer** becomes a request like any other, which the next work checks and may ask you about. Nothing is undone at once. The request
+  names what was built on the old choice since, to test again. For a risk to data or security, lbo also prints the command that takes it back now.
+- **Later** changes nothing. While a critical decision is not confirmed, lbo runs no command that deploys, publishes or pushes.
+
+`lbo-loop` asks the same in its terminal before it starts work, and goes on after 60 seconds without an answer. No session of a loop can
+confirm for you. `review check` ends with 1 while a critical decision is not confirmed, for a release script of yours.
+
+**When:** after an unattended run, and before you publish what it built.
+
+```bash
+lbo review                                   # asks, in a terminal
+lbo review keep all                          # the ones of low risk
+lbo review keep R19-testdiff
+lbo review change R19-testdiff "Keep that test, and number the invoices per year"
 ```
 
 ### `deferred`

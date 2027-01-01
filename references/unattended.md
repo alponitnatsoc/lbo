@@ -42,6 +42,12 @@ Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R
 `R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, and `R18-files` and `R18-review` when `land` names them: for changed tests and review findings only the Decider's own answer counts, never yours. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
 
+**Critical approvals.** When the Decider's `finish` says that a yes to `-testdiff`, `-files` or `-review` is critical (lbo decides it: a risk of the
+requirement, lost data, access, money, private data), it does not count yet. Write the handoffs and end the session, without `park` or `halt`:
+`loop.sh` asks a top model, of the other provider when it can work, and the next session goes on. When that model does not agree, fix what
+it names, or ask the Decider once more with evidence against it in the question file. After a second no the safer option holds: undo
+that part, or park. An approval that the requirement keeps for the person is an `ASK:` from the start.
+
 | Decision point | What the Decider may approve |
 |---|---|
 | `add`: the draft of a bug, or of something that came up in testing | Accepting it with its placement (`lbo.sh accept <id> --delegated "<why>"`), when cause and effect are clear, both risks are `none` and every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |
@@ -103,7 +109,8 @@ counts them.
 
 `lbo.sh report` lists the finished requirements with their checkpoints, the parked ones with
 their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
-skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
+skill proposals waiting. `lbo.sh review` asks them about each decision taken in their name, the riskiest first; nothing is published while a
+critical one is not confirmed, and only they confirm. `lbo.sh decisions` gives each decision in plain words: the question,
 what was chosen, why, and where the detail is. What was approved in their name is marked as such, and checks that were
 deferred and have not passed are listed first. The person answers a waiting question with
 `lbo.sh decide --by person <id> ...`; then `lbo.sh backlog requeue <item>` lets its

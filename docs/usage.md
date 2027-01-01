@@ -10,6 +10,7 @@ Ask for something in the agent, look at it in the terminal. Every command, with 
 | `/lbo next`: it is built, checked and landed. It asks when it needs you | The same |
 | `lbo dash` or `lbo status`: how far it is | In your terminal, also while the agent works |
 | `lbo decisions open`: what waits for your answer | In your terminal |
+| `lbo review`: what an unattended run decided in your name, for you to keep or change | In your terminal |
 | `/lbo resume`: go on in a new session | In the agent |
 
 In a terminal the output is laid out to be read, as wide as your window. In a pipe or a file it is the plain text that agents

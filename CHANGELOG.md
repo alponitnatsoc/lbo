@@ -12,6 +12,13 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   tests, and the requirement lands only when one fails there. The Analyst states it. An unattended run counts an item without one as `behavior`;
   with you present lbo only warns, and the three rules marked with * below do not apply to it.
 
+- **Approvals by risk.** In an unattended run lbo itself tells a critical approval from one of low risk: by the requirement's risks, and by what the
+  change touches (data, access, money, private data). The Decider's yes to a critical one counts after a top model has agreed, in a session of its own
+  that changes nothing: of the other provider when it can work, else of the same one, and `report` says so. When the two disagree twice, it is not approved.
+- **`lbo review`:** what was decided in your name, in plain words and the riskiest first, for you to keep or to change. `lbo-loop` asks the same
+  before it starts work. lbo deploys, publishes and pushes nothing while a critical one is not confirmed.
+- **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
+
 ### Changed
 
 - A failed check needs your own yes. The Decider's or the orchestrator's no longer counts.
