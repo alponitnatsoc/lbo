@@ -201,13 +201,14 @@ fn unlock(folder: &Path) {
     }
 }
 
-/// Whether somebody still works in one of lbo's worktrees: a running task in its own, or a running step, in any.
+/// Whether a running task works in this worktree: then it is left as it is.
+fn is_used(board: &Value, name: &str) -> bool {
+    crate::landing::array(board, "tasks").iter().any(|task| crate::landing::field(task, "status") == "IN_PROGRESS" && crate::landing::task_worktree(task) == name)
+}
+
+/// Whether somebody still works in the worktree that the session would start in: a task there, or a step.
 pub fn is_in_use(board: &Value, state: &Path) -> bool {
-    let has = |name: &str| state.join("wt").join(name).join(".git").exists();
-    let any = || fs::read_dir(state.join("wt")).into_iter().flatten().flatten().any(|folder| folder.path().join(".git").exists());
-    let runs = |task: &&Value| crate::landing::field(task, "status") == "IN_PROGRESS";
-    let mut tasks = crate::landing::array(board, "tasks").iter().filter(runs);
-    tasks.any(|task| has(crate::landing::task_worktree(task)) || has("_int")) || (!crate::landing::array(board, "steps").is_empty() && any())
+    state.join("wt/_int/.git").exists() && (is_used(board, "_int") || !crate::landing::array(board, "steps").is_empty())
 }
 
 /// What the driver does before each Claude session, outside the sandbox: the integration worktree is there, sound, and on
@@ -253,7 +254,7 @@ pub fn prepare(ctx: &Ctx, project: &Project, out: &mut Out) -> Result<PathBuf, F
     } else if !(on.is_empty() && repo.rest(&folder)) && !repo.rest_keeping(&folder, out) {
         return die(format!("{} has work that git could not save. Look at it, then: lbo clean", folder.display()));
     }
-    for other in repo.worktrees().into_iter().filter(|other| *other != folder && other.symlink_metadata().is_ok_and(|about| about.is_dir())) {
+    for other in repo.worktrees().into_iter().filter(|other| *other != folder && !is_used(&board, &name_of(other)) && other.symlink_metadata().is_ok_and(|about| about.is_dir())) {
         if repo.is_sound(&other) {
             unlock(&other);
             put_other_away(&repo, &board, &other, out)?;

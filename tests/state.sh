@@ -2834,7 +2834,9 @@ F=$("$L" try HEAD | head -1); cd "$F"; echo tried > a; git commit -qam tried; cd
 X
   relay claude 1 0; went 1; same tried "$(git -C "$S/kept/try" log -1 --format=%s 2>&1)" "a commit that was made in the clone"
   fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","accept":[{"text":"it works","proof":"person","control":"none"}]}]}'; ok next R01; put . other.x other other; edit board.json '.feature.gate = "LAND"'; no "there is no change" land ff
-  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(cat "$R/A")"; A=$("$L" wt A); LBO_OWNER_PID=$$ ok start A; echo busy > "$A/a"; relay claude 1 2; says "another session still works on this project"; same "busy lbo/R01/A" "$(cat "$A/a") $(git -C "$A" symbolic-ref --short HEAD)" "the worktree in use"
+  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(cat "$R/A")"; A=$("$L" wt A); LBO_OWNER_PID=$$ ok start A; echo busy > "$A/a"; : > "$(git -C "$A" rev-parse --git-dir)/index.lock"; printf '"$L" loop halt enough\n' > "$R/do.1"; relay claude 1 0
+  same "busy lbo/R01/A" "$(cat "$A/a") $(git -C "$A" symbolic-ref --short HEAD)" "the worktree in use"; holds "$(git -C "$A" rev-parse --git-dir)/index.lock"; is "$S/board.json" '.tasks[0] | .status == "IN_PROGRESS" and (.wt // "A") == "A"'
+  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(jq '.[0].wt = "_int"' "$R/A")"; ok wt _int; LBO_OWNER_PID=$$ ok start A; echo busy > "$I/a"; relay claude 1 2; says "another session still works on this project"; same busy "$(cat "$I/a")" "the integration worktree in use"
 }
 t_followup_no_commit() {   # Part 1: a repository without a commit, and a linked worktree, are named as the reason
   boxed; rm -rf "$T/repo"; git init -q -b main "$T/repo"; cd "$T/repo"; rm -rf "$S"; ok backlog import "$T/items"; relay claude codex 1 1; says "this repository has no commit yet"
