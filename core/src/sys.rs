@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 #![allow(dead_code)] // until the port is complete
 
+use std::time::Duration;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
@@ -143,6 +144,38 @@ pub fn pattern_matches(pattern: &[u8], name: &[u8]) -> bool {
     let (Ok(pattern), Ok(name)) = (CString::new(pattern), CString::new(name)) else { return false };
     // SAFETY: both are live, terminated strings that fnmatch only reads.
     unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0 }
+}
+
+/// `read -rsn1 -t`: one key from standard input, without the Enter key or an echo. None when none came in time, a
+/// signal arrived or there is no more input.
+pub fn read_key(limit: Duration) -> Option<u8> {
+    // SAFETY: termios is a C struct that may be all zeroes; tcgetattr fills it.
+    let mut before: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: the pointer is to a live struct.
+    let is_terminal = checked(unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut before) }).is_ok();
+    let set = |terminal: &libc::termios| {
+        // SAFETY: the pointer is to a live struct.
+        let _ = checked(unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, terminal) });
+    };
+    if is_terminal {
+        let mut single = before;
+        single.c_lflag &= !(libc::ICANON | libc::ECHO);
+        for (at, value) in [(libc::VMIN, 1), (libc::VTIME, 0)] {
+            if let Some(slot) = single.c_cc.get_mut(at) {
+                *slot = value;
+            }
+        }
+        set(&single);
+    }
+    let mut ready = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    let millis = libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX);
+    let mut key = 0u8;
+    // SAFETY: one pollfd is passed, and read writes at most one byte into `key`.
+    let read = unsafe { libc::poll(&mut ready, 1, millis) > 0 && libc::read(libc::STDIN_FILENO, (&raw mut key).cast(), 1) == 1 };
+    if is_terminal {
+        set(&before);
+    }
+    read.then_some(key)
 }
 
 /// A moment as a clock and calendar show it.

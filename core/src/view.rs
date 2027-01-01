@@ -1,15 +1,14 @@
-//! What a person looks at: the lines a pipe gets, laid out for a terminal, plus the colours, the banner and the
-//! terminal's size. The layout reads nothing but its arguments.
+//! What a person looks at: the lines a pipe gets, laid out for a terminal, plus the colours and the terminal's
+//! size. The layout reads nothing but its arguments.
 //!
 //! The command layer calls `for_person` for status, report, roles, impact, projects, doctor and decisions, and
 //! `terminal_text` for help and dash.
-#![allow(dead_code)] // called once the commands that show these texts are in this program
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::IsTerminal;
-use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+use crate::sys;
 
 /// The escape codes in use; all empty when there is no colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,29 +45,9 @@ impl Colours {
     }
 }
 
-pub fn banner(colours: &Colours, version: &str) -> String {
-    let Colours { o, b, d, z, .. } = *colours;
-    let art = concat!(
-        "    __    __\n",
-        "   / /   / /_  ____\n",
-        "  / /   / __ \\/ __ \\\n",
-        " / /___/ /_/ / /_/ /\n",
-        "/_____/_.___/\\____/\n",
-    );
-    format!("{o}{art}{z}{b}lbo{z} · loop-budgeted orchestration {d}v{version}{z}\n")
-}
-
 /// `(rows, columns)` of the terminal on stdout, `0` for what is not known.
 pub fn dimensions() -> (usize, usize) {
-    if !std::io::stdout().is_terminal() {
-        return (0, 0);
-    }
-    // stty reads the size of its stdin; stdout can be a terminal even when stdin is redirected.
-    let asked = Command::new("stty").arg("size").stdin(Stdio::from(std::io::stdout())).stderr(Stdio::null()).output();
-    let size = asked.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
-    let mut words = size.split_whitespace();
-    let mut number = || words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
-    (number(), number())
+    sys::terminal_size().map_or((0, 0), |(rows, columns)| (usize::from(rows), usize::from(columns)))
 }
 
 /// A command's output as a person sees it. `out` is the plain output of `command`, `id` its first argument and
@@ -768,7 +747,7 @@ fn decision_head(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Colours, banner, layout, terminal_text, typed, visible};
+    use super::{Colours, layout, terminal_text, typed, visible};
 
     const BACKLOG: &str = r#"{"items":[{"id":"R01","title":"Login","status":"DONE"},{"id":"R02","title":"Sync","status":"PENDING"}]}"#;
 
@@ -800,6 +779,5 @@ mod tests {
     fn colours_take_no_room_and_paths_keep_their_name() {
         assert_eq!(visible("\x1b[38;5;208mab\x1b[0m"), 2);
         assert_eq!(typed("run lbo.sh next, /x/lbo.sh (lbo.sh)"), "run lbo next, /x/lbo.sh (lbo)");
-        assert!(banner(&Colours::PLAIN, "1.2.3").ends_with("\nlbo · loop-budgeted orchestration v1.2.3\n"));
     }
 }

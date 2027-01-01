@@ -18,8 +18,9 @@ Call another command (the shell's `"$0" recover`) with `cmd::run(ctx, "recover",
 ## What `front.rs` already does (do not repeat it in commands)
 - `--version`; status/report/dash on an uninitialised repo or with an unfinished write; takes the state lock for land,
   park, rollback, next, wt, clean, deferred drop, gate with arguments, recover without --check; releases locks at the end.
-- Still to add there by their owners: update note, `_refresh-agents` before init/next/flow, the terminal view (run the
-  command into `Out::collect()`, then lay it out). `load_config` is `ctx.config()?` inside the command.
+- The update note, the role refresh before init/next/flow, and the terminal view: status, report, roles, impact,
+  projects, doctor and decisions run again as a pipe would get them and are laid out (`front::show` when one command
+  calls another). `front::fitted` fits help and dash to the width. `load_config` is `ctx.config()?` inside the command.
 
 ## Output, errors, exit codes
 - Never print!. `out.say(line)` = shell `echo`; `out.text(s)` = the same for text with its newlines (a terminal reader
@@ -47,7 +48,7 @@ Call another command (the shell's `"$0" recover`) with `cmd::run(ctx, "recover",
 - `config`: `agents_shared()`, `agents_exclusive()`, `try_exclusive(path)`, `lock_file(path)` (flock, as perl did).
 - `sys` (the only unsafe): `kill`, `kill_group`, `no_such_process`, `catch(&[SIG..])` guard + `caught()`, `ignore`,
   `default_signals(cmd, ..)`, `keep_open(cmd, &file)` (child inherits a locked file), `close_on_exec(fd)`,
-  `terminal_size()` (`stty size`), `calendar(secs, zone)` (localtime, `TZ=`). New group: std `process_group(0)`.
+  `terminal_size()` (`stty size`), `read_key(limit)` (`read -rsn1 -t`), `calendar(secs, zone)` (localtime, `TZ=`). New group: std `process_group(0)`.
   Add anything else unsafe here, as a safe function.
 - `time::Seconds::now()` honours LBO_NOW (`now_s`); `as_clock()` = `mins`. `mtime`: `Seconds::modified(path)`, else now.
 

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use crate::context::Ctx;
 use crate::look::{Look, banner, look};
 use crate::out::Out;
-use crate::{Failure, git, process};
+use crate::{Failure, front, git, process};
 
 const COMMANDS: &str = include_str!("../../text/commands.txt");
 
@@ -177,10 +177,10 @@ fn guide_section(guide: &str, command: &str) -> String {
     text
 }
 
-/// In a terminal the front end lays this out like other text (`terminal_text`).
 pub fn help(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let Some(command) = args.first().filter(|command| !command.is_empty()) else {
-        out.raw(help_text(ctx));
+        let text = front::fitted(help_text(ctx), out);
+        out.raw(text);
         return Ok(ExitCode::SUCCESS);
     };
     if matches!(command.as_str(), "add" | "audit" | "resume" | "plan" | "run") {
@@ -193,7 +193,8 @@ pub fn help(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failu
     }
     let Look { green, off, .. } = look();
     let guide = fs::read_to_string(ctx.skill_dir.join("docs/commands.md")).unwrap_or_default();
-    out.raw(format!("{green}{}{off}\n{}", header.join("\n"), guide_section(&guide, command)));
+    let text = front::fitted(format!("{green}{}{off}\n{}", header.join("\n"), guide_section(&guide, command)), out);
+    out.raw(text);
     Ok(ExitCode::SUCCESS)
 }
 

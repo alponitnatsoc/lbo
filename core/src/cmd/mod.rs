@@ -1,6 +1,7 @@
 //! The user-facing commands: one module each (or per group), one arm here.
 
 pub mod graph;
+mod dash;
 mod help;
 mod doctor;
 mod doctor_links;
@@ -10,6 +11,7 @@ mod roles;
 pub mod setup;
 mod exec;
 mod watch;
+mod usage;
 
 use std::process::ExitCode;
 
@@ -31,6 +33,9 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "graph" => graph::run(ctx, args, out),
         "g" => graph::lookup(ctx, args, out),
         "graph-int" => graph::integration(ctx, args, out),
+        "dash" => dash::run(ctx, args, out),
+        "usage" => usage::usage(ctx, args, out),
+        "statusline" => usage::statusline(ctx, args, out),
         "init" => init::run(ctx, args, out),
         "doctor" => doctor::run(ctx, args, out),
         "exec" => exec::run(ctx, args, out),

@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, Output, Stdio};
 
 use crate::args::Args;
 use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::out::Out;
-use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, update};
+use crate::view::{self, Colours};
+use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, update};
 
 #[derive(Clone, Copy)]
 pub enum Program {
@@ -61,6 +62,9 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
         }
         _ => {}
     }
+    if is_laid_out(command, out) {
+        return laid_out(ctx, command, args, out);
+    }
     // Inspection should not onboard an unrelated checkout, refresh caches, or settle a journal.
     if matches!(command, "status" | "report" | "dash") {
         let root = ctx.root()?;
@@ -84,6 +88,60 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
         lock::state(&ctx.home)?;
     }
     cmd::run(ctx, command, args, out)
+}
+
+/// A command called by another one (`"$0" doctor` in `init`): a person gets it laid out, as when they type it.
+pub fn show(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    if is_laid_out(command, out) { laid_out(ctx, command, args, out) } else { cmd::run(ctx, command, args, out) }
+}
+
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+/// What a person looks at is laid out for a terminal (`view`). LBO_VIEW=1 does it in a pipe too.
+fn is_laid_out(command: &str, out: &Out) -> bool {
+    matches!(command, "status" | "report" | "roles" | "impact" | "projects" | "doctor" | "decisions")
+        && !is_set("LBO_PLAIN")
+        && (out.is_terminal() || is_set("LBO_VIEW"))
+}
+
+/// Runs the command as a pipe gets it, in a process of its own, and lays out what it said.
+fn laid_out(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    let plain = |roles: &str| -> Result<Output, Failure> {
+        // The launcher starts the program by the path it chose.
+        let mut program = process::command(std::env::args_os().next().unwrap_or_default());
+        program.arg("cli").arg(&ctx.script).arg(command).args(args);
+        program.env("LBO_PLAIN", "1").env("LBO_RENDER_ROLES", roles).stdin(Stdio::inherit()).stderr(Stdio::inherit());
+        program.output().map_err(|e| Failure::new(1, format!("cannot run {command}: {e}")))
+    };
+    let first = plain("1")?;
+    let code = ExitCode::from(u8::try_from(process::exit_code(first.status)).unwrap_or(1));
+    let text = String::from_utf8_lossy(&first.stdout);
+    let text = text.trim_end_matches('\n');
+    if text.is_empty() {
+        return Ok(code);
+    }
+    let (_, width) = view::dimensions();
+    let backlog = ctx.root().ok().and_then(|root| std::fs::read_to_string(ctx.project_path(&root).join("backlog.json")).ok());
+    let colours = Colours::for_output(out.is_terminal());
+    let id = args.first().map_or("", String::as_str);
+    match view::for_person(command, id, text, width, &colours, backlog.as_deref()) {
+        Some(seen) => out.raw(seen),
+        // The rows that only the view shows would be noise as they are.
+        None if command == "roles" => out.raw(String::from_utf8_lossy(&plain("")?.stdout)),
+        None => out.raw(format!("{text}\n")),
+    }
+    Ok(code)
+}
+
+/// `help` and `dash`: fitted to the terminal's width, as they are in a pipe or with LBO_PLAIN.
+pub fn fitted(text: String, out: &Out) -> String {
+    if !out.is_terminal() {
+        return text;
+    }
+    let (_, width) = view::dimensions();
+    view::terminal_text(&text, width, is_set("LBO_PLAIN"), &Colours::for_output(true))
 }
 
 /// A command on the state files, run in this process (`core` in lbo.sh). `options` are those of `lbo-core <command>`

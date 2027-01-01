@@ -19,7 +19,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     }
     project(ctx, args, out)?;
     // `"$0" doctor || true`: what it finds is shown, and does not fail `init`.
-    if let Err(failure) = super::run(ctx, "doctor", &[], out) {
+    if let Err(failure) = front::show(ctx, "doctor", &[], out) {
         let _ = front::complain(&failure);
     }
     Ok(ExitCode::SUCCESS)

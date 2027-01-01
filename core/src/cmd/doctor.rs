@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use serde_json::Value;
 
 use super::doctor_links as links;
+use super::graph::{self, GraphState};
 use crate::context::{Ctx, Project};
 use crate::out::Out;
 use crate::survey::{self, raw};
@@ -111,12 +112,17 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
         found.warns("agent-work-needs-a-signed-in-provider");
     }
     survey::show_setup(ctx, root, state, &info, out)?;
-    let graph = links::graph_state(&project);
-    if graph == "stale" {
+    let graph = graph::graph_state(root, &graph::graph_dir(&project));
+    if graph == GraphState::Stale {
         found.warns("graph-older-than-HEAD");
         found.add_fix("lbo graph update   (lookups also refresh it on their own)");
     }
-    let hook = if links::hook_on(&project) { "yes" } else { "no" };
+    let hook = if graph::hook_on(root) { "yes" } else { "no" };
+    let graph = match graph {
+        GraphState::Missing => "missing",
+        GraphState::Stale => "stale",
+        GraphState::Fresh => "fresh",
+    };
     let head = if head { "yes" } else { "no" };
     out.say(format!("project: {kind}   head-commit: {head}   uncommitted: {dirty}"));
     out.say(format!("graph: {graph}   graphify-hook: {hook}"));
