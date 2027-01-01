@@ -555,7 +555,7 @@ printf 'Decision: accept\nLimit: none\nreasons\n' > "$P/findings/decision-D1.md"
 "$L" decide f1-scope "Free or paid exports?" "ASK: Should exporting be free or paid?" "a business choice" >/dev/null
 "$L" decisions open | grep -q 'Should exporting be free or paid' || fail "decisions should list a question waiting for the person"
 "$L" decide --by person f1-scope "Free or paid exports?" "free" "simpler" >/dev/null
-"$L" decisions open | grep -q 'WAITING FOR YOU' && fail "an answered question should no longer wait"
+"$L" decisions open | grep -q 'Should exporting be free or paid' && fail "an answered question should no longer wait"
 "$L" decisions | grep -q 'person  f1-scope' || fail "decisions should show who decided"
 jq '.feature.id = "f3" | .feature.base = "'"$landed"'" | .tasks = [{"id":"R1","title":"r","role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":1}]' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 I3=$("$L" wt _int)

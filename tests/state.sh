@@ -2063,8 +2063,8 @@ t_followup_not_enough() {   # proves 2.3: one more packet with what was named; t
 }
 t_followup_look_model() {   # proves 2.4: the look's model is a setting of its own; without it Opus or Sol, never the t3 model, also in an older config
   weaker "$RISKY"; setting '.models.look = {"codex": "look-model-x", "effort": "medium"}'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"
-  says "look-model-x"; says 'model_reasoning_effort="medium"'; no_says "gpt-6.3-astra"
-  weaker "$RISKY"; setting 'del(.models.look)'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says "gpt-6.2-sol"; says 'model_reasoning_effort="high"'; no_says "gpt-6.3-astra"
+  says "look-model-x"; same medium "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "gpt-6.3-astra"
+  weaker "$RISKY"; setting 'del(.models.look)'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says "gpt-6.2-sol"; same high "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "gpt-6.3-astra"
 }
 staged() {   # R01 changes the file $2 and weakens a test, low risk by what it says, at the stage settings $1; the Decider says yes
   with_looks; proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; [ -z "$1" ] || ok backlog project "$1"
@@ -2120,7 +2120,7 @@ t_look_critical() {   # a critical yes counts after the top model of the other p
   done
 }
 t_look_reads_only() {   # the second look can change nothing, and runs on the top model
-  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says 'extends=":read-only"'; no_says ":workspace"; says '"~/.ssh"="deny"'; says "gpt-6.2-sol"; says 'model_reasoning_effort="high"'; no_says "--add-dir"
+  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says 'extends=":read-only"'; no_says ":workspace"; says '"~/.ssh"="deny"'; says "gpt-6.2-sol"; same high "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "--add-dir"
   with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime codex; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
   looks 1 AGREE; relay codex 2 0; cp "$R/look.1" "$T/out"; says "Read,Grep,Glob"; no_says Bash; no_says "Write"; no_says acceptEdits; says opus; says "--setting-sources"
 }
@@ -2953,6 +2953,7 @@ t_rules_whole() {   # from the first command to the landing, a session that neve
   fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","kind":"behavior","writes":["src/**"],"checks":["grep -q new src/a.x"]}]}'; echo '{"objectives":["o"]}' > "$S/map.json"
   cat > "$T/session" <<'SH'
 #!/bin/sh
+case "$*" in *"Does this test show"*) echo FITS; exit ;; esac
 printf '%s\n' "$@" > "$T_SEEN/all"
 { "$LBO_TEST_CLI" flow
   "$LBO_TEST_CLI" tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'
