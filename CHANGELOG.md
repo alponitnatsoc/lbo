@@ -12,7 +12,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   runs the deciding checks on the old code and on the exact commit that will land, and lands it. Its records are in a folder that no session
   can write, in Claude Code's sandbox and in Codex's. A session asks, waits and goes on, so a landing costs no new session.
 - **Checks in a sandbox.** Those checks run without network, credentials or env files, and write to nothing but their own checkout and a temporary
-  folder. Without a sandbox that works, `--unattended` refuses to start and says why. Linux needs bubblewrap.
+  folder. Each run has a checkout of its own, so no check can help the next one. Without a sandbox that works, `--unattended` refuses to start and
+  says why. Linux needs bubblewrap. On macOS a check can still read the environment variables of your other programs (docs/unattended.md).
+- **What a session changes in the plan is put back.** After each session of an unattended loop, requirements, settings, goals and requests are as you
+  confirmed them, and a requirement that a session added by itself is parked. What you do in a terminal of your own while the loop runs counts at once.
 - **A request that already works is not built.** In an unattended loop the acceptance examples become tests first, and `lbo examples` runs them on the
   code from before. All pass: the requirement is parked as "already works", with the proof. Some pass: `report` names them. Before a change of
   behavior lands, a second model (Sonnet or gpt-6.2-sol) is asked whether the test that failed on the old code is about what you asked for; something
@@ -20,7 +23,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - **One copy of lbo.** Before a loop starts, lbo checks that the skill each tool would load is the copy that runs. When it is another one, it refuses,
   names both paths and says how to fix it. `lbo setup` says clearly when it keeps a link to another copy.
 - **`lbo backlog show <id>`:** one requirement with its text, checks, acceptance lines and why it waits.
-- **The loop stops when your branch moves without it.** It says from where to where, and undoes nothing.
+- **The loop stops when your branch moves without it.** It says from where to where, and undoes nothing. After a loop that was cut off, the next start
+  says so too, and starts nothing that time.
 - **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
   tests, and the requirement lands only when one fails there. The Analyst states it. An item without one counts as `behavior`,
   also with you present, and lbo says so when it starts, is added or is imported.

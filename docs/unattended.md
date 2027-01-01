@@ -150,6 +150,15 @@ are told what. When no model answers, it does not land.
 **The checks run in a sandbox**, because an agent wrote what they run: no network, none of your credentials or env files, and no writing to the
 project, lbo's records or git's data. They get a clean checkout of the commit in a temporary folder, and a few variables such as `PATH`, `HOME` and
 `LANG`. On macOS that is `sandbox-exec`, on Linux [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt-get install bubblewrap`).
+Each run of a check gets a checkout of its own, so nothing that one leaves behind, a file or a process, can make the next one pass. A check that
+needs what an earlier one built has to build it itself.
+
+**On macOS a check can still read the environment variables of your other running programs.** `sandbox-exec` does not hide them. A check has no network,
+but the end of its output goes back to the session. So start `lbo-loop` while no program of yours has a secret in its environment that you would not
+show to the session. A `.env` file that is committed to git can be read there too, from git's data.
+
+**What you do while the loop runs counts at once** when you do it with lbo in a terminal of your own: an answer, a request, a requirement taken up again,
+added or rolled back. What a session writes into the backlog, the goals or the requests by itself is put back after it.
 `lbo-loop` tries it before it starts; when it does not work, `--unattended` refuses to start and says why.
 
 A check that needs something which is not in git, such as `node_modules`, or the network, a simulator or a program in the background, does not pass
