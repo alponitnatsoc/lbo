@@ -178,8 +178,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                         let landing = repo.landing(fid);
                         if landing.state == LandingState::CannotTell {
                             // something was committed since that landing was interrupted: has it anything of this one?
-                            let before = format!("{}^", landing.after);
-                            if !repo.traces(&before, &integration, &before, "HEAD") {
+                            if !repo.landed_by_halves(&integration, "HEAD") {
                                 return die(format!("{fid} has not landed: nothing of {integration} is in {}. Merge it by hand, then: lbo.sh land", branch_in(&repo.root)));
                             }
                         } else if at != git::run(&repo.root, &["rev-parse", "HEAD"])? && !repo.brought_in(&integration, "HEAD") {

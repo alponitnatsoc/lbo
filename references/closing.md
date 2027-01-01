@@ -70,7 +70,7 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 - **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
   the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
 - **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
-- **There is a change,** and when its `kind` is `behavior`, **a listed check was seen to fail without it:** `lbo.sh verify` puts the new tests on the old
+- **There is a change,** and when its `kind` is `behavior` (also when it has none), **a listed check was seen to fail without it:** `lbo.sh verify` puts the new tests on the old
   code and runs the listed checks there. One that passes there shows nothing. `refactor` and `docs` use the checks that were there. When it cannot be shown
   this way (tests in the file they test, a check that needs more than what is in git): ask the person, whose own yes is the only one that counts (`<id>-red`; unattended: park).
 - **Each review that is on has passed on this content** (see "Security and Performance reviewers").

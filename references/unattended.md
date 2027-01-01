@@ -80,7 +80,7 @@ work at all, does the run still halt.
 
 ## Closing a requirement
 
-An item without a `kind` counts as `behavior` here. Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
+An item without a `kind` counts as `behavior`. Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
 result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, `lbo.sh close` keeps the
 loop running while an item can still start, a request waits for `add` (one with an open question does not count) or a deferred
 check has not run; otherwise it sets `DONE` and notes what is parked, partial or failed. An acceptance line that only the person can confirm

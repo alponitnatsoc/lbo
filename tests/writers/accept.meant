@@ -5,15 +5,15 @@
 < --- STATE/map.json
 < {"goal":""}
 # an accepted draft that does not say what kind of change it is, is named
->   warning: no kind (behavior, refactor or docs), so lbo does not check that a test fails without the change, or that there is a change: R06. Say it: lbo.sh backlog set <id> '{"kind": "behavior"}'
+>   warning: no kind (behavior, refactor or docs), so it counts as a change of behavior: a listed check has to fail without it, and there has to be a change: R06. Another kind: lbo.sh backlog set <id> '{"kind": "refactor"}' (or "docs")
 # a NEEDS_UPDATE item can be revised now
 < lbo: R06 is already in the backlog
 > lbo: R06 is already in the backlog (PENDING); only a NEEDS_UPDATE item can be revised
 # an accepted draft that does not say what kind of change it is, is named
->   warning: no kind (behavior, refactor or docs), so lbo does not check that a test fails without the change, or that there is a change: R07. Say it: lbo.sh backlog set <id> '{"kind": "behavior"}'
->   warning: no kind (behavior, refactor or docs), so lbo does not check that a test fails without the change, or that there is a change: R08. Say it: lbo.sh backlog set <id> '{"kind": "behavior"}'
+>   warning: no kind (behavior, refactor or docs), so it counts as a change of behavior: a listed check has to fail without it, and there has to be a change: R07. Another kind: lbo.sh backlog set <id> '{"kind": "refactor"}' (or "docs")
+>   warning: no kind (behavior, refactor or docs), so it counts as a change of behavior: a listed check has to fail without it, and there has to be a change: R08. Another kind: lbo.sh backlog set <id> '{"kind": "refactor"}' (or "docs")
 # says which of the two is wrong
 < lbo: draft STATE/drafts/R11.json is missing or has no item id and title
 > lbo: draft STATE/drafts/R11.json must have item.id R11 and a title
 # an accepted draft that does not say what kind of change it is, is named
->   warning: no kind (behavior, refactor or docs), so lbo does not check that a test fails without the change, or that there is a change: R12. Say it: lbo.sh backlog set <id> '{"kind": "behavior"}'
+>   warning: no kind (behavior, refactor or docs), so it counts as a change of behavior: a listed check has to fail without it, and there has to be a change: R12. Another kind: lbo.sh backlog set <id> '{"kind": "refactor"}' (or "docs")

@@ -9,8 +9,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 ### Added
 
 - **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
-  tests, and the requirement lands only when one fails there. The Analyst states it. An unattended run counts an item without one as `behavior`;
-  with you present lbo only warns, and the three rules marked with * below do not apply to it.
+  tests, and the requirement lands only when one fails there. The Analyst states it. An item without one counts as `behavior`,
+  also with you present, and lbo says so when it starts, is added or is imported.
 
 - **Approvals by risk.** In an unattended run lbo itself tells a critical approval from one of low risk: by the requirement's risks, and by what the
   change touches (data, access, money, private data). The Decider's yes to a critical one counts after a top model has agreed, in a session of its own
@@ -47,9 +47,9 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - A failed check needs your own yes. The Decider's or the orchestrator's no longer counts.
 - An unattended session cannot record its own yes to changed tests. Only you or a Decider that ran can, and a typed `--by decider` does not count.
 - `testdiff` also lists early exits and skips that were added to a test file that was there.
-- * A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.
-- * A requirement that changed nothing cannot land or close.
-- * With `manual` landing a requirement is `DONE` only when you have merged it.
+- A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.
+- A requirement that changed nothing cannot land or close.
+- With `manual` landing a requirement is `DONE` only when you have merged it.
 - **A loop session gets its rules without asking.** It begins with the unattended rules and those for where the work is; a later step brings its own.
   Before, a session that never ran `lbo.sh ref`, or was refused it, worked without them.
 - In a loop session lbo prints its commands with their full path, which permission rules accept as it is.
@@ -57,6 +57,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 
 ### Fixed
 
+- `close` refused a landing that was interrupted after a commit hook had changed it, right after `gate next` had accepted it.
 - `doctor` said `ready: yes` while Claude Code's settings kept it from reading the skill's files. It now names the folders to add.
 - Commands that lbo prints work when the path of the skill has a space.
 - A suite that is listed under two command strings is named when the list is saved.

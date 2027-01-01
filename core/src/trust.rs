@@ -11,7 +11,7 @@ use crate::looks;
 use crate::cmd::testdiff::is_test_file;
 use crate::decisions;
 use crate::folders::Folders;
-use crate::landing::{Repo, array, fed, field, strings};
+use crate::landing::{LandingState, Repo, array, fed, field, strings};
 use crate::model::{Decision, Item};
 use crate::proof::{append, records_in};
 use crate::roles::{given, raw};
@@ -23,7 +23,7 @@ pub const KINDS: [&str; 3] = ["behavior", "refactor", "docs"];
 /// What a requirement changes, which says what has to show that it works.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// An item that was imported, or is from before 0.13, and says nothing. The rules here begin with a kind.
+    /// No requirement to look at. An item that says nothing of its kind is a change of behavior.
     NotSaid,
     /// A check must have failed without the change.
     Behavior,
@@ -36,7 +36,7 @@ pub fn kind_of(item: &Item) -> &str {
     item.other.get("kind").and_then(Value::as_str).unwrap_or_default()
 }
 
-/// With nobody there to ask, an item that does not say what it changes counts as a change of behavior, and keeps that.
+/// An item that does not say what it changes counts as a change of behavior everywhere; with nobody there to ask, it keeps that.
 pub fn settle_kind(item: &mut Item) -> bool {
     let unsaid = kind_of(item).is_empty();
     if unsaid {
@@ -48,7 +48,7 @@ pub fn settle_kind(item: &mut Item) -> bool {
 /// What to say of items that do not.
 pub fn unsaid_kind(ids: &[&str]) -> String {
     format!(
-        "  warning: no kind (behavior, refactor or docs), so lbo does not check that a test fails without the change, or that there is a change: {}. Say it: lbo.sh backlog set <id> '{{\"kind\": \"behavior\"}}'",
+        "  warning: no kind (behavior, refactor or docs), so it counts as a change of behavior: a listed check has to fail without it, and there has to be a change: {}. Another kind: lbo.sh backlog set <id> '{{\"kind\": \"refactor\"}}' (or \"docs\")",
         ids.join(" ")
     )
 }
@@ -155,7 +155,7 @@ impl Repo<'_> {
         match field(&item, "kind") {
             "refactor" => Kind::Refactor,
             "docs" => Kind::Docs,
-            "" => Kind::NotSaid,
+            // Also an item that was imported, or is from before 0.13, and says nothing: the same rules with the person there.
             _ => Kind::Behavior,
         }
     }
@@ -216,8 +216,13 @@ impl Repo<'_> {
         if self.kind() == Kind::NotSaid {
             return None;
         }
-        // A branch that is not there and that no closing step saw was never built.
-        let same = self.own_change().map_or_else(|| self.work_tip().is_none(), |(from, tip)| self.tree_of(&from) == self.tree_of(&tip));
+        // A branch that is not there and that no closing step saw: the person may have merged it and deleted it, so what
+        // counts is whether their branch moved since the requirement began there. Without that record it was never built.
+        let merged = || {
+            let began = self.traced("next").map(|next| field(&next, "commit").to_string()).filter(|commit| !commit.is_empty());
+            began.is_none_or(|began| self.tree_of(&began) == self.tree_of("HEAD"))
+        };
+        let same = self.own_change().map_or_else(|| self.work_tip().is_none() && merged(), |(from, tip)| self.tree_of(&from) == self.tree_of(&tip));
         same.then(|| {
             format!("  there is no change: {fid} ends with the files it began with, so nothing was built and it cannot be DONE\n  Build it. When it turns out that nothing has to change: lbo.sh park \"nothing to change: <how you know>\", and the person decides what becomes of it", fid = self.fid)
         })
@@ -364,6 +369,14 @@ impl Repo<'_> {
 
     // ---- on the person's branch --------------------------------------------------------------------
 
+    /// A landing that was interrupted after a hook had changed it: git does not find the branch in `to`, and merging it
+    /// again would only conflict. Is something of the work there?
+    pub fn landed_by_halves(&self, work: &str, to: &str) -> bool {
+        let landing = self.landing(&self.fid);
+        let before = format!("{}^", landing.after);
+        landing.state == LandingState::CannotTell && self.traces(&before, work, &before, to)
+    }
+
     /// With `manual` landing the person merges, into the branch on which the requirement began. Until then the work is
     /// ready to land, and not DONE.
     pub fn not_merged(&self) -> Option<String> {
@@ -379,7 +392,7 @@ impl Repo<'_> {
             Some(commit) => (began, commit),
             None => (crate::landing::branch_in(&self.root), "HEAD".to_string()),
         };
-        (!self.brought_in(&tip, &to)).then(|| {
+        (!self.brought_in(&tip, &to) && !self.landed_by_halves(&work, &to)).then(|| {
             format!("{fid} is ready to land, and not DONE: {work} is not in {on}. The person merges it, with {on} checked out: git merge {work}   Then the same command again", fid = self.fid)
         })
     }
