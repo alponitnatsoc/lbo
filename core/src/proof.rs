@@ -369,8 +369,10 @@ impl Repo<'_> {
                 let single = match r.get("repeat") {
                     Some(repeat) if !repeat.is_null() => record.repeat == Some(1.0) && record.i == Some(1.0),
                     _ => {
+                        // As jq did: only an empty request names no prefix; a record without one wants `-<name>.log`.
                         let request = field(&r, "req");
-                        let prefix = if request.is_empty() { String::new() } else { format!("{request}-") };
+                        let empty = r.get("req").and_then(Value::as_str) == Some("");
+                        let prefix = if empty { String::new() } else { format!("{request}-") };
                         record.i == Some(1.0) && record.log.ends_with(&format!("/{prefix}{}.log", field(&r, "name"))) && !field(&r, "cmd").contains([';', '\n'])
                     }
                 };
@@ -648,6 +650,9 @@ impl Repo<'_> {
             }
             let check = self.check_line(&Value::from(listed));
             let runs = check.as_ref().map(|check| self.evidence(check)).unwrap_or_default();
+            // Here only this check's own files count as made by a check, not those of the active requirement.
+            let made = runs.iter().filter(|run| run.rc == 0).flat_map(|run| run.made.iter().flat_map(|name| name.split('\n'))).map(String::from).collect();
+            *self.made.borrow_mut() = Some(made);
             let (mut reqs, mut commits, mut away) = (BTreeSet::new(), Vec::new(), BTreeSet::new());
             let mut here = false;
             for (req, at) in landings {
@@ -700,6 +705,7 @@ impl Repo<'_> {
             check.run = check.run.replacen("lbo.sh exec check-1 ", &format!("lbo.sh exec full-{n} "), 1);
             waiting.push(Waiting { check, reqs: reqs.into_iter().collect(), commits, away: away.into_iter().collect(), state, log });
         }
+        self.forget_made();
         waiting
     }
 
