@@ -352,6 +352,11 @@ impl<'a> Driver<'a> {
         self.setup.order.len() > 1
     }
 
+    /// The variables that a session does not get, so that it works on the subscription.
+    fn left_out(&self) -> Vec<&'static str> {
+        if self.setup.auth_policy == "allow-alternative" || env("LBO_CMD").is_some() { Vec::new() } else { runtime::other_accounts() }
+    }
+
     /// What must hold before the driver takes the project.
     fn checks(&mut self) -> Step {
         let accounts = format!("/runtimes/{}/accounts", self.runtime);
@@ -371,8 +376,12 @@ impl<'a> Driver<'a> {
             }
             self.say(format!("loop: unattended; decisions go to the Decider and are logged in {}/decisions.jsonl; review with lbo.sh report", self.setup.state.display()))?;
         }
+        let left_out = self.left_out();
+        if !left_out.is_empty() {
+            warn(format!("loop: {} is set and would be billed apart from your subscription, so the sessions do not get it (--allow-alternative-auth passes it on)", left_out.join(", ")))?;
+        }
         if !self.is_relay() && env("LBO_CMD").is_none() {
-            let auth = runtime::status(&self.runtime);
+            let auth = runtime::status(&self.runtime, &self.left_out());
             check()?;
             report_auth(&self.runtime, auth)?;
             if !runtime::ready(auth, self.setup.auth_policy) {
@@ -730,7 +739,7 @@ impl<'a> Driver<'a> {
         check()?;
         let figures = if runtime == "claude" {
             let args = ["-p", "/usage", "--output-format", "json", "--setting-sources", "user"];
-            let answer = runtime::probe("claude", &args, Duration::from_secs(60), false);
+            let answer = runtime::probe("claude", &args, &self.left_out(), Duration::from_secs(60), false);
             check()?;
             usage::claude(&answer.output, &mut || self.now())
         } else {
@@ -744,7 +753,7 @@ impl<'a> Driver<'a> {
     fn look(&mut self, rt: &str) -> Step<String> {
         let at = self.now();
         check()?;
-        let auth = runtime::status(rt);
+        let auth = runtime::status(rt, &self.left_out());
         check()?;
         if self.known(rt).auth != Some(auth) {
             report_auth(rt, auth)?;
@@ -913,6 +922,9 @@ impl<'a> Driver<'a> {
         let setup = &self.setup;
         let mut command = turn::this_program(self.ctx, turn::TURN);
         command.env("LBO_HOME", &self.ctx.home).stdin(Stdio::null());
+        for name in self.left_out() {
+            command.env_remove(name);
+        }
         if let Some(now) = &self.now_given {
             command.env("LBO_NOW", now);
         }

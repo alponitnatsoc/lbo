@@ -1836,6 +1836,16 @@ t_session_codex() {   # a Codex session has one permission profile, which no old
   done
   export LBO_CODEX_FLAGS="--sandbox read-only"; begins codex 1; unset LBO_CODEX_FLAGS; says_args read-only; says_args ignore_default_excludes=false; no_says_in "$T/args" default_permissions
 }
+t_session_keys() {   # a key in the environment would be billed apart from the subscription: a session gets it only when the person says so
+  local -x ANTHROPIC_API_KEY=sk-made-up ANTHROPIC_AUTH_TOKEN='' CODEX_API_KEY=made-up; local rt; clis; fresh; ok backlog import "$ITEMS"
+  sed -i.bak '2i\
+printf "%s\\n" "$1 key=[$ANTHROPIC_API_KEY] codex=[$CODEX_API_KEY]" >> "$T_SEEN/keys"
+' "$T/bin/claude"; cp "$T/bin/claude" "$T/bin/codex"
+  for rt in claude codex; do
+    rm -f "$T/keys"; begins $rt 1; says "ANTHROPIC_API_KEY, CODEX_API_KEY is set"; cp "$T/keys" "$T/out"; no_says made-up; says "key=[] codex=[]"
+    rm -f "$T/keys"; begins $rt 1 --allow-alternative-auth; no_says "is set and would be billed"; cp "$T/keys" "$T/out"; says "key=[sk-made-up] codex=[made-up]"
+  done
+}
 says_args() { checks=$((checks + 1)); grep -qF -- "$1" "$T/args" || { cp "$T/args" "$T/out"; fail "the session should be told: $1"; }; }
 no_says_in() { checks=$((checks + 1)); ! grep -qF -- "$2" "$1" || fail "$1 should not have: $2"; }
 t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has

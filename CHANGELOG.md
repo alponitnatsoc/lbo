@@ -39,6 +39,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - A Codex loop session runs under a permission profile that keeps its commands from reading credentials (`~/.ssh`, `~/.aws`, `~/.netrc` and others).
   The `--sandbox` flag that lbo passed before would have switched such a profile off. Your `sandbox_workspace_write` settings no longer count there.
 - Variables named like a key, a secret or a token no longer reach the commands of a Codex loop session.
+- With `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or a cloud-provider variable set, `lbo-loop` says so and keeps it from its sessions, so they run on your
+  subscription. `--allow-alternative-auth` passes it on.
 
 ## [0.12.0] - 2027-01-01
 
