@@ -2,6 +2,9 @@
 
 pub mod graph;
 mod help;
+mod doctor;
+mod doctor_links;
+mod init;
 mod path;
 mod roles;
 pub mod setup;
@@ -26,6 +29,8 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "graph" => graph::run(ctx, args, out),
         "g" => graph::lookup(ctx, args, out),
         "graph-int" => graph::integration(ctx, args, out),
+        "init" => init::run(ctx, args, out),
+        "doctor" => doctor::run(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),
