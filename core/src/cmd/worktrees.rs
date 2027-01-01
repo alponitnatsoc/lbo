@@ -38,15 +38,16 @@ fn unchanged(folder: &Path) -> bool {
     status.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_or(true, |answer| answer.stdout.is_empty())
 }
 
-/// What is changed or new in this checkout, with the size and the time of each file; None when git cannot tell.
+/// What is changed, new or ignored in this checkout, with the size and the time of each file; None when git cannot tell.
 fn loose_files(folder: &Path) -> Option<String> {
-    let mut status = git::command(folder, &["-c", "core.quotePath=false", "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]);
-    let answer = status.stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|answer| answer.status.success())?;
     let mut text = String::new();
-    for line in answer.stdout.split(|byte| *byte == 0).filter(|line| !line.is_empty()) {
-        let about = line.get(3..).and_then(|file| fs::symlink_metadata(folder.join(OsStr::from_bytes(file))).ok());
-        let about = about.map(|about| (about.len(), about.modified().ok()));
-        text.push_str(&format!("{} {about:?}\n", String::from_utf8_lossy(line)));
+    for args in [&["diff", "--name-only", "--no-renames", "-z", "HEAD"][..], &["ls-files", "-z", "--others"]] {
+        let mut list = git::command(folder, &["--no-optional-locks"]);
+        let answer = list.args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|answer| answer.status.success())?;
+        for file in answer.stdout.split(|byte| *byte == 0).filter(|file| !file.is_empty()) {
+            let about = fs::symlink_metadata(folder.join(OsStr::from_bytes(file))).ok().map(|about| (about.len(), about.modified().ok()));
+            text.push_str(&format!("{} {about:?}\n", String::from_utf8_lossy(file)));
+        }
     }
     Some(text)
 }
@@ -177,7 +178,7 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
             }
             removed
         } else {
-            repo.set_aside(&folder, out)
+            repo.set_aside_with(&folder, true, out)
         };
         if done {
             let _ = fs::remove_file(left_file(&repo.state, &folder));
@@ -211,7 +212,7 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     if full.is_dir() && !array(&repo.board(), "steps").iter().any(full_step) {
         let path = full.to_string_lossy();
         if has_edits(&repo, &full) {
-            if !repo.set_aside(&full, out) {
+            if !repo.set_aside_with(&full, true, out) {
                 return die(format!("could not preserve {path}; inspect it before cleaning"));
             }
         } else if shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() {

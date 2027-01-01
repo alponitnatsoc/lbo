@@ -544,6 +544,9 @@ impl Repo<'_> {
         if !base.is_empty() && let Some(danger) = self.danger_missing(&base, &tip)? {
             return Ok(Some(danger));
         }
+        if !base.is_empty() && let Some(landed) = proof_tip.filter(|landed| !landed.is_empty()) && let Some(danger) = self.danger_in_landing(&base, &tip, landed)? {
+            return Ok(Some(danger));
+        }
         if let Some(proof_tip) = proof_tip.filter(|tip| !tip.is_empty()) {
             tip = proof_tip.to_string();
         }

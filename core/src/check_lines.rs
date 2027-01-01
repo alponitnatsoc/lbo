@@ -115,6 +115,14 @@ pub enum Diffcheck {
     Unclear,
 }
 
+/// A text about a diffcheck in which a shell would act on something: fine in a list, never as a command.
+pub fn is_only_described(line: &str) -> bool {
+    match diffcheck(line) {
+        Some(Diffcheck::Listed) => line.contains([';', '&', '|', '<', '>', '`', '\n', '$', '(']),
+        found => found == Some(Diffcheck::Unclear),
+    }
+}
+
 /// None for a line that is about something else.
 pub fn diffcheck(line: &str) -> Option<Diffcheck> {
     let text = line.trim_start_matches(BLANK);

@@ -309,6 +309,11 @@ impl<'a> Repo<'a> {
 
     /// Moves a worktree that `put_away` refuses to kept/, on no branch, so that it stops nothing.
     pub fn set_aside(&self, folder: &Path, out: &mut Out) -> bool {
+        self.set_aside_with(folder, false, out)
+    }
+
+    /// The same. With `ignored`, also what git ignores, when somebody may have changed it.
+    pub fn set_aside_with(&self, folder: &Path, ignored: bool, out: &mut Out) -> bool {
         if !folder.join(".git").exists() {
             let _ = self.ok(&["worktree", "repair"]); // git was killed while it removed the folder
         }
@@ -346,7 +351,9 @@ impl<'a> Repo<'a> {
             }
             let _ = git::ok(&to, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach"]);
             // what git ignores is build output, and can be gigabytes; `put_away` deletes it too
-            let _ = git::ok(&to, &["clean", "-fdXq"]);
+            if !ignored {
+                let _ = git::ok(&to, &["clean", "-fdXq"]);
+            }
         }
         out.say(format!("kept the old worktree, with files or commits that are saved nowhere else: {to_text}"));
         true

@@ -433,17 +433,22 @@ impl<'a> Driver<'a> {
                 return fail(2, format!("loop: another lbo-loop already works on this project (process {pid})"));
             }
         }
-        // Its turn holds the lock until the session ends, unless that was killed too.
+        self.no_other_session()?;
+        let pid = std::process::id();
+        Ok(format!("{pid}|{}", owner::started(&pid.to_string())))
+    }
+
+    /// A turn watches its session until that ends, and holds the lock, unless the turn itself was killed.
+    fn no_other_session(&self) -> Step {
         let session = fs::read_to_string(turn::session_file(&self.setup.state)).unwrap_or_default();
         if let Some((pid, start)) = session.trim_end_matches('\n').split_once('|')
             && !start.is_empty()
             && pid.parse::<u32>().is_ok_and(|pid| pid > 1)
             && owner::started(pid) == start
         {
-            return fail(2, format!("loop: a session of an earlier lbo-loop still works on this project, and nothing watches its time limit. End it first: kill {pid}"));
+            return fail(2, format!("loop: a session that an lbo-loop started still works on this project, and nothing watches its time limit. End it first: kill {pid}"));
         }
-        let pid = std::process::id();
-        Ok(format!("{pid}|{}", owner::started(&pid.to_string())))
+        Ok(())
     }
 
     fn work(&mut self, identity: &str) -> Step {
@@ -495,6 +500,7 @@ impl<'a> Driver<'a> {
             if self.is_relay() && !self.relay_turn()? {
                 continue;
             }
+            self.no_other_session()?;
             i += 1;
             let before = self.progress()?;
             let rc = self.run_turn()?;
@@ -942,10 +948,16 @@ impl<'a> Driver<'a> {
             command
         } else {
             let mut command = words(&["codex", "exec", "--add-dir", &home, "--add-dir", &setup.git_dir]);
-            match turn::words_of("LBO_CODEX_FLAGS") {
-                Some(flags) => command.extend(flags),
-                None => command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir])])),
+            let flags = turn::words_of("LBO_CODEX_FLAGS").unwrap_or_default();
+            // Only flags that say themselves what a session may do take the place of the profile; a model does not.
+            let is_own = |flag: &String| {
+                ["-s", "--sandbox", "--full-auto", "-p", "--profile"].contains(&flag.as_str())
+                    || ["--sandbox=", "--profile=", "--dangerously", "sandbox_mode", "default_permissions"].iter().any(|start| flag.starts_with(start))
+            };
+            if !flags.iter().any(is_own) {
+                command.extend(words(&["-c", "default_permissions=\"lbo\"", "-c", &codex_profile(&[&home, &setup.git_dir])]));
             }
+            command.extend(flags);
             // Codex hands variables named like a key, a secret or a token to every command unless told not to.
             command.extend(words(&["-c", "shell_environment_policy.ignore_default_excludes=false"]));
             command.extend(words(&["--web-search", "disabled", "-c", "mcp_servers={}", "-c", "features.apps=false"]));

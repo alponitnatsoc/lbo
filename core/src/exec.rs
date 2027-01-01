@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::check_lines::{Diffcheck, diffcheck};
+use crate::check_lines::is_only_described;
 use crate::cmd::worktrees::note_left;
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
 use crate::landing::Repo;
@@ -284,7 +284,7 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     if has_one(request.command) {
         return Err(Failure::new(1, "no check was run: the command has something like a key, a token or a password in it, and lbo saves every command. Put it into the environment, and name only the variable in the command ($NAME)".to_string()));
     }
-    if diffcheck(request.command) == Some(Diffcheck::Unclear) {
+    if is_only_described(request.command) {
         return Err(Failure::new(1, format!(
             "no check was run: this describes a diffcheck, and a shell would act on characters in it: {}. Landing compares the changed files itself, so such a line is \
              not needed. Describe it as \"diffcheck <id>: <text>\", or list the command: lbo.sh backlog set <id> '{{\"checks\": [...]}}'",

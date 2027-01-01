@@ -53,6 +53,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   A reset time without a date is the next such time, not always the one of tomorrow.
 - A stopped loop session leaves nothing behind, also not a process that left the session's process tree. On macOS, one of Apple's own programs that
   left it within a second can still escape. No loop starts beside a session whose loop was killed; lbo names the process to end.
+- `LBO_CODEX_FLAGS` no longer takes the place of the permission profile, unless the flags themselves say what a session may do (`--sandbox`, `--profile`).
 
 ## [0.12.0] - 2027-01-01
 

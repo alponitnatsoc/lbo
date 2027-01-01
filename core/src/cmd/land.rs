@@ -122,6 +122,10 @@ fn take_back(repo: &Repo, before: &str, after: &str, tip: &str) -> Option<Vec<Ve
     if !repo.holds(before, after) {
         return None;
     }
+    // What somebody staged meanwhile stays on disk, unstaged: a reset would delete it.
+    if !repo.ok(&["diff", "--cached", "--quiet", after]) && !repo.ok(&["reset", "-q", after]) {
+        return None;
+    }
     let found = swept(repo, &[before, after], tip);
     if found.is_empty() {
         return repo.ok(&["reset", "-q", "--keep", before]).then_some(found);
@@ -279,10 +283,12 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     stop_at("merged");
     // A checkpoint per requirement: a local tag, and where the branch was before, so `rollback` can undo it.
     let after = git::run(&repo.root, &["rev-parse", "HEAD"])?;
-    if after != tip
-        && let Err(differs) = repo.same_content(&repo.tree_of(&after), &after, &repo.tree_of(&tip))
-        && !repo.needed_checks().is_empty()
-    {
+    // `ff` lands the very commit that was checked, and `squash` one commit on top of where the branch was.
+    let is_own = if want == "ff" { after == tip } else { repo.rev(&format!("{after}^1")).as_deref() == Some(before.as_str()) };
+    let same = repo.same_content(&repo.tree_of(&after), &after, &repo.tree_of(&tip));
+    // Without checks there is none that a hook's change to lbo's own commit could have missed.
+    let differs = same.err().filter(|_| !is_own || !repo.needed_checks().is_empty()).or((!is_own).then(|| " it made a commit of its own".to_string()));
+    if after != tip && let Some(differs) = differs {
         // A hook changed the files while git committed or merged, or added a commit, and no check has run on that. Nothing
         // is lost: git still has the commits.
         let did = if want == "squash" { "committed" } else { "merged" };

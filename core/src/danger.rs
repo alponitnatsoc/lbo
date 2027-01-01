@@ -67,8 +67,9 @@ const LOSES_DATA: [&str; 15] = [
     "removecolumn(", "remove_column", "dropdatabase(", "dropcollection(", "deletemany({})", "deletemany()",
 ];
 
-/// What a command line does that cannot be taken back, in its own words.
-pub fn in_command(line: &str) -> Option<(Danger, String)> {
+/// All that a command line does that cannot be taken back, in its own words.
+pub fn in_command(line: &str) -> Vec<(Danger, String)> {
+    let mut found = Vec::new();
     for part in line.split([';', '&', '|', '\n', '(', ')', '`', '"', '\'', '{', '}', ',']) {
         let words: Vec<&str> = part.split_whitespace().collect();
         if words.contains(&"--dry-run") || words.iter().any(|word| word.starts_with("--dry-run=")) {
@@ -79,15 +80,15 @@ pub fn in_command(line: &str) -> Option<(Danger, String)> {
             for (danger, _, subs) in COMMANDS.iter().filter(|(_, name, _)| *name == program) {
                 let rest = words.get(at + 1..).unwrap_or_default();
                 if let Some(sub) = subs.iter().find(|sub| follows(rest, sub)) {
-                    return Some((*danger, format!("{program} {sub}").trim().to_string()));
+                    found.push((*danger, format!("{program} {sub}").trim().to_string()));
                 }
             }
             if let Some(task) = program.strip_prefix("db:").filter(|task| ["drop", "reset", "migrate", "rollback", "schema:load"].contains(task)) {
-                return Some((Danger::Data, format!("db:{task}")));
+                found.push((Danger::Data, format!("db:{task}")));
             }
         }
     }
-    None
+    found
 }
 
 /// Do these words come next, after options and what an option takes?
@@ -106,18 +107,18 @@ fn follows(words: &[&str], wanted: &str) -> bool {
 }
 
 /// What a line of code does that cannot be taken back.
-fn in_code(line: &str) -> Option<(Danger, String)> {
+fn in_code(line: &str) -> Vec<(Danger, String)> {
     let plain = line.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     if ["#", "//", "--", "*", "<!--"].iter().any(|comment| plain.starts_with(comment)) {
-        return None;
+        return Vec::new();
     }
+    let mut found = in_command(line);
     if let Some(what) = LOSES_DATA.iter().find(|what| plain.contains(**what)) {
-        return Some((Danger::Data, what.trim_end_matches('(').to_string()));
+        found.push((Danger::Data, what.trim_end_matches('(').to_string()));
+    } else if plain.contains("delete from ") && !plain.contains(" where") {
+        found.push((Danger::Data, "delete from, without where on that line".to_string()));
     }
-    if plain.contains("delete from ") && !plain.contains(" where") {
-        return Some((Danger::Data, "delete from, without where on that line".to_string()));
-    }
-    in_command(line)
+    found
 }
 
 /// A file that changes how data is stored when somebody runs it.
@@ -148,8 +149,8 @@ fn in_diff(diff: &str) -> Vec<(Danger, String)> {
             let start = line.split('+').nth(1).and_then(|new| new.split([',', ' ']).next());
             at = start.and_then(|start| start.parse().ok()).unwrap_or(0);
         } else if !in_header && let Some(added) = line.strip_prefix('+') {
-            if !file.is_empty() && let Some((danger, what)) = in_code(added) {
-                found.push((danger, format!("{file}:{at}: {what}")));
+            if !file.is_empty() {
+                found.extend(in_code(added).into_iter().map(|(danger, what)| (danger, format!("{file}:{at}: {what}"))));
             }
             at += 1;
         }
@@ -158,12 +159,44 @@ fn in_diff(diff: &str) -> Vec<(Danger, String)> {
 }
 
 impl Repo<'_> {
-    /// What the change adds that can lose data while no check protects it, or that reaches outside, with the way on.
-    pub fn danger_missing(&self, base: &str, tip: &str) -> Result<Option<String>, Failure> {
+    /// What a landing by hand added to the change, in a resolved conflict for example. What the change itself has is asked
+    /// about before. The person's yes counts when it came after the landing.
+    pub fn danger_in_landing(&self, base: &str, tip: &str, landed: &str) -> Result<Option<String>, Failure> {
+        let parent = self.rev(&format!("{landed}^1")).unwrap_or_default();
+        if landed == tip || parent.is_empty() {
+            return Ok(None);
+        }
+        let what = |found: Vec<(Danger, String)>| -> Vec<(Danger, String)> {
+            found.into_iter().map(|(danger, text)| (danger, text.split(':').enumerate().filter(|(at, _)| *at != 1).map(|(_, part)| part).collect::<Vec<_>>().join(":"))).collect()
+        };
+        let known = what(self.dangers(base, tip)?);
+        let is_protected = self.needed_checks().iter().any(|check| check.data);
+        let mut new = what(self.dangers(&parent, landed)?);
+        new.retain(|one| !known.contains(one) && (one.0 == Danger::Outside || !is_protected));
+        let when = self.read(&["log", "-1", "--format=%ct", landed]).unwrap_or_default().trim().parse::<f64>().unwrap_or(f64::MAX);
+        let id = format!("{}-risk", self.fid);
+        let last = proof::records_in(&self.state.join("decisions.jsonl")).into_iter().rfind(|entry| field(entry, "id") == id);
+        let is_yes = last.is_some_and(|yes| field(&yes, "by") == "person" && proof::is_approve(field(&yes, "decision")) && yes.get("at").and_then(Value::as_f64).is_some_and(|at| at >= when));
+        if new.is_empty() || is_yes {
+            return Ok(None);
+        }
+        let list: String = new.iter().take(10).map(|(_, what)| format!("\n    {what}")).collect();
+        Ok(Some(format!(
+            "  the landing {} itself adds what can lose data or reaches outside, and {} did not have it:{list}\n  Only the person's own yes counts (unattended: lbo.sh park): lbo.sh decide --by person {id} \"<question>\" \"APPROVE\" \"<why>\"",
+            landed.get(..9).unwrap_or(landed), self.fid
+        )))
+    }
+
+    fn dangers(&self, base: &str, tip: &str) -> Result<Vec<(Danger, String)>, Failure> {
         let args = ["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=AM", base, tip];
         let answer = git::command(&self.root, &args).output().ok().filter(|answer| answer.status.success());
         let Some(answer) = answer else { return Err(Failure::new(1, format!("git could not compare {base} with {tip}"))) };
-        let found = in_diff(&String::from_utf8_lossy(&answer.stdout));
+        Ok(in_diff(&String::from_utf8_lossy(&answer.stdout)))
+    }
+
+    /// What the change adds that can lose data while no check protects it, or that reaches outside, with the way on.
+    pub fn danger_missing(&self, base: &str, tip: &str) -> Result<Option<String>, Failure> {
+        let found = self.dangers(base, tip)?;
         let is_protected = self.needed_checks().iter().any(|check| check.data);
         let open: Vec<&(Danger, String)> = found.iter().filter(|(danger, _)| *danger == Danger::Outside || !is_protected).collect();
         if open.is_empty() || self.approved_now("risk", tip) {
@@ -190,7 +223,8 @@ impl Repo<'_> {
     /// May this command run here? One that reaches outside needs the person's yes to exactly this command; one that can
     /// lose data needs it in an unattended session, unless it is one of the requirement's data checks.
     pub fn refused_command(&self, command: &str, is_unattended: bool) -> Option<String> {
-        let (danger, what) = in_command(command)?;
+        let all = in_command(command);
+        let (danger, what) = all.iter().find(|(danger, _)| *danger == Danger::Outside).or(all.first()).cloned()?;
         if danger == Danger::Data && (!is_unattended || self.needed_checks().iter().any(|check| check.data && check.cmd.as_deref() == Some(command))) {
             return None;
         }
@@ -218,11 +252,11 @@ mod tests {
     #[test]
     fn commands() {
         let outside = ["git push", "git -C x push origin main", "make && npm publish", "CI=1 npx wrangler deploy --env prod", "sh -c 'kubectl --context a apply -f x'", "/usr/bin/terraform apply", "vercel --prod"];
-        assert!(outside.iter().all(|text| in_command(text).is_some_and(|(danger, _)| danger == Danger::Outside)));
+        assert!(outside.iter().all(|text| in_command(text).iter().any(|(danger, _)| *danger == Danger::Outside)));
         let data = ["npx prisma migrate reset --force", "dropdb app", "bin/rails db:drop", "python manage.py migrate", "aws --profile x s3 rm s3://b --recursive"];
-        assert!(data.iter().all(|text| in_command(text).is_some_and(|(danger, _)| danger == Danger::Data)));
+        assert!(data.iter().all(|text| in_command(text).iter().any(|(danger, _)| *danger == Danger::Data)));
         for text in ["git stash push", "npm publish --dry-run", "make deploy-docs", "cargo test push", "git log --grep push", "npm test", "terraform plan", "kubectl get pods"] {
-            assert_eq!(in_command(text), None, "{text}");
+            assert!(in_command(text).is_empty(), "{text}");
         }
     }
 

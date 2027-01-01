@@ -1904,7 +1904,7 @@ t_hook_after() {   # a hook that runs after the landing, and commits something n
     no "a hook changed files while git" "${LAND[@]}"; [ "$how $name" = "squash post-merge" ] || says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'
     rm ".git/hooks/$name"; ok "${LAND[@]}"; same a "$(cat src/a.x)" "what landed"
     proving; ok exec x "$CHECK"; land_as $how; hook $name '[ ! -e .git/once ] || exit 0; : > .git/once; mkdir -p docs; echo b > docs/n.md; git add docs; git commit -qm docs'
-    if [ "$how $name" = "squash post-merge" ]; then no "it made a commit of its own" "${LAND[@]}"; else ok "${LAND[@]}"; holds docs/n.md; ok rollback R01; gone_from src/a.x; fi   # no check is about documents
+    no "it made a commit of its own" "${LAND[@]}"; same "$(git rev-parse HEAD)" "$(git rev-parse main)" "main"; is "$S/backlog.json" '.items[0].checkpoint == null'; rm ".git/hooks/$name"; rm -rf docs; ok "${LAND[@]}"   # also one with documents only
   done; done
 }
 t_leftovers_edited() {   # a checkout that a failed batch kept is removed by the next one, but not when somebody changed something in it
@@ -1952,6 +1952,40 @@ t_stop_all() {   # a stop reaches what left the session, and no loop starts besi
   if LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1; then fail "a second loop started beside the session"; fi; says "End it first: kill $(cat "$T/session")"
   kill "$(cat "$T/session")"; for n in $(seq 50); do [ "$(lives "$(cat "$T/session")")" = no ] && break; sleep 0.1; done
   LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true; no_says "End it first"
+}
+t_safety_review() {   # found in the review of the safety work
+  local how d p n
+  # the program itself, without lbo.sh, in a loop session
+  proving "$CHECK"; checks=$((checks + 1))
+  if LBO_LOOP_SESSION=1 "$LBO_CORE" decide --home "$LBO_HOME" --project "$S" --lane "$S" --root "$PWD" -- --by person R01-risk q APPROVE w > "$T/out" 2>&1; then fail "lbo-core took a person's yes from a session"; fi
+  if LBO_LOOP_SESSION=1 "$LBO_CORE" decide --home "$LBO_HOME" --project "$S" --lane "$S" --root "$PWD" --by person -- R01-risk q APPROVE w > "$T/out" 2>&1; then fail "lbo-core took a person's yes from a session"; fi; says "cannot record a yes"
+  # a data check that also pushes, and one line that does both
+  proving "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{checks: [$c, "true dropdb app && git push"], data_risk: "users", data_checks: [$c, "true dropdb app && git push"]}')"; no "git push reaches outside" exec x "true dropdb app && git push"
+  proving "$CHECK"; put "$I" src/a.x 'run: dropdb app && npm publish' both; ok exec check-1 "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; no "src/a.x:1: npm publish" land ff
+  # what a merge by hand adds
+  proving "$CHECK"; way manual; git merge -q --no-ff --no-commit lbo/R01/integration; echo "DROP TABLE users;" > src/b.x; git add src/b.x; git commit -qm "merge R01"; (cd "$I" && git merge -q --ff-only main); ok exec check-1 "$CHECK"; git -C "$I" reset -q --hard HEAD^2
+  no "drop table" gate next; says "itself adds"; ok decide --by person R01-risk "may it?" "APPROVE" "empty"; "$L" gate next > "$T/out" 2>&1 || true; no_says "itself adds"
+  # a hook's commit, for a requirement without checks and for documents only
+  for how in ff squash; do
+    proving "$CHECK"; way $how; edit backlog.json '.items[0].docs_paths = ["docs"]'; hook post-merge 'mkdir -p docs; echo hook > docs/h.md; git add docs/h.md; git commit -qm hook --no-verify -- docs/h.md'
+    ok exec check-1 "$CHECK"; n=$(git rev-parse HEAD); no "a hook changed files while git" "${LAND[@]}"; same "$n" "$(git rev-parse HEAD)" "the branch after $how"; rm -f .git/hooks/post-merge
+  done
+  # an ignored file that somebody edits in a checkout that a failed batch kept
+  fresh; printf '*.env\n' > .gitignore; git add .gitignore; git commit -qm ignore; ok backlog import '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test ! -e src"]}]}'; ok next A; ok feature defer 2 later
+  ok tasks '[{"id":"T","title":"t","wt":"_int","writes":["src"]}]'; "$L" flow > "$T/out" 2>&1 || true; echo a > "$S/wt/_int/src"; ok commit T work; ok finish T DONE; ok flow
+  "$L" batch > "$T/out" 2>&1 || true; d=$(find "$S" -maxdepth 1 -name 'build-batch.*'); echo mine > "$d/my.env"; "$L" clean > "$T/out" 2>&1 || true; same mine "$(cat "$S"/kept/*/my.env 2>/dev/null)" "the ignored file"
+  # a description inside lbo.sh exec
+  proving "$CHECK"; no "no check was run" exec x "diffcheck R01: only \$(touch $T/ran) src"; gone_from "$T/ran"
+  # a log whose lbo was killed
+  n=$(printf 'ghp_%s' a8Kd02LmQz7Xw4Rt9Bv1a8Kd02LmQz7Xw4Rt9Bv1); echo "token $n" > "$S/logs/R01-x.log"; sh -c 'echo $$' > "$T/pid"; echo "{\"pid\": $(cat "$T/pid")}" > "$S/logs/R01-x.log.run"; "$L" backlog set R01 '{"title":"x"}' > /dev/null 2>&1 || true
+  cp "$S/logs/R01-x.log" "$T/out"; no_says "$n"
+  # a model of one's own keeps the profile of a Codex session
+  clis; fresh; ok backlog import "$ITEMS"; export LBO_CODEX_FLAGS="--model x"; begins codex 1; unset LBO_CODEX_FLAGS; says_args 'default_permissions="lbo"'; says_args --model
+  # the turn is killed, but neither its driver nor its session
+  working; printf '%s\n' '#!/bin/bash' 'echo $$ >> "$T_DIR/session"; exec sleep 60' > "$T/session.sh"; chmod +x "$T/session.sh"; rm -f "$T/session"
+  T_DIR=$T LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1 & p=$!
+  for n in $(seq 100); do [ -s "$T/session" ] && [ -s "$S/logs/loop-session" ] && break; sleep 0.1; done; kill -9 "$(ps -o ppid= -p "$(head -1 "$T/session")" | tr -d ' ')"; wait $p 2>/dev/null || true
+  same 1 "$(grep -c . "$T/session")" "sessions that were started"; says "End it first"; xargs kill < "$T/session" 2>/dev/null || true
 }
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one

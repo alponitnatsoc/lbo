@@ -108,11 +108,15 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         store::settle(&PathBuf::from(home))?;
         return Ok(ExitCode::SUCCESS);
     }
-    let args = Args::parse(given)?;
+    let mut args = Args::parse(given)?;
     if command == "overlap" {
         return overlap(&args, out);
     }
     let folders = &args.folders()?;
+    // The same rule as for lbo.sh: a loop session that calls this program itself is no person either.
+    if let Some(way_out) = owner::unattended(&folders.project) {
+        args.set("unattended", way_out);
+    }
     let orphans = if command == "status" { args::read_stdin().map_err(|e| Failure::new(1, format!("cannot read the orphaned work: {}", e.message)))? } else { String::new() };
     state_command(&command, folders, &args, &orphans, out)
 }

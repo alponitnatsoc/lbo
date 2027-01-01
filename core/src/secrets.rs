@@ -200,6 +200,13 @@ pub fn sweep(state: &Path) {
             eprintln!("lbo: {} had something like a key, a token or a password in it; it says {HIDDEN} there now", file.display());
         }
     }
+    // The log of a check whose lbo was killed before it could clean it. Its record stays next to it.
+    for record in glob(&state.join("logs")).into_iter().filter(|file| file.to_string_lossy().ends_with(".log.run")) {
+        let pid = fs::read(&record).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()?.get("pid")?.as_u64());
+        if pid.is_some_and(|pid| crate::process::is_gone(&pid.to_string())) {
+            hide_in(&record.with_extension(""));
+        }
+    }
 }
 
 #[cfg(test)]
