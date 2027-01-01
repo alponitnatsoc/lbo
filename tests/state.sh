@@ -2463,6 +2463,15 @@ t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a 
   proving 'test ! -s src/a.x || { echo "error: broken"; false; }'; no "the change broke it" verify
   proving 'echo fine; exit 3'; no "names no failure, so lbo can't tell" verify; is "$S/logs/before.jsonl" '.result == "unclear"'
 }
+t_followup_orchestrator_tests() {   # proves 1.5: with the person there, the orchestrator's yes to changed tests does not count; theirs does
+  local by
+  for by in "" "--by orchestrator" "--by decider"; do
+    proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
+    # shellcheck disable=SC2086
+    ok decide $by R01-testdiff q APPROVE w; no "tests/a_test.sh: assert one" land ff; no "TEST CHANGES: 1" testdiff all
+  done
+  ok decide --by person R01-testdiff q APPROVE w; ok testdiff all; says "none new"; ok land ff; no_says "approved in your name"
+}
 t_trust_changed_test() {   # a weakened test needs a yes of somebody else than the one who changed it
   proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
   no_alone "cannot approve R01-testdiff itself" decide R01-testdiff q APPROVE w; no_alone "cannot approve R01-testdiff itself" decide --by decider R01-testdiff q APPROVE w
@@ -2571,7 +2580,7 @@ t_trust_findings() {   # what the review of these rules found: each was a way ar
   ok start R01 security; ok finish R01 security DONE; says "no verdict recorded"; no "was of other content" land ff; same "Verdict: CLEAR" "$(cat "$S/findings/security-R01.md.old")" "the earlier answer"
   printf 'Decision: APPROVE\nLimit: none\n\nseen\n' > "$S/findings/decision-R01-testdiff.md"; ok start R01-testdiff decider; no "must begin with a Decision: line" finish R01-testdiff decider DONE
   # a yes to changed tests that an earlier version let an unattended session give itself
-  kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh 'setup 1' weaker; ok decide R01-testdiff q APPROVE w; no_alone "grep -q new src/a.x" testdiff all; ok testdiff all
+  kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh 'setup 1' weaker; ok decide R01-testdiff q APPROVE w; no_alone "grep -q new src/a.x" testdiff all; no "grep -q new src/a.x" testdiff all
   # the folder is clean for each of the two runs, ignored files too
   kinded behavior 'test -e .stamp || { : > .stamp; exit 1; }'; echo .stamp >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; put "$I" src/a.x new work; : > "$I/.stamp"; no "it fails in a fresh checkout of the new code as well" verify
   # a check that failed without the change, and then waits for the full run, was not seen to pass on what lands

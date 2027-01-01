@@ -31,6 +31,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   folder of its own, and says whether it failed in the same way: the same exit code and the same failures, leaving out times, temporary
   paths and addresses. A run that didn't end, or output that names no failure, counts as not the same. What it saw is kept in
   `logs/before.jsonl`. Approving a failed check is unchanged for now.
+- **Changed tests with you present.** Only your own yes, or the answer of a Decider that ran, approves them. The orchestrator's
+  yes doesn't count, also with you present.
 - **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
 
 ### Changed
