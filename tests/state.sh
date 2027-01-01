@@ -1919,6 +1919,16 @@ t_leftovers_edited() {   # a checkout that a failed batch kept is removed by the
     "$L" $how > "$T/out" 2>&1 || true; same new "$(cat "$S"/kept/*/notes.txt)" "the new file after another $how"
   done
 }
+t_limit_alone() {   # one runtime meets its limit, and its CLI ends as if it had failed: the loop waits for the reset and goes on, however often
+  local n rt
+  for rt in claude codex; do
+    relay_up; for n in 1 2 3 4; do printf '%s\n' "echo \"100 $((NOW + n * 18000)) 20 $((NOW + 259200))\" > \"\$R/$rt.usage\"; exit 1" > "$R/do.$n"; done
+    relay $rt 9 0; ran "$rt $rt $rt $rt $rt"; began 2 18060; began 5 72060; says "the session ended at the usage limit of $rt: 100% of its usage window is used"; no_says "loop: halted"
+  done
+  relay_up; echo "echo \"10 $((NOW + 3600)) 100 $((NOW + 90000))\" > \"\$R/claude.usage\"; exit 1" > "$R/do.1"; relay claude 5 0; ran "claude claude"; began 2 90060; says "100% of its week is used"
+  relay_up; for n in 1 2 3; do echo 'exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"; says "loop: halted"   # a failure with room left is one
+  relay_up; for n in 1 2 3; do echo 'echo bad > "$R/claude.usage"; exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"
+}
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
   proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow

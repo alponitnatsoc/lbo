@@ -49,6 +49,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - A `post-merge` or `post-commit` hook that changes what lands, or adds a commit that no check has seen, is refused, and the branch goes back to
   where it was. Before, `ff` did not look, and a `squash` left the hook's commit there.
 - `lbo batch`, `lbo verify` and `lbo clean` no longer delete what you changed in the checkout of a failed run. It moves to `kept/`, as other worktrees do.
+- A loop with one runtime waits when its CLI ends at the usage limit, and goes on after the reset. Before, three such sessions stopped the loop.
+  A reset time without a date is the next such time, not always the one of tomorrow.
 
 ## [0.12.0] - 2027-01-01
 

@@ -499,6 +499,10 @@ impl<'a> Driver<'a> {
                 }
                 _ => {}
             }
+            if rc != 0 && !self.is_relay() && self.hit_a_limit()? {
+                (self.fails, self.stale) = (0, 0); // the next turn of this loop waits
+                continue;
+            }
             if rc != 0 {
                 self.fails += 1;
             } else {
@@ -747,6 +751,30 @@ impl<'a> Driver<'a> {
         };
         check()?;
         Ok(figures)
+    }
+
+    /// A CLI that meets its usage limit ends like one that failed. So after a failure it is asked for its figures; when a
+    /// window is used up, the loop waits for the reset. True when it has to.
+    fn hit_a_limit(&mut self) -> Step<bool> {
+        if env("LBO_CMD").is_some() {
+            return Ok(false);
+        }
+        let runtime = self.runtime.clone();
+        let Some(figures) = self.usage_of(&runtime)? else { return Ok(false) };
+        // The CLIs round, so 99% can be all of it.
+        let is_full = |used: &str| used.parse::<f64>().is_ok_and(|used| used >= 99.0);
+        let (what, used, reset) = if is_full(&figures.week) {
+            ("week", &figures.week, &figures.week_reset)
+        } else if is_full(&figures.five) {
+            ("usage window", &figures.five, &figures.five_reset)
+        } else {
+            return Ok(false);
+        };
+        self.say(format!("loop: the session ended at the usage limit of {runtime}: {used}% of its {what} is used"))?;
+        let now = self.now();
+        let known = reset.parse::<i64>().is_ok_and(|reset| reset > now);
+        let words = if known { vec!["wait", reset, "--rate-limit"] } else { vec!["wait", "--rate-limit"] };
+        Ok(self.setl_status(&words, true) == 0)
     }
 
     /// Saves a runtime's figures; returns its word for `loop relay`: its name, and what stops it besides the 5-hour window.
