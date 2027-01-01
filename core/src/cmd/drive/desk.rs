@@ -272,6 +272,13 @@ impl Driver<'_> {
         let desk = self.made_desk(folder, &root, on, at).or_else(|why| fail(2, format!("loop: cannot set up the driver's own records: {why}")))?;
         // A loop that was cut off did not look at what its last session left.
         let left = fs::read_to_string(desk.folder.join("running")).ok();
+        // A project that was deleted and made again at the same place has nothing to do with what was left here.
+        let at_left = left.as_ref().and_then(|left| serde_json::from_str::<Value>(left).ok()).map(|left| field(&left, "at").to_string()).unwrap_or_default();
+        let is_another = !at_left.is_empty() && !git::ok(&root, &["cat-file", "-e", &format!("{at_left}^{{commit}}")]);
+        if is_another {
+            warn(format!("loop: the last loop here was cut off at commit {at_left}, which this repository does not have. It counts as another project, and nothing of that loop is taken over"))?;
+        }
+        let left = left.filter(|_| !is_another);
         let was_cut_off = left.is_some();
         let moved = left.and_then(|left| desk.moved_since(&left));
         let old: Vec<Value> = if was_cut_off { array(&model::read(&desk.folder.join("known.json")).unwrap_or_default(), "items").to_vec() } else { Vec::new() };
