@@ -88,7 +88,7 @@ impl Ctx {
         let name = root.file_name().unwrap_or(root.as_os_str()).as_encoded_bytes();
         let sum = cksum(root.as_os_str().as_encoded_bytes());
         let mut path = self.home.clone().into_os_string();
-        path.push(format!("/projects/{}-{sum}", plain(name, by_characters())));
+        path.push(format!("/projects/{}-{sum}", plain_name(name)));
         PathBuf::from(path)
     }
 
@@ -212,6 +212,11 @@ pub fn place(file: &Path, text: &str) -> Result<(), Failure> {
     }
     let why = placed.err().map_or(String::new(), |e| format!(": {e}"));
     Err(Failure::new(1, format!("cannot write {}{why}", file.display())))
+}
+
+/// A name with everything but letters, digits, `.`, `_` and `-` replaced, in the language of this process.
+pub fn plain_name(name: &[u8]) -> String {
+    plain(name, by_characters())
 }
 
 /// `tr -c 'A-Za-z0-9._-' '_'`: macOS tr replaces a character by one `_` in a UTF-8 locale, GNU tr each of its bytes.

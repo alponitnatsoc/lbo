@@ -138,6 +138,13 @@ pub fn terminal_size() -> Option<(u16, u16)> {
     Some((size.ws_row, size.ws_col))
 }
 
+/// A shell pattern as `case` reads it: `*` and `?` match `/` and a leading dot too; `\` takes the next character as it is.
+pub fn pattern_matches(pattern: &[u8], name: &[u8]) -> bool {
+    let (Ok(pattern), Ok(name)) = (CString::new(pattern), CString::new(name)) else { return false };
+    // SAFETY: both are live, terminated strings that fnmatch only reads.
+    unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0 }
+}
+
 /// A moment as a clock and calendar show it.
 pub struct Calendar {
     pub year: i32,

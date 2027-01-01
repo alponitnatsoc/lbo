@@ -8,6 +8,8 @@ mod init;
 mod path;
 mod roles;
 pub mod setup;
+mod exec;
+mod watch;
 
 use std::process::ExitCode;
 
@@ -31,6 +33,8 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "graph-int" => graph::integration(ctx, args, out),
         "init" => init::run(ctx, args, out),
         "doctor" => doctor::run(ctx, args, out),
+        "exec" => exec::run(ctx, args, out),
+        "watch" => watch::run(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),

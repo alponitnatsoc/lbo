@@ -51,6 +51,17 @@ impl Out {
         }
     }
 
+    /// `raw` for what may not be text, such as the end of a log.
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        match &mut self.collected {
+            Some(collected) => collected.push_str(&String::from_utf8_lossy(bytes)),
+            None => {
+                let mut stdout = std::io::stdout();
+                self.broken |= stdout.write_all(bytes).and_then(|()| stdout.flush()).is_err();
+            }
+        }
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.terminal
     }
