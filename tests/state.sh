@@ -1689,7 +1689,7 @@ t_relay_unreadable() {   # without a figure the ledger counts, and nothing stops
 t_relay_missing() {   # one CLI not installed or logged out: the other works as if it were alone
   relay_up; rm "${R:?}/bin/codex"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not installed"; same 1 "$(grep -c 'waiting until' "$T/out")" "waits"
   relay_up; : > "$R/codex.out"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not logged in"
-  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed)"
+  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed or is missing from PATH)"
   # shellcheck disable=SC2016
   relay_up; echo ': > "$R/claude.out"' > "$R/do.1"; relay claude codex 5 0; ran "claude codex"; says "codex works now (claude: is not logged in)"
   relay_up; : > "$R/codex.out"; : > "$R/claude.out"; relay claude codex 5 1; ran ""; says "no runtime can work"; is "$S/board.json" '.loop.status == "HALT"'
