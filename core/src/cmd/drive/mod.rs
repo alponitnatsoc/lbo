@@ -986,7 +986,7 @@ impl<'a> Driver<'a> {
                 let mut wanted = String::new();
                 for round in 1..=2 {
                     let packet = looks::packet(&root, &self.setup.state, &asked, &wanted);
-                    let _ = fs::write(looks::packet_file(&self.setup.state, &id, round), &packet.text);
+                    looks::write_own(&looks::packet_file(&self.setup.state, &id, round), &packet.text);
                     let command = self.look_command(&runtime, &model, &asked, &packet, round);
                     let mut heard = Vec::new();
                     let rc = self.run_turn(command, &runtime, Some(&mut heard))?;

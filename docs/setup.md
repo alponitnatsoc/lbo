@@ -150,7 +150,7 @@ later more easily. When nothing is set, it works as if there were users. Checks 
 **How far is the project?** `lbo backlog project '{"stage": "development"}'` (or `users`, or `money` for real users with money or private
 data) sets what makes an approval in your name critical, so that a second model has to agree before it counts. In development: security,
 data loss and money. With users, and with money: also private data and code that many parts share (a folder named `shared` or `common`).
-Nothing set counts as real users, and `has_users: false` as in development. At every stage a failed check, lost data, publishing and what a
+Nothing set counts as real users, and `has_users: false` as in development. An unattended session can set neither. At every stage a failed check, lost data, publishing and what a
 requirement keeps for you stay yours, and a review finding about security, data loss or money gets the second look whatever the requirement's risk.
 
 **A repository without agent files.** `lbo backlog project '{"clean_repo": true}'` (off by default; `null` turns it off) keeps

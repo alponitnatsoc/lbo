@@ -22,6 +22,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   model gets only that, and can't read the project. It may answer "not enough" and name what it needs; it gets one more packet. After that the
   item waits for you and the loop goes on. Its model is `models.look`.
 - **`stage` of a project:** `development`, `users` or `money` sets what makes an approval critical. Nothing set counts as real users.
+  Only the person sets it, or `has_users`: an unattended session can't.
   A review finding about security, data loss or money gets the second look also when its requirement is low risk.
 - **Credentials in Claude loops.** A Claude loop session can't read what programs sign in with, or the project's `.env` files, with its
   tools or through a command: lbo starts it with settings that deny them and Claude Code's sandbox on. The repository's own deny rules

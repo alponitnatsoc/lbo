@@ -468,7 +468,14 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         }
         ["import", given] => import(folders, args::json_input(given)?, out),
         ["set", id, given] => set_item(folders, id, args::json_input(given)?, args, out),
-        ["project", given] => set_project(folders, args::json_input(given)?, out),
+        ["project", given] => {
+            let fields: Map<String, Value> = args::json_input(given)?;
+            // What makes an approval critical is the person's to lower, not a session's that wants one to count.
+            if args.option("unattended").is_some() && let Some(name) = ["stage", "has_users"].into_iter().find(|name| fields.contains_key(*name)) {
+                return refuse(format!("{name} says how much an approval puts at stake, so only the person sets it; an unattended session goes on with other work"));
+            }
+            set_project(folders, fields, out)
+        }
         ["partial", id, missing] if !missing.trim().is_empty() => partial(folders, id, missing, out),
         ["record-batch", given] => record_batch(folders, args::json_input(given)?, out),
         ["release-check", check] => release_check(folders, check, out),

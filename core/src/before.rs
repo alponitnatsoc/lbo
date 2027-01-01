@@ -26,7 +26,8 @@ pub struct Before<'a> {
 }
 
 /// Words of a line that reports a failure.
-const MARKS: [&str; 10] = ["fail", "error", "panic", "assert", "not ok", "exception", "traceback", "✗", "✘", "expected"];
+/// Lines that show the values of a failed assertion count too: `left:`, `right:`, `actual`, `got`.
+const MARKS: [&str; 14] = ["fail", "error", "panic", "assert", "not ok", "exception", "traceback", "✗", "✘", "expected", "left:", "right:", "actual", "got:"];
 /// Ends of a word that is a duration.
 const UNITS: [&str; 7] = ["ms", "s", "sec", "secs", "seconds", "min", "m"];
 
@@ -124,6 +125,8 @@ mod tests {
         assert!(same_way((0, ""), (1, new), &[]).unwrap_err().contains("broke"));
         assert!(same_way((1, ""), (1, ""), &[]).unwrap_err().contains("can't tell"));
         assert!(same_way((1, "here /w/a failed\n"), (1, "here /w/b failed\n"), &["/w/a", "/w/b"]).is_ok());
+        let rust = |left: &str| format!("assertion `left == right` failed at src/a.rs:9\n  left: {left}\n right: 2\n");
+        assert!(same_way((101, &rust("1")), (101, &rust("3")), &[]).unwrap_err().contains("new way"));
         assert_eq!(failures("a ok\n12:01:33 error at 0xdeadbeef\n", &[]).into_iter().collect::<Vec<_>>(), vec!["<time> error at <addr>".to_string()]);
     }
 }

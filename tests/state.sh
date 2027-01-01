@@ -2073,6 +2073,14 @@ t_followup_stage() {   # proves 2.5: the stage sets what is critical; unknown co
   staged '{"stage": "development"}' src/privacy/form.x; no_says "it does not count yet"; ok_alone land ff; no_says "critical"
   staged '{"has_users": false}' src/shared/util.x; no_says "it does not count yet"
   staged '{"stage": "development"}' src/auth/login.x; says "it does not count yet"; says "it changes src/auth/login.x"
+  no_alone "only the person sets it" backlog project '{"stage": "development"}'; no_alone "only the person sets it" backlog project '{"has_users": false}'   # review finding 5
+}
+t_followup_packet_safe() {   # review findings 3 and 12: the packet stays within its limit, and lbo writes it through no planted link
+  weaker "$RISKY"; (cd "$I" && for i in $(seq 60); do echo x > "src/f$i.x"; done && git add -A && git commit -qm many); ok exec check-1 "$CHECK"; decides ""
+  echo keep > "$T/victim"; ln -s "$T/victim" "$S/findings/judge-R01-testdiff.packet-1.md"; looks 1 AGREE; relay claude 2 0; says "agrees"
+  same keep "$(cat "$T/victim")" "the file behind a planted link"; holds "$S/findings/judge-R01-testdiff.packet-1.md"
+  [ "$(wc -c < "$S/findings/judge-R01-testdiff.packet-1.md")" -le 24000 ] || fail "the packet should stay within 24,000 characters"
+  cp "$S/findings/judge-R01-testdiff.packet-1.md" "$T/out"; says "- and 41 more files"
 }
 reviewed() {   # R01 is low risk; the review $1 found $2, and the Decider of a loop session says the finding may stay
   proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; mkdir -p "$S/findings"; printf 'Verdict: FINDINGS 1\n%s\n' "$2" > "$S/findings/$1-T1.md"

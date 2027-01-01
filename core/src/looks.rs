@@ -285,6 +285,8 @@ pub fn change_file(state: &Path, id: &str) -> PathBuf {
 /// How much text a packet may hold. About 6,000 tokens: a few hundred lines of change, the size of one or two tasks,
 /// and a small part of a usage window per look. What does not fit is named, with its size, so the reviewer can ask for it.
 pub const PACKET_LIMIT: usize = 24_000;
+/// How many left-out parts are named one by one; room for them is kept below the limit.
+const LEFT_OUT_SHOWN: usize = 20;
 /// What one part of the packet other than the change may take.
 const PART_LIMIT: usize = 3_000;
 
@@ -338,16 +340,17 @@ pub fn packet(root: &Path, state: &Path, asked: &Decision, wanted: &str) -> Pack
     if what == "review" {
         for (review, seen) in board.pointer("/feature/reviews").and_then(Value::as_object).into_iter().flatten() {
             if field(seen, "verdict") != "pass" {
-                findings.push_str(&format!("### {review} ({})\n{}\n", field(seen, "file"), file_text(Path::new(field(seen, "file")))));
+                findings.push_str(&format!("### {review} ({})\n{}\n", field(seen, "file"), finding_text(state, field(seen, "file"))));
             }
         }
         part("The review findings that stay", &findings, &mut left_out);
     }
     let tip = asked.tip.clone().unwrap_or_default();
+    let approved_tree = git_out(root, &["rev-parse", "-q", "--verify", &format!("{tip}^{{tree}}")]).trim().to_string();
     let mut runs: Vec<(String, String)> = Vec::new();
     for run in crate::proof::records_in(&state.join("logs/runs.jsonl")).iter().filter(|run| field(run, "req") == fid) {
         let rc = run.get("rc").and_then(Value::as_f64).map_or("?".to_string(), |rc| format!("{rc}"));
-        let at = if !tip.is_empty() && field(run, "commit") == tip { "on the approved content" } else { "on other content" };
+        let at = if !approved_tree.is_empty() && field(run, "tree") == approved_tree { "on the approved content" } else { "on other content" };
         let said = format!("- {}: {} {at}", field(run, "cmd"), if rc == "0" { "passed".to_string() } else { format!("FAILED (exit {rc})") });
         runs.retain(|(cmd, _)| cmd != field(run, "cmd"));
         runs.push((field(run, "cmd").to_string(), said));
@@ -393,8 +396,26 @@ pub fn packet(root: &Path, state: &Path, asked: &Decision, wanted: &str) -> Pack
             left_out.push(format!("{file} ({size}): no room"));
         }
     }
-    text.push_str(&format!("\n## Left out\n{}\n", if left_out.is_empty() { "nothing".to_string() } else { left_out.iter().map(|one| format!("- {one}")).collect::<Vec<_>>().join("\n") }));
+    let mut listed: Vec<String> = left_out.iter().take(LEFT_OUT_SHOWN).map(|one| format!("- {one}")).collect();
+    if left_out.len() > LEFT_OUT_SHOWN {
+        listed.push(format!("- and {} more files", left_out.len() - LEFT_OUT_SHOWN));
+    }
+    text.push_str(&format!("\n## Left out\n{}\n", if listed.is_empty() { "nothing".to_string() } else { listed.join("\n") }));
     Packet { text: hide(&text).into_owned() }
+}
+
+/// A finding file, only when it is a plain file in the state's findings folder: the board can name any path.
+fn finding_text(state: &Path, file: &str) -> String {
+    let folder = std::fs::canonicalize(state.join("findings")).unwrap_or_default();
+    let is_plain = std::fs::symlink_metadata(file).is_ok_and(|meta| meta.file_type().is_file());
+    let inside = std::fs::canonicalize(file).is_ok_and(|real| !folder.as_os_str().is_empty() && real.starts_with(&folder));
+    if is_plain && inside { file_text(Path::new(file)) } else { format!("(not read: {file} is not a file in the findings folder)") }
+}
+
+/// Writes a file that lbo made, never through a link that somebody put in its place.
+pub fn write_own(file: &Path, text: &str) {
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(file).and_then(|mut handle| std::io::Write::write_all(&mut handle, text.as_bytes()));
 }
 
 /// What the other model is asked: everything it gets is in the text.
