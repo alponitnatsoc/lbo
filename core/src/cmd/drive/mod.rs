@@ -1073,7 +1073,7 @@ impl<'a> Driver<'a> {
     /// False when the usage limit ended one: it is asked again after the reset.
     fn second_looks(&mut self) -> Step<bool> {
         if self.desk.is_some() {
-            return Ok(true); // the driver asks the Decider itself, and looks at once (`judge.rs`)
+            return self.look_again(); // at once too, but one that met a usage limit comes here (`judge.rs`)
         }
         let (ctx, state) = (self.ctx, self.setup.state.clone());
         self.looks_in(ctx, &state, &ctx.root().unwrap_or_default())

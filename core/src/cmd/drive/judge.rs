@@ -8,16 +8,19 @@ use serde_json::{Value, json};
 
 use super::desk::Reply;
 use super::{Driver, Step, fail, guard, read_only_profile, turn};
-use crate::cmd::ask::is_judge;
+use crate::cmd::ask::{is_judge, keep};
 use crate::context::{Ctx, Project};
 use crate::fit::{self, Answer, Facts};
-use crate::landing::{Repo, field};
+use crate::folders::Folders;
+use crate::landing::{Repo, array, field, strings};
 use crate::proof::records_in;
 use crate::secrets::hide;
 use crate::trust::review_of;
 use crate::store::{Change, Store};
 use crate::{Failure, decisions, looks, model, roles};
 
+/// How long each part of a draft may be that the Decider is asked about.
+const DRAFT_MOST: usize = 12_000;
 /// How much of a question is handed on.
 const QUESTION_MOST: usize = 20_000;
 
@@ -179,12 +182,21 @@ impl Driver<'_> {
         self.told(id, role, &file, &text, before)
     }
 
-    /// A critical yes gets its second look right away.
-    fn look_again(&mut self) -> Step {
-        let Some(desk) = &self.desk else { return Ok(()) };
+    /// A critical yes gets its second look right away. False when a usage limit ended it: then it comes before the next session,
+    /// and what it says goes to the session's records.
+    pub(super) fn look_again(&mut self) -> Step<bool> {
+        let Some(desk) = &self.desk else { return Ok(true) };
+        let log = desk.state.join("decisions.jsonl");
+        let before = records_in(&log).len();
         let (state, root) = (desk.state.clone(), desk.repo.clone());
         let ctx = Ctx { home: desk.home.clone(), skill_dir: self.ctx.skill_dir.clone(), source_dir: self.ctx.source_dir.clone(), script: self.ctx.script.clone() };
-        self.looks_in(&ctx, &state, &root).map(drop)
+        let looked = self.looks_in(&ctx, &state, &root)?;
+        let new: Vec<Value> = records_in(&log).into_iter().skip(before).collect();
+        if self.turns.is_empty() && !new.is_empty() {
+            let folders = Folders { home: self.ctx.home.clone(), ..looks::folders_of(&self.setup.state, &self.root()) };
+            keep(&folders, &json!({"decisions": new})).or_else(|failure| fail(1, format!("loop: cannot save the second look: {}", failure.message)))?;
+        }
+        Ok(looked)
     }
 
     /// What the session gets: the answer, and the driver's records of it.
@@ -250,6 +262,14 @@ impl Driver<'_> {
         if turn::words_of("LBO_CMD").is_none() && self.can_look(other)? {
             order.insert(0, other.to_string());
         }
+        if facts.cut {
+            let reason = format!("its tests are longer than one look takes in, so nobody could say that all of them are about what you asked for, and nothing landed. Split it, or say it yourself: lbo decide --by person {id}-fits \"Is it what I asked for?\" \"APPROVE\" \"<why>\", then lbo backlog requeue {id}");
+            if let Some(desk) = &self.desk {
+                desk.set_item(id, |item| super::desk::park_item(item, &reason)).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+            }
+            self.say(format!("loop: {id} is set aside: {reason}"))?;
+            return Ok(Some(Reply::park(&reason, format!("{id} did not land: {reason}"))));
+        }
         let prompt = fit::question(facts, fenced);
         for runtime in order {
             if !self.may_call() {
@@ -290,13 +310,27 @@ impl Driver<'_> {
             return Ok(Reply::no(format!("{id} is in the backlog already")));
         }
         let asked = fs::read_to_string(desk.state.join(format!("drafts/{id}.request.md"))).unwrap_or_default();
+        for (what, text, most) in [("draft", field(about, "draft"), DRAFT_MOST), ("text", field(about, "text"), DRAFT_MOST), ("reason", field(about, "why"), 1_000), ("request", asked.as_str(), DRAFT_MOST)] {
+            if text.len() > most {
+                return Ok(Reply::no(format!("the {what} of {id} has {} characters, and the Decider says yes only to what it has seen whole: at most {most}. Make it shorter, or split the requirement", text.len())));
+            }
+        }
+        let draft: Value = serde_json::from_str(field(about, "draft")).unwrap_or_default();
+        let item = draft.get("item").cloned().unwrap_or_default();
+        let listed = |name: &str| strings(&item, name).iter().map(|one| format!("\n  - {}", one.replace('\n', " "))).collect::<String>();
+        let effects = array(&draft, "effects").len();
+        let facts = format!(
+            "kind: {}\nchecks:{}\nmay change:{}\nother requirements that it changes: {effects}",
+            Some(field(&item, "kind")).filter(|kind| !kind.is_empty()).unwrap_or("behavior"), listed("checks"), listed("writes")
+        );
         for (file, text) in [(format!("drafts/{id}.json"), field(about, "draft")), (format!("reqs/{id}.md"), field(about, "text"))] {
             looks::write_own(&desk.state.join(file), text);
         }
         let person = if asked.trim().is_empty() { "nothing: there was no request with this id when the loop started, so a session proposes it".to_string() } else { asked };
         let question = format!(
-            "May {id} be built in the person's name? APPROVE, or ASK: <question for the person>.\nWhat the person asked for:\n{}\nThe draft:\n{}\nWhy the session wants it: {}",
-            cut(&person, 6_000), cut(field(about, "draft"), 8_000), cut(field(about, "why"), 1_000)
+            "May {id} be built in the person's name? APPROVE, or ASK: <question for the person>.\nOf kind docs or refactor no test has to fail without it: that kind has to be true.\n{}{}{}{}{}",
+            fenced("what the person asked for", &person), fenced("what lbo reads in the draft", &facts), fenced("the draft", field(about, "draft")),
+            fenced("the text of the requirement", field(about, "text")), fenced("why the session wants it", field(about, "why"))
         );
         let reply = self.decided(&format!("{id}-accept"), "decider", &question)?;
         if reply.code != 0 {

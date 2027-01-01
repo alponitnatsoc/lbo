@@ -8,7 +8,7 @@ use crate::examples::{already_work, is_proof};
 use crate::landing::{Repo, field};
 use crate::secrets::hide;
 
-const TEST_MOST: usize = 14_000;
+const TEST_MOST: usize = 40_000;
 const RESULT_MOST: usize = 6_000;
 
 /// What the question is about.
@@ -20,6 +20,8 @@ pub struct Facts {
     pub result: String,
     /// The lines of test files that this requirement changed.
     pub test: String,
+    /// They are longer than one look takes in, so nobody can say that all of them fit.
+    pub cut: bool,
     pub worked: Vec<String>,
 }
 
@@ -57,9 +59,11 @@ impl Repo<'_> {
         let commands = vec![command.clone()];
         let changed = self.read(&["diff-tree", "-r", "-z", "--name-only", "--no-renames", &from, &tip])?;
         let files: Vec<&str> = changed.split('\0').filter(|name| !name.is_empty() && is_proof(Path::new(name), &commands)).collect();
-        let mut args = vec!["diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", &from, &tip, "--"];
-        args.extend(&files);
-        let test = if files.is_empty() { String::new() } else { self.read(&args).unwrap_or_default() };
+        // Those that the command itself runs come first.
+        let (mut first, rest): (Vec<&str>, Vec<&str>) = files.iter().partition(|name| crate::trust::runs_file(&command, name));
+        first.extend(rest);
+        let diff = |name: &str| self.read(&["--literal-pathspecs", "diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", &from, &tip, "--", name]).unwrap_or_default();
+        let test = hide(&first.into_iter().map(diff).collect::<Vec<_>>().join("\n")).into_owned();
         let log = field(&red, "why").split("log: ").last().unwrap_or_default().to_string();
         let result = fs::read(&log).map(|log| String::from_utf8_lossy(&log).into_owned()).unwrap_or_default().replace(&self.state.display().to_string(), "");
         let asked = fs::read_to_string(self.state.join(format!("drafts/{}.request.md", self.fid))).unwrap_or_default();
@@ -70,7 +74,8 @@ impl Repo<'_> {
             accept: item.accept_lines().into_iter().map(|line| hide(&line.text).into_owned()).collect(),
             command,
             result: end_of(&hide(&result), RESULT_MOST),
-            test: begin_of(&hide(&test), TEST_MOST),
+            cut: test.len() > TEST_MOST,
+            test: begin_of(&test, TEST_MOST),
             worked: self.examples_seen().map(|seen| already_work(&seen).0).unwrap_or_default(),
         })
     }
@@ -115,7 +120,7 @@ pub fn question(facts: &Facts, fenced: impl Fn(&str, &str) -> String) -> String 
         fenced("the request", &facts.request),
         fenced("the acceptance lines", &facts.accept.iter().map(|line| format!("- {line}")).collect::<Vec<_>>().join("\n")),
         fenced("the tests that the change added or changed", &facts.test),
-        fenced(&format!("the result on the old code of: {}", facts.command.replace('\n', " ")), &facts.result),
+        fenced("the result on the old code", &format!("$ {}\n{}", facts.command, facts.result)),
     )
 }
 
