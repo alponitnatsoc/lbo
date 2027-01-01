@@ -83,6 +83,8 @@ it waits until `lbo batch` has passed that check. The backlog records which land
 - The unattended driver runs once per project, tracks durable progress, and respects quota waits and completion on its final turn.
 - Graphify is optional and project initialization installs no Git hooks. Push checks are lightweight, with integrated verification required for releases.
 - Reject dependency cycles and two writers in the same worktree. Check approvals apply to the named command on the reviewed content.
+- `lbo-loop` halts after two sessions in a row that made no progress; before, after three that did not change the board. Three failed
+  sessions still halt it.
 
 ## [0.9.1] - 2026-12-31
 
@@ -237,6 +239,7 @@ Checks and tests:
 - `testdiff` and `diffcheck` read file names with spaces or accents correctly.
 - `start` compared write paths as plain text, so two agents could write the same file. `src/a/**` and `src/a/x.swift` now count as
   shared, and `src/a` and `src/ab` do not. It refuses work on the integration branch while the Decider reads changed tests there.
+- `impact` listed only requirements and features that named a file with the very same text. It now compares paths as `start` does.
 - A diagnosis overwrote that of another requirement. Its file name now has the requirement in it: `findings/diag-<requirement>-<id>.md`.
 
 Parking and undoing:
@@ -247,6 +250,7 @@ Parking and undoing:
   nothing when that fails.
 - `park` marked a `DONE`, replaced or rolled back requirement as `PARKED`. It now refuses one that is done or has landed, and an
   ended one keeps its status.
+- `rollback` in a project without a backlog ended without a message.
 - **`rollback` always refused a requirement landed with `ff` when its branch held a merge**, as after two parallel tasks. It now
   undoes a requirement as one revert commit, and refuses when later work moved the code elsewhere.
 
