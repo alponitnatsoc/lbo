@@ -137,6 +137,11 @@ through `lbo commit`, which can also make a file executable, so none of these ne
 rules before it starts and prints the exact lines to add. Claude Code loop sessions cannot edit
 the skill's own folder, even when your settings allow the directory it is in.
 
+A Claude Code loop session loads your own settings, not the repository's (`.claude/settings.json`, `.claude/settings.local.json`):
+those could start a program through a hook, or allow commands, without you seeing it. So both rules belong in your own settings.
+Claude Code then does not load the repository's `CLAUDE.md`, skills and agents either. Sessions and briefs name the instruction
+files to read; a skill or agent that the work needs must be in your own `~/.claude`.
+
 A check that uses a variable, such as `$UDID`, needs it in the environment: set it (`export UDID=...`) before you start the
 loop. `lbo exec` runs nothing when it is not set, and the requirement is parked.
 

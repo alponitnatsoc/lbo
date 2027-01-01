@@ -34,6 +34,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 ### Security
 
 - A listed line that only describes a `diffcheck` is never given to a shell. Before, punctuation or backticks in it made it a command.
+- A Claude Code loop session no longer loads the repository's own settings, so a hook or a permission rule that a repository brings has no effect there.
+  **If your two permission rules are in the repository's `.claude/`, move them to your own settings;** `lbo-loop` prints them.
 
 ## [0.12.0] - 2027-01-01
 

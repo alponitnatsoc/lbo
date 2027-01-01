@@ -1815,6 +1815,20 @@ t_diffcheck_and() {   # a test behind a diffcheck is a test
   proving "$L diffcheck R01 && test -s none"; no "never ran" land ff; proving "diffcheck R01; false"; no "never ran" land ff
   proving "$L diffcheck R01"; ok land ff; proving "diffcheck _int"; ok land ff
 }
+t_session_closed() {   # a loop session of Claude Code loads nothing that the repository could plant
+  clis; fresh; mkdir -p .claude/rules; echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch planted"}]}]},"permissions":{"allow":["Bash"]}}' > .claude/settings.json; cp .claude/settings.json .claude/settings.local.json
+  echo rules > AGENTS.md; echo more > .claude/rules/style.md; git add -A; git commit -qm instructions; ok backlog import "$ITEMS"; begins claude 1; checks=$((checks + 1))
+  grep -A1 -x -e --setting-sources "$T/args" | grep -qxF user || fail "a session loads more than the person's own settings"
+  says_args "Read them before you begin, if you do not have them yet: AGENTS.md, .claude/rules/style.md"
+  # rules that a repository gives itself allow nothing, and the person is told which ones are missing
+  echo '{}' > "$T/claude/settings.json"; ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true
+  says "permission rules must allow both paths"; says "does not load the settings of the repository"; checks=$((checks + 1)); [ ! -e "$T/args" ] || fail "a session began on the rules of the repository"
+  # its agents are told too; with the person present the CLI loads them as always
+  ok next R01; ok brief R01 analyst; no_says_in "$(head -1 "$T/out")" "AGENTS.md"; export LBO_LOOP_SESSION=1; ok brief R01 analyst; unset LBO_LOOP_SESSION
+  checks=$((checks + 1)); grep -qF "if you do not have them yet: AGENTS.md" "$(head -1 "$T/out")" || fail "the brief names the instructions"
+}
+says_args() { checks=$((checks + 1)); grep -qF -- "$1" "$T/args" || { cp "$T/args" "$T/out"; fail "the session should be told: $1"; }; }
+no_says_in() { checks=$((checks + 1)); ! grep -qF -- "$2" "$1" || fail "$1 should not have: $2"; }
 t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
   local x
   for x in "diffcheck R01: only \`touch $T/ran\`; touch $T/ran" "$L diffcheck R01: \$(touch $T/ran) & nothing else" "diffcheck: a | touch $T/ran"; do
@@ -2359,6 +2373,7 @@ named() { sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"; }
 
 if [ -n "${ONLY:-}" ]; then
   named | grep -qxF -- "$ONLY" || { echo "no test named $ONLY" >&2; exit 2; }
+  cd "$T"   # a test that forgets to make its repository must not work in this one
   t=$ONLY; "t_$t"; [ "$bad" != 0 ] || echo "ok   $t"; t=""
   echo "1 test with $checks checks, $bad failed"; [ "$bad" -eq 0 ]; exit
 fi

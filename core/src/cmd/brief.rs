@@ -12,7 +12,7 @@ use crate::json::Json;
 use crate::landing::{Repo, array, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{contract, given, raw};
-use crate::rules::for_session;
+use crate::rules::{for_session, in_session, of_project};
 use crate::{Failure, git, model, process};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
@@ -150,6 +150,9 @@ impl Brief<'_> {
         let integration = if self.full.is_empty() { format!("   (integration branch: lbo/{fid}/integration)") } else { String::new() };
         line(text, format!("Commit to branch: {}{integration}", self.branch));
         line(text, format!("Logs dir: {state}/logs"));
+        if in_session() && let Some(files) = of_project(&self.project.root) {
+            line(text, files);
+        }
         text.push_str(include_str!("../text/brief/shell.txt"));
         line(text, format!("Build and scratch folder (outside the repo, reused between runs): {state}/build"));
         if exists(format!("{state}/reqs/{fid}.md")) {

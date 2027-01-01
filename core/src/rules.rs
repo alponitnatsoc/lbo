@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 use crate::config::lock_file;
-use crate::context::Ctx;
+use crate::context::{Ctx, glob};
 use crate::landing::{array, field};
 use crate::out::Out;
 
@@ -154,6 +154,9 @@ pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
         names.push("team");
     }
     let mut text = include_str!("../text/session.txt").replace("{lbo}", &lbo);
+    if let Some(files) = ctx.root().ok().and_then(|root| of_project(&root)) {
+        text.push_str(&format!("{files}\n"));
+    }
     let mut had = String::new();
     for name in names {
         if let Some(rules) = rules(ctx, name) {
@@ -163,6 +166,15 @@ pub fn for_new_session(ctx: &Ctx, state: &Path, is_unattended: bool) -> String {
     }
     let _ = fs::write(told(state), had);
     as_called(&text, &lbo)
+}
+
+/// The files with instructions that this repository has. A loop session of Claude Code loads nothing of the repository's
+/// own (`--setting-sources user`), so it is told to read them.
+pub fn of_project(root: &Path) -> Option<String> {
+    let mut files: Vec<String> = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"].iter().filter(|file| root.join(file).is_file()).map(ToString::to_string).collect();
+    let rules = glob(&root.join(".claude/rules")).into_iter().filter(|file| file.extension().is_some_and(|end| end == "md"));
+    files.extend(rules.filter_map(|file| Some(format!(".claude/rules/{}", file.file_name()?.to_str()?))));
+    (!files.is_empty()).then(|| format!("This repository's own instructions may not be loaded. Read them before you begin, if you do not have them yet: {}", files.join(", ")))
 }
 
 /// What Claude Code shows of a command that succeeded is 30,000 characters; of more, only the beginning.

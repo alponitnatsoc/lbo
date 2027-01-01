@@ -209,10 +209,8 @@ fn allowed(settings: &[PathBuf], script: &str) -> bool {
 /// through the skill link, agents through the path their briefs name: without a rule for both, each session stops
 /// at its first call. The text says what to add.
 fn claude_permissions(here: &Path) -> Result<(), String> {
-    let root = git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    let root = root.or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     let config = env("CLAUDE_CONFIG_DIR").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"), PathBuf::from);
-    let settings = [config.join("settings.json"), root.join(".claude/settings.json"), root.join(".claude/settings.local.json")];
+    let settings = [config.join("settings.json")];
     let missing: Vec<String> = [here.join("lbo.sh"), config.join("skills/lbo/scripts/lbo.sh")]
         .iter()
         .filter(|script| script.exists())
@@ -223,7 +221,7 @@ fn claude_permissions(here: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut text = "loop: headless sessions cannot approve commands, and permission rules must allow both paths of the lbo script.\n".to_string();
-    text.push_str(&format!("  Add these to permissions.allow in {}/settings.json (or the repo's .claude/settings.local.json), then run again:\n", config.display()));
+    text.push_str(&format!("  Add these to permissions.allow in {}/settings.json, then run again. A loop session does not load the settings of the repository (.claude/):\n", config.display()));
     for script in &missing {
         text.push_str(&format!("    \"Bash({script}:*)\"\n"));
     }
@@ -298,8 +296,9 @@ impl<'a> Driver<'a> {
         if code != 0 {
             return Err(Quit(2));
         }
-        // Nobody watches a loop session, so nothing from outside may reach it.
-        let mut claude_closed: Vec<String> = ["--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch"].map(str::to_string).to_vec();
+        // Nobody watches a loop session, so nothing from outside may reach it. The repository's own settings could start
+        // programs (hooks, a key helper, a status line) and allow commands; only the person's count.
+        let mut claude_closed: Vec<String> = ["--setting-sources", "user", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch"].map(str::to_string).to_vec();
         // Nor may a loop session change the skill it runs on: its folder can sit inside a directory the settings allow.
         let skill = fs::canonicalize(here.join("..")).unwrap_or_default().display().to_string();
         if git::read(Path::new("."), &["rev-parse", "--show-toplevel"]).unwrap_or_default() != skill {
@@ -713,7 +712,7 @@ impl<'a> Driver<'a> {
     fn usage_of(&mut self, runtime: &str) -> Step<Option<usage::Figures>> {
         check()?;
         let figures = if runtime == "claude" {
-            let args = ["-p", "/usage", "--output-format", "json"];
+            let args = ["-p", "/usage", "--output-format", "json", "--setting-sources", "user"];
             let answer = runtime::probe("claude", &args, Duration::from_secs(60), false);
             check()?;
             usage::claude(&answer.output, &mut || self.now())
