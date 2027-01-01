@@ -114,7 +114,8 @@ fn tree_with(top: &Path, index: &Path, new: &[&[u8]], objects: Option<&Path>) ->
 pub fn loose(project: &Project, folder: &Path) -> Vec<OsString> {
     let Some(top) = top_of(folder) else { return Vec::new() };
     let patterns = patterns(project);
-    let mut list = listed(&top, &["--no-optional-locks", "diff", "--name-only", "--no-renames", "--ignore-submodules=untracked", "-z", "HEAD"]);
+    let modules = if crate::git::in_desk(&top) { "--ignore-submodules=dirty" } else { "--ignore-submodules=untracked" };
+    let mut list = listed(&top, &["--no-optional-locks", "diff", "--name-only", "--no-renames", modules, "-z", "HEAD"]);
     list.extend(listed(&top, &["ls-files", "-z", "--others", "--exclude-standard"]));
     let mine = names(&list).filter(|file| in_paths(file, &patterns));
     mine.map(|file| OsString::from_vec(file.iter().map(|&b| if b == b'\n' { b'?' } else { b }).collect())).collect()

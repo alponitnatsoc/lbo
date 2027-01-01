@@ -30,8 +30,9 @@ const TOOLS: [&str; 30] = [
 ];
 
 /// Files in those folders that can hold a password or a token. The list of what programs sign in with comes on top.
-const IN_TOOLS: [&str; 8] = [
+const IN_TOOLS: [&str; 11] = [
     ".npmrc", ".cargo/credentials", ".cargo/config", ".cargo/config.toml", ".gradle/gradle.properties", ".m2/settings.xml", ".m2/settings-security.xml", ".nuget/NuGet",
+    ".config/git/credentials", ".local/share/uv/credentials", ".pub-cache/credentials.json",
 ];
 
 /// The variables that a check gets, besides LC_*. A short list: what is not on it could be a secret under any name.

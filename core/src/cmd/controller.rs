@@ -148,6 +148,18 @@ fn remove_checkout(repo: &Repo, folder: &Path) -> Result<(), Stop> {
     Ok(())
 }
 
+/// For a check that lbo-loop runs itself: a checkout for this one run. What another check left behind, a file or a process
+/// that still runs, can't reach it there. None elsewhere.
+fn apart(repo: &Repo, kind: &str, commit: &str) -> Result<Option<PathBuf>, Stop> {
+    if crate::check_sandbox::on().is_some() { checkout(repo, kind, commit).map(Some) } else { Ok(None) }
+}
+
+fn leave(repo: &Repo, folder: Option<PathBuf>) {
+    if let Some(folder) = folder {
+        let _ = repo.ok(&["worktree", "remove", "--force", &folder.to_string_lossy()]); // what stays is removed before the next landing
+    }
+}
+
 // ---- verify ------------------------------------------------------------------------------------
 
 fn gate_of(board: &Value) -> &str {
@@ -199,9 +211,15 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             out.say(format!("check {index}: recorded baseline exception"));
             continue;
         }
-        if let Err(code) = run_check(repo, check, &folder, &format!("check-{index}"), out)? {
+        let own = apart(repo, "verify", &tip)?;
+        let (here, on) = own.as_ref().map_or((&folder, branch.as_str()), |own| (own, ""));
+        let ran = run_check(repo, check, here, &format!("check-{index}"), out)?;
+        let kept = if ran.is_ok() { check_checkout(repo, here, &tip, on) } else { Ok(()) };
+        let here = here.clone();
+        leave(repo, own);
+        if let Err(code) = ran {
             if let Some(run) = repo.passed(check, &tree, None).run {
-                let before = compare_before(repo, check, index, (&tree, &tip, &run), &folder, out)?;
+                let before = compare_before(repo, check, index, (&tree, &tip, &run), &here, out)?;
                 // the person approved this check on this content before, and it fails as it did before the change
                 if repo.baseline_approved(check, &tip, &repo.passed(check, &tree, None)) {
                     out.say(format!("check {index}: recorded baseline exception"));
@@ -211,7 +229,7 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             }
             return Err(Stop::Code(code));
         }
-        check_checkout(repo, &folder, &tip, &branch)?;
+        kept?;
         let passed = repo.passed(check, &tree, None);
         if !passed.ok {
             return die(format!("check {index} has no matching evidence for integration: {}", passed.why));
@@ -253,11 +271,12 @@ fn try_examples(repo: &Repo, named: &str, out: &mut Out) -> Result<(), Stop> {
     }
     let Some((from, tip)) = repo.before_change() else { return die(format!("{fid} has no commit with its tests yet: lbo.sh wt _int, and one task that writes only the tests")) };
     let commands: Vec<String> = lines.iter().filter_map(|line| line.command.clone()).collect();
-    let seen = if desk::served().is_some() {
+    let before = repo.examples_seen().unwrap_or_default();
+    let mut seen = if desk::served().is_some() {
         let commands: serde_json::Map<String, Value> = lines.iter().map(|line| (line.line.to_string(), Value::from(line.command.clone()))).collect();
         let answer = desk::ask(&repo.state, "examples", &serde_json::json!({"id": fid, "tip": tip, "commands": commands}))?;
         out.say(&answer.said);
-        if let Some(seen) = answer.more.get("seen") {
+        if let Some(seen) = answer.more.get("seen").filter(|_| answer.code != 0) {
             repo.record_examples(seen)?;
         }
         super::ask::set_aside(repo.ctx, &answer, out)?;
@@ -275,8 +294,11 @@ fn try_examples(repo: &Repo, named: &str, out: &mut Out) -> Result<(), Stop> {
             git::run(&here, &["clean", "-ffdxq"])?;
             shown_in(&here, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--force", "--detach", &old])?;
             let name = format!("example-{}", line.line);
-            let request = Request { folder: &here, times: 1, max: None, quiet: None, name: &name, command: line.command.as_deref().unwrap_or_default(), purpose: Some("red") };
-            let code = exec::run(repo.ctx, &request, &mut Out::collect())?;
+            let own = apart(repo, "examples", &old)?;
+            let request = Request { folder: own.as_ref().unwrap_or(&here), times: 1, max: None, quiet: None, name: &name, command: line.command.as_deref().unwrap_or_default(), purpose: Some("red") };
+            let code = exec::run(repo.ctx, &request, &mut Out::collect());
+            leave(repo, own);
+            let code = code?;
             let log = format!("{}/logs/{fid}-{name}.log", repo.state.display());
             if matches!(code, 124 | 126 | 127) {
                 remove_checkout(repo, &here)?;
@@ -288,10 +310,21 @@ fn try_examples(repo: &Repo, named: &str, out: &mut Out) -> Result<(), Stop> {
         for (line, code, _) in &ran {
             out.say(format!("example {}: {} on the code from before: {}", line.line, if *code == 0 { "already works" } else { "fails" }, line.text));
         }
-        let seen = examples::seen(repo, &tree, &ran);
-        repo.record_examples(&seen)?;
-        seen
+        examples::seen(repo, &tree, &ran)
     };
+    // What failed has to pass on what lands. A command that an earlier try had added, and this one no longer names, was wrong.
+    let failed: Vec<String> = array(&seen, "lines").iter().filter(|line| line.get("rc").and_then(Value::as_u64) != Some(0)).map(|line| field(line, "cmd").to_string()).collect();
+    let gone: Vec<String> = crate::landing::strings(&before, "added").into_iter().filter(|check| !commands.contains(check)).collect();
+    if !gone.is_empty() {
+        examples::take_out(repo, &gone)?;
+    }
+    let listed = crate::landing::strings(repo.board().get("feature").unwrap_or(&Value::Null), "checks");
+    let earlier = crate::landing::strings(&before, "added");
+    let added: Vec<&String> = failed.iter().filter(|check| !listed.contains(check) || earlier.contains(check)).collect();
+    if let Value::Object(seen) = &mut seen {
+        seen.insert("added".to_string(), serde_json::json!(added));
+    }
+    repo.record_examples(&seen)?;
     let (works, all) = examples::already_work(&seen);
     if all {
         out.say(format!("{fid} already works: every example passes on the code from before. Build nothing, and do not widen the request. The person decides: lbo.sh park \"already works: <the examples>\""));
@@ -300,10 +333,8 @@ fn try_examples(repo: &Repo, named: &str, out: &mut Out) -> Result<(), Stop> {
     if !works.is_empty() {
         examples::keep_worked(repo, &works)?;
     }
-    // What failed has to pass on what lands.
-    let listed = crate::landing::strings(repo.board().get("feature").unwrap_or(&Value::Null), "checks");
-    for line in array(&seen, "lines").iter().filter(|line| line.get("rc").and_then(Value::as_u64) != Some(0) && !listed.iter().any(|check| check == field(line, "cmd"))) {
-        call(repo, "feature", &["check", field(line, "cmd")], out)?;
+    for check in failed.iter().filter(|check| !listed.contains(check)) {
+        call(repo, "feature", &["check", check], out)?;
     }
     Ok(())
 }
@@ -336,8 +367,9 @@ fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             shown_in(&here, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--force", "--detach", commit])?;
             // ignored files too: what one run leaves could make the next one pass
             git::run(&here, &["clean", "-ffdxq"])?;
+            let own = apart(repo, "red", commit)?;
             let request = Request {
-                folder: &here,
+                folder: own.as_ref().unwrap_or(&here),
                 times: 1,
                 max: check.max.and_then(|max| i64::try_from(max).ok()),
                 quiet: check.quiet.and_then(|quiet| i64::try_from(quiet).ok()),
@@ -345,7 +377,9 @@ fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
                 command,
                 purpose: Some("red"),
             };
-            Ok(exec::run(repo.ctx, &request, &mut Out::collect())?)
+            let code = exec::run(repo.ctx, &request, &mut Out::collect());
+            leave(repo, own);
+            Ok(code?)
         };
         let log = |label: &str| format!("{}/logs/{}-{label}-{index}.log", repo.state.display(), repo.fid);
         let (result, why) = match run(&old, "red")? {

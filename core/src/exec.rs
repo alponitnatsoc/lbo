@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::check_lines::is_only_described;
-use crate::cmd::worktrees::note_left;
+use crate::cmd::worktrees::{KINDS, note_left};
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
 use crate::landing::Repo;
 use crate::model::{self, text};
@@ -132,7 +132,7 @@ pub fn folder_for(ctx: &Ctx, project: &Project, requirement: &str, from: &Path) 
     let inside = format!("{}/", here.display());
     if here.starts_with(&worktrees)
         || here.starts_with(parent.join("full"))
-        || ["build-batch.", "build-verify.", "build-red.", "build-before."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
+        || KINDS.iter().any(|kind| inside.starts_with(&format!("{}/build-{kind}.", parent.display())))
     {
         return Ok(None); // full: what has landed, for the full run of a batch
     }
@@ -446,7 +446,11 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
                     let _ = child.wait();
                     return Err(write_failure(&record, &e));
                 }
-                watch(&mut child, group, &log, start, &limits)
+                let end = watch(&mut child, group, &log, start, &limits);
+                if boxed.is_some() {
+                    let _ = sys::kill_group(group, sys::SIGKILL); // what it left running has no say in what comes next
+                }
+                end
             }
             Err(e) => {
                 append(&log, format!("bash: {e}\n").as_bytes())?;

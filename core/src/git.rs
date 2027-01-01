@@ -60,6 +60,11 @@ fn own_clone(folder: &Path) -> Option<PathBuf> {
     fs::canonicalize(folder).is_ok_and(|folder| folder.starts_with(own)).then(|| common.clone())
 }
 
+/// Is this a checkout of lbo-loop's own clone, in which checks run?
+pub fn in_desk(folder: &Path) -> bool {
+    own_clone(folder).is_some() || crate::check_sandbox::on().is_some()
+}
+
 /// `git -C <folder> <args>`, to set up further.
 pub fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = process::command("git");
@@ -155,6 +160,10 @@ fn silence(folder: &Path, command: &mut Command) {
         ("gc.auto", "0"), ("maintenance.auto", "false"), ("gc.recentObjectsHook", "false"),
         ("advice.graftFileDeprecated", "false"), // it is /dev/null, below
     ].map(|(name, value)| (name.to_string(), value)).to_vec();
+    if in_desk(folder) {
+        // A check could make one in its checkout, and change its settings at any moment. lbo-loop's clone fills none.
+        set.push(("diff.ignoreSubmodules".to_string(), "dirty"));
+    }
     let mut names = own_settings(folder);
     nested_settings(folder, 0, &mut names);
     for name in names {

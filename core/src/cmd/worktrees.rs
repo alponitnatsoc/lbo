@@ -16,7 +16,7 @@ use crate::out::Out;
 use crate::{Failure, as_typed, git, one_worktree, process};
 
 /// The disposable checkouts of lbo, `build-<kind>.XXXXXX`.
-pub const KINDS: [&str; 4] = ["batch", "verify", "red", "before"];
+pub const KINDS: [&str; 5] = ["batch", "verify", "red", "before", "examples"];
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -200,7 +200,7 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
         }
         let _quiet = is_clone.then(git::quiet);
         let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let saved = matches!(which, "red" | "before")
+        let saved = matches!(which, "red" | "before" | "examples")
             || (!repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty() && !has_edits(repo, &folder));
         let path = folder.to_string_lossy();
         let done = if saved {

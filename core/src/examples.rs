@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::cmd::testdiff::is_test_file;
 use crate::landing::{Repo, array, field};
 use crate::folders::Folders;
-use crate::model::{Backlog, Item};
+use crate::model::{Backlog, Board, Item};
 use crate::proof::{append, records_in};
 use crate::store::{Change, Store};
 use crate::trust::Kind;
@@ -127,6 +127,19 @@ pub fn keep_worked(repo: &Repo, works: &[String]) -> Result<(), Failure> {
         item.other.insert("already_worked".to_string(), json!(works));
     }
     store.save(Change::default().json(folders.backlog(), &backlog)?)
+}
+
+/// Takes checks off the board and the requirement again that an earlier try of the examples had added.
+pub fn take_out(repo: &Repo, checks: &[String]) -> Result<(), Failure> {
+    let folders = Folders { home: repo.ctx.home.clone(), ..looks::folders_of(&repo.state, &repo.root) };
+    let store = Store::open(&folders)?;
+    let mut board = Board::read(&folders)?;
+    let mut backlog = Backlog::read(&folders)?.unwrap_or_default();
+    board.feature.checks.retain(|check| !checks.contains(check));
+    if let Some(item) = backlog.item_mut(&repo.fid) {
+        item.checks.retain(|check| !checks.contains(check));
+    }
+    store.save(Change::default().json(folders.board(), &board)?.json(folders.backlog(), &backlog)?)
 }
 
 /// Is this file a test, or run by one of the commands?
