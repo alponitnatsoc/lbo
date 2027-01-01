@@ -169,7 +169,7 @@ pub fn fitted(text: String, out: &Out) -> String {
 pub fn internal(ctx: &Ctx, project: &Project, command: &str, options: &[(&str, &str)], words: &[String], text: &mut String) -> Result<ExitCode, Failure> {
     let mut named: BTreeMap<String, String> = options.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     // What only a person can say yes to.
-    if matches!(command, "decide" | "accept" | "backlog" | "finish" | "feature" | "map-set")
+    if matches!(command, "decide" | "accept" | "backlog" | "finish" | "feature" | "map-set" | "next")
         && let Some(way_out) = owner::unattended(&project.state) {
         named.insert("unattended".to_string(), way_out);
     }

@@ -2,6 +2,25 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+DONE means that lbo saw a check fail without the change and pass with it, and that nobody graded their own work.
+
+### Added
+
+- **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
+  tests, and the requirement lands only when one fails there. The Analyst states it. An unattended run counts an item without one as `behavior`;
+  with you present lbo only warns, and the three rules marked with * below do not apply to it.
+
+### Changed
+
+- A failed check needs your own yes. The Decider's or the orchestrator's no longer counts.
+- An unattended session cannot record its own yes to changed tests. Only you or a Decider that ran can, and a typed `--by decider` does not count.
+- `testdiff` also lists early exits and skips that were added to a test file that was there.
+- * A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.
+- * A requirement that changed nothing cannot land or close.
+- * With `manual` landing a requirement is `DONE` only when you have merged it.
+
 ## [0.12.0] - 2027-01-01
 
 lbo is now one Rust program, and two ways of losing files are fixed.

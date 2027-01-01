@@ -204,6 +204,10 @@ impl Brief<'_> {
             line(text, format!("Task: review the diagnosis and the fix plan for {id} before its last fix round. Finding: {state}/findings/diag-{fid}-{id}.md"));
             line(text, format!("Write the review to: {state}/findings/fixreview-{fid}-{id}.md"));
         }
+        if row.is_none() && role == "architect" && id == fid {
+            line(text, format!("Diff to compare with the locked decisions: {state}/findings/{fid}.diff"));
+            line(text, format!("Write the conformance review to: {state}/findings/conformance-{fid}.md"));
+        }
         let fix_shown = of_row(row, "fix").unwrap_or_else(|| "0".to_string());
         let fix: i64 = fix_shown.parse().unwrap_or(0);
         if role == "worker" && fix >= 1 {

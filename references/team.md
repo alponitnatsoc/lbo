@@ -68,7 +68,7 @@ Runs after VERIFY is green, when an Architect wrote the spec or the backlog item
 2. Have a Worker or the Merger write `git diff <base>...integration` for boundary and interface
    files into `briefs/review-<n>.diff`, in chunks of about 800 lines.
 3. One Architect call per chunk, with `spec.md` (or the requirement text) and the chunk. The
-   answer is `CONFORMS` or up to 10 violations, each citing a decision and a file. Tests, style,
+   answer goes to `findings/conformance-<id>.md` and begins with `Verdict: CONFORMS` or `Verdict: VIOLATIONS <count>`, with up to 10 violations, each citing a decision and a file. Tests, style,
    and naming are out of scope.
 4. Violations become tasks (`lbo.sh tasks`) without `"fix"`: they are not fix rounds. Re-review only the affected chunk. Two rounds at most, then
    `HALT` and hand to the human.

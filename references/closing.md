@@ -19,7 +19,8 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
 
 1. **TESTS** (Test Validator, if on). See "Test Validator" below.
 2. **VERIFY.** Run `lbo.sh verify` in the project. It reuses valid evidence and stops on
-   the first failure. Fix the cause, then resume. For a legacy wrapped command use the exact
+   the first failure. For a requirement of the kind `behavior` it then runs the checks on the old code with the new tests,
+   until one fails there and passes on the new code (see "What landing needs"). Fix the cause, then resume. For a legacy wrapped command use the exact
    printed invocation. If no checks exist, define one before starting or report incomplete work.
    Use `lbo.sh feature baseline` only for failures independently demonstrated on the base.
 3. **REVIEW** (each reviewer that is on, one step each). See "Security and Performance" below.
@@ -27,13 +28,15 @@ steps are `TESTS`, `VERIFY`, `REVIEW`, `DOCS`, `LAND`, `CLOSED`, in that order.
    (`references/team.md`).
 4. **DOCS** (if on). See "Docs" below.
 5. **LAND.** `lbo.sh gate` lists what is missing before it can land (see "What landing needs"). `feature.land` is
-   `manual` (default: report the integration branch and let the user merge), `ff`, or `squash`.
+   `manual` (default: report the integration branch as ready to land and let the user merge; it is `DONE` only after that), `ff`, or `squash`.
    For the last two, run `lbo.sh land ff` or `lbo.sh land squash "<id>: <title>"`. It merges
    locally into the user's checked-out branch, refuses if that checkout is dirty or has moved,
    removes the feature's worktrees and branches, and never pushes. What did not land stays and is
    named; a worktree with unsaved files moves to `kept/` in the state folder.
    - `cannot land yet` or `cannot leave LAND yet`: do what the message lists, then the same command again.
-   - `nothing to land`: the requirement needed no commit, or was merged by hand. LAND is done: `lbo.sh gate next`.
+   - `nothing to land`: it was merged by hand. LAND is done: `lbo.sh gate next`.
+   - `there is no change`: nothing was built. Build it, or `lbo.sh park "nothing to change: <how you know>"`.
+   - `ready to land, and not DONE`: the person has to merge the branch it names. Tell them, and stop there.
    - `has commits that did not`: the rest landed. Ask the person to merge that branch; unattended, record it with
      `lbo.sh decide` as an `ASK:` that names the branch, then `lbo.sh gate next`.
    - `uncommitted changes`: they are the person's. Never commit, stash or discard them: ask the person;
@@ -67,11 +70,16 @@ commands that solve it, one kind at a time. If the same thing is still missing a
 - **Only allowed files changed:** its `writes` and the project's `docs` paths. A file it needs elsewhere: ask, and record
   the yes as decision `<id>-files`. It covers the files outside that were there when it was given.
 - **Changed assertions and tests have a yes** (see "Changes to existing tests"). Those in a test file that was renamed or moved count as removed.
+- **There is a change,** and when its `kind` is `behavior`, **a listed check was seen to fail without it:** `lbo.sh verify` puts the new tests on the old
+  code and runs the listed checks there. One that passes there shows nothing. `refactor` and `docs` use the checks that were there. When it cannot be shown
+  this way (tests in the file they test, a check that needs more than what is in git): ask, and record the yes as `<id>-red`.
+- **Each review that is on has passed on this content** (see "Security and Performance reviewers").
 - **Every listed check passed on exactly this content,** or waits for the full run (see "Tests by risk"). `exec` records the content with each run, uncommitted changes
   included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
   that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
   Runs that a version before this rule recorded do not count: run the checks once.
-- **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask, and record the yes as decision
+- **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask the person. Only their own yes counts, never the
+  Decider's or yours (unattended: park). Record it as decision
   `lbo.sh decide --by person --check "<exact command>" <id>-checks "<question>" APPROVE "<baseline evidence>"`. It applies to the named check on the reviewed content. Acceptance still requires its own passing evidence.
 
 ## Tests by risk
@@ -189,7 +197,7 @@ dispatch, `lbo.sh finish <fix-id> architect DONE`). The review goes to
 
 ## Changes to existing tests
 
-Adding tests is normal work. Removing or changing an assertion or a test that already existed is a
+Adding tests is normal work. Removing or changing an assertion or a test that already existed, or adding an early exit or a skip to its file, is a
 decision for the person, whoever made it and for whatever reason. After each task
 `lbo.sh testdiff` lists such lines, and `land` looks at the whole requirement (`lbo.sh testdiff all`). Other changed lines (waits, setup) are
 listed apart: they need no yes, but name them in the report. In a file where lbo recognises no assertion, such as test data, every line needs one. Record the answer: `lbo.sh decide --by person <feature>-testdiff "<question>" "APPROVE" "<why>"`
@@ -204,10 +212,11 @@ goes back with the instruction to restore them (a new task if it is already `DON
 1. `lbo.sh diff` writes the feature's diff to `findings/<feature>.diff` and prints its size.
    Over about 1,500 lines, split the review by directory, one dispatch each.
 2. `lbo.sh brief <feature-id> security` (or `performance`), start, dispatch. The brief already
-   lists the rules from the map. Findings go to `findings/<role>-<feature>.md`; the reply is
-   `CLEAR` or a count.
+   lists the rules from the map. Findings go to `findings/<role>-<feature>.md`, which begins with `Verdict: CLEAR` or
+   `Verdict: FINDINGS <count>`. `lbo.sh finish` records that verdict with the commit the review began on.
 3. Show the findings to the user in interactive mode. Each accepted finding becomes a task (`lbo.sh tasks`).
-   Re-review only if a fix touched more than the finding named. Two rounds at most.
+   A fix is new content, so the review runs again on it, limited to the finding and the fix. A finding that needs no fix: ask, and record the yes as
+   `<id>-review`. Findings stand until the content changes. Two rounds at most, then ask (unattended: park).
 
 ## Docs (step DOCS)
 

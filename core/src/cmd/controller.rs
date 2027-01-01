@@ -13,7 +13,9 @@ use super::worktrees::leftovers;
 use crate::check_lines::Check;
 use crate::context::Ctx;
 use crate::landing::{Repo, array, branch_in, field, plain, shown};
+use crate::exec::{self, Request};
 use crate::out::Out;
+use crate::trust::Red;
 use crate::{Failure, front, git, lock, owner};
 
 /// Why a command ends before its last line: `die`, or a command that it called has said why and gave this code.
@@ -197,8 +199,79 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
     if let Some(extra) = extra {
         remove_checkout(repo, &extra)?;
     }
+    show_red(repo, out)?;
     out.say(format!("Verification complete for {fid} at {tip}"));
     Ok(())
+}
+
+/// Looks for a listed check that fails on the old code with the new tests, and passes on the new code in the same folder:
+/// without the second run, a check that lacks something in a fresh checkout would count as one that failed for the change.
+fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
+    let Some((tree, tip)) = repo.red_to_show()? else { return Ok(()) };
+    leftovers(repo, "red", out);
+    let tried = repo.reds(&tree);
+    let checks: Vec<Check> = repo.needed_checks().into_iter().filter(|check| !check.deferred).collect();
+    let old = repo.commit_of_tree(&tree)?;
+    let mut folder: Option<PathBuf> = None;
+    let mut shown = false;
+    for (index, check) in checks.iter().enumerate().map(|(at, check)| (at + 1, check)) {
+        let Some(command) = check.cmd.as_deref().filter(|command| !command.is_empty()) else { continue };
+        if tried.iter().any(|red| field(red, "cmd") == command) {
+            continue;
+        }
+        let here = match &folder {
+            Some(here) => here.clone(),
+            None => {
+                out.say("Looking for a check that fails on the old code with the new tests");
+                let made = checkout(repo, "red", &old)?;
+                folder = Some(made.clone());
+                made
+            }
+        };
+        let run = |commit: &str, label: &str| -> Result<u8, Stop> {
+            shown_in(&here, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--force", "--detach", commit])?;
+            git::run(&here, &["clean", "-fdq"])?;
+            let request = Request {
+                folder: &here,
+                times: 1,
+                max: check.max.and_then(|max| i64::try_from(max).ok()),
+                quiet: check.quiet.and_then(|quiet| i64::try_from(quiet).ok()),
+                name: &format!("{label}-{index}"),
+                command,
+                purpose: Some("red"),
+            };
+            Ok(exec::run(repo.ctx, &request, &mut Out::collect())?)
+        };
+        let log = |label: &str| format!("{}/logs/{}-{label}-{index}.log", repo.state.display(), repo.fid);
+        let (result, why) = match run(&old, "red")? {
+            0 => ("green", "it passes on the old code with the new tests too".to_string()),
+            code @ (124 | 126 | 127) => ("unclear", format!("it did not run to its end on the old code (exit {code}), log: {}", log("red"))),
+            code => match run(&tip, "red-new")? {
+                0 => ("red", format!("it failed on the old code (exit {code}), log: {}", log("red"))),
+                new => ("unclear", format!("it fails in a fresh checkout of the new code as well (exit {new}), so its failure on the old code says nothing, log: {}", log("red-new"))),
+            },
+        };
+        repo.record_red(&Red { req: &repo.fid, cmd: command, old: &tree, result, why: why.clone() })?;
+        out.say(format!("check {index}: {why}"));
+        if result == "red" {
+            shown = true;
+            break;
+        }
+    }
+    if let Some(folder) = folder {
+        remove_checkout(repo, &folder)?;
+    }
+    if shown {
+        return Ok(());
+    }
+    match repo.red_missing()? {
+        None => Ok(()),
+        Some(missing) => die(format!("{} is not proven yet. Missing:\n{missing}", repo.fid)),
+    }
+}
+
+fn shown_in(folder: &Path, args: &[&str]) -> Result<(), Stop> {
+    Ok(shown(&mut git::command(folder, args))?)
 }
 
 // ---- batch -------------------------------------------------------------------------------------

@@ -242,6 +242,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
             return die(format!("clean_repo is on, and {fid} adds or changes agent files, which this project keeps out of its repository. Nothing was landed:\n{}{more}\n  Fix it once: a Worker task on the integration branch (\"wt\": \"_int\", \"writes\": these paths) that deletes the new ones and puts the changed ones back to git show {short}:<path>. Then the same lbo.sh land command again.\n  If {fid} needs such a file, or one is still named after that task: ask the person; unattended: lbo.sh park \"<reason>\"", listed.join("\n")));
         }
     }
+    owner::not_halted(&repo.state, &format!("{fid} was not landed"))?;
     repo.prove(&format!("{fid} cannot land"), None)?;
     owner::not_halted(&repo.state, &format!("{fid} was not landed"))?;
     if owner::session_over() {

@@ -23,7 +23,7 @@ mod changes;
 mod recover;
 mod show;
 mod state;
-mod testdiff;
+pub mod testdiff;
 mod controller;
 mod brief;
 mod gate;

@@ -372,7 +372,7 @@ Changes the list of requirements.
 
 | Form | What it does |
 |---|---|
-| `backlog set <id> <JSON>` | Settings of one requirement: size, tags, roles, checks and so on. `null` removes one. Status and results are not set this way |
+| `backlog set <id> <JSON>` | Settings of one requirement: size, tags, roles, checks, `kind` and so on. `kind` is `behavior` (a check must fail without the change), `refactor` or `docs` (the checks that were there are enough). `null` removes one. Status and results are not set this way |
 | `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users` ([what they mean](setup.md#settings)) |
 | `backlog requeue <id>` | Lets a parked or undone requirement start again. Its earlier work is used again |
 | `backlog partial <id> "<missing>"` | Marks a finished requirement as not finished after all |
@@ -546,7 +546,8 @@ Marks a task or a role as running, so that no second agent takes it. Refuses wha
 
 ### `finish`
 
-Records how a task or a role ended: `DONE`, `PAUSED`, `BLOCKED`, `FAILED` or `READY`. Refuses `DONE` while its check still runs.
+Records how a task or a role ended: `DONE`, `PAUSED`, `BLOCKED`, `FAILED` or `READY`. Refuses `DONE` while its check still runs. For a review it reads
+the `Verdict:` line of what the reviewer wrote; a review without one does not count as passed.
 
 ### `handoff`
 
@@ -592,7 +593,9 @@ Checks that only allowed files were changed: `diffcheck <task>` for a parallel t
 
 ### `testdiff`
 
-Lists existing tests and assertions that were changed or removed, for your yes. Waits and setup are listed apart and need none.
+Lists existing tests and assertions that were changed or removed, and early exits or skips added to a test file that was there (`exit 0`, `@skip`,
+`|| true`), for your yes. Waits and setup are listed apart and need none. In an unattended run only the Decider's own answer counts as a yes, never
+one that the session gives itself.
 
 ### `diff`
 
@@ -601,6 +604,9 @@ Writes all changes of the requirement to a file, for a reviewer.
 ### `verify`
 
 Runs the checks that are still open and stops at the first that fails. Uses results that are already there for the same content.
+
+For a requirement of the kind `behavior` it then shows that a check can tell the difference: it puts the new tests on the old code, in a folder of its
+own, and runs the listed checks there until one fails. That one must pass on the new code in the same folder. When none fails, the requirement does not land.
 
 ### `gate`
 
@@ -627,7 +633,8 @@ Lands without the work of one finished task, when you say it is not needed. Its 
 
 ### `close`
 
-Ends the requirement: `DONE`, or `PARTIAL` when a line of its acceptance list is not proven ([what then](usage.md#partial)).
+Ends the requirement: `DONE`, or `PARTIAL` when a line of its acceptance list is not proven ([what then](usage.md#partial)). With `manual` landing it
+is ready to land until you have merged its branch, and `DONE` only then.
 
 ### `statusline`
 

@@ -3,7 +3,11 @@
 >   do: lbo.sh verify
 # land itself says what is missing now, the changed tests included
 <   do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode 'ff':
+# with manual landing the work is ready to land until the person has merged it
+<       manual: report lbo/R02/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash "R02: <title>"
 >   do: what is listed as missing, if anything; then land mode 'ff':
+# with manual landing the work is ready to land until the person has merged it
+>       manual: report lbo/R02/integration as ready to land, and let the person merge it: only then lbo.sh gate next;  ff: lbo.sh land ff;  squash: lbo.sh land squash "R02: <title>"
 # closing is one command, no longer edits by hand
 <   do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE
 >   do: lbo.sh close '{"quota_pct": <n>, "blocked": <n>, "human_stops": <n>, "sessions": <n>}'   (archives the tasks, marks the item DONE)

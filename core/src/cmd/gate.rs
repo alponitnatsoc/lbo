@@ -10,7 +10,7 @@ use crate::context::{Ctx, Project};
 use crate::landing::{LandingState, Repo, array, branch_in, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{given, raw};
-use crate::{Failure, cmd, front, git, lock, model, owner};
+use crate::{Failure, cmd, front, git, lock, model, owner, trust};
 
 const STEPS: [&str; 6] = ["TESTS", "VERIFY", "REVIEW", "DOCS", "LAND", "CLOSED"];
 
@@ -119,13 +119,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     };
     let skipped: Vec<String> = feature.map_or_else(Vec::new, |f| strings(f, "skipped"));
     let skip = |step: &str| skipped.iter().any(|s| s == step);
-    let mut reviewers: Vec<&'static str> = ["security", "performance"].into_iter().filter(|role| on(role)).collect();
-    let backlog = repo.backlog().unwrap_or(Value::Null);
-    let item = array(&backlog, "items").iter().find(|item| field(item, "id") == fid);
-    let reviewed = item.and_then(|item| given(item.get("review"))).is_some_and(|review| raw(review) == "true");
-    if on("architect") || reviewed {
-        reviewers.push("conformance");
-    }
+    let reviewers = trust::reviewers(&repo)?;
     let mut steps = Vec::new();
     if on("validator") && !skip("TESTS") {
         steps.push("TESTS");
@@ -166,6 +160,12 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                 return die("the requirement is already CLOSED");
             }
             let mut at = String::new();
+            if current == "REVIEW" {
+                let tip = gate.repo.rev(&format!("refs/heads/{}^{{commit}}", gate.repo.integration())).unwrap_or_else(|| "HEAD".to_string());
+                if let Some(missing) = gate.repo.reviews_missing(&tip)? {
+                    return die(format!("{fid} cannot leave REVIEW yet. Missing:\n{missing}"));
+                }
+            }
             if current == "LAND" {
                 let repo = &gate.repo;
                 repo.finish_landing_first(fid, out)?;
@@ -188,6 +188,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                                 branch_in(&repo.root)
                             ));
                         }
+                    }
+                    if let Some(waits) = repo.not_merged().filter(|_| gate.land_mode() == "manual") {
+                        return die(waits);
                     }
                     repo.record_deferred(&at)?;
                     if repo.rev(&format!("refs/heads/{integration}")).is_some() {
@@ -226,6 +229,9 @@ pub fn close(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let repo = Repo::new(ctx, &project)?;
     let fid = repo.fid.clone();
     repo.finish_landing_first(&fid, out)?;
+    if let Some(waits) = repo.not_merged().filter(|_| repo.must_prove()) {
+        return die(waits);
+    }
     let backlog = repo.backlog().unwrap_or(Value::Null);
     let item = array(&backlog, "items").iter().find(|item| field(item, "id") == fid);
     let mut at = given(item.and_then(|item| item.get("checkpoint")).and_then(|c| c.get("after"))).map_or(String::new(), raw);

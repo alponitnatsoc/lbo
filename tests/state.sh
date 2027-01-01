@@ -2084,6 +2084,78 @@ t_trust_switched_off() {   # an early exit or a skip in a test that was there is
   fresh; mkdir tests; printf 'one\nexit 0\n' > tests/a_test.sh; git add .; git commit -qm t; ok backlog import "$ITEMS"; ok next R01; ok wt _int; put "$S/wt/_int" tests/a_test.sh "$(printf 'exit 0\none')" moved; ok testdiff all
 }
 
+# A requirement with a kind: $1 = its kind, $2 = its check; R01 has no commit yet, its task is done and the gate is at VERIFY
+kinded() {
+  fresh; put . tests/a_test.sh "$(printf 'setup 1\ngrep -q new src/a.x')" tests; mkdir -p src; put . src/a.x old product; I=$S/wt/_int
+  jq -n --arg k "$1" --arg c "$2" '{land: "ff", items: [{id: "R01", title: "one", writes: ["src/**", "tests/**", "ci/**"], checks: [$c]} + (if $k == "" then {} else {kind: $k} end), {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
+  ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; edit board.json '.tasks[].status = "DONE" | .feature.gate = "VERIFY"'
+}
+at_land() { edit board.json '.feature.gate = "LAND"'; }
+t_trust_red() {   # a change of behavior lands when a check was seen to fail without it, and a test that cannot fail shows nothing
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; says "it failed on the old code"; at_land; ok land ff
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh "$(printf 'exit 0\ngrep -q new src/a.x')" test; no "no listed check fails without this change" verify; says "it passes on the old code with the new tests too"; at_land; no "no listed check fails without this change" land ff
+  ok decide R01-red q APPROVE w; no "no listed check fails" land ff; no_alone "cannot approve R01-red itself" decide R01-red q APPROVE w; ok decide --by person R01-red q APPROVE "seen by hand"; ok land ff
+  # the same in a script that is no test file by its name, but is what the check runs
+  kinded behavior 'sh ci/verify.sh'; put "$I" src/a.x new work; put "$I" ci/verify.sh 'exit 0' test; no "it passes on the old code" verify
+  # without verify, and after the test changed again, nothing was seen
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok exec check-1 'sh tests/b_test.sh'; at_land; no "no check was seen to fail without this change" land ff
+  ok verify; put "$I" tests/b_test.sh 'grep -q n src/a.x' looser; ok exec check-1 'sh tests/b_test.sh'; no "no check was seen to fail without this change" land ff
+  # a check that lacks something in every fresh checkout fails on the old code for another reason, and so does one that is not there
+  kinded behavior 'test -e built && grep -q new src/a.x'; put "$I" src/a.x new work; : > "$I/built"; echo built >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; no "it fails in a fresh checkout of the new code as well" verify
+  kinded behavior 'no-such-program || exit 127'; put "$I" src/a.x new work; no "" verify
+  # what these runs did is no proof of any content, and nothing of them stays
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; same 1 "$(jq -r 'select(.purpose == null) | .rc' "$S/logs/runs.jsonl" | grep -c .)" "runs that count"; same "" "$(ls -d "$S"/build-* 2>/dev/null)" "checkouts left"; same 2 "$(git worktree list | grep -c .)" "worktrees"
+}
+t_trust_kind() {   # what changes no behavior uses the checks that were there; who says nothing follows the old rules, unless nobody is there
+  local how
+  kinded refactor 'test -s src/a.x'; put "$I" src/a.x tidier work; ok verify; at_land; ok land ff
+  kinded behavior 'test -s src/a.x'; put "$I" src/a.x tidier work; no "it passes on the old code" verify; no_alone "no check would have to fail without R01" backlog set R01 '{"kind":"refactor"}'; ok backlog set R01 '{"kind":"refactor"}'; ok verify
+  kinded "" 'test -s src/a.x'; put "$I" src/a.x tidier work; ok verify; at_land; ok land ff
+  for how in next accept begin; do   # with nobody there it counts as behavior, and the item keeps that
+    kinded "" 'test -s src/a.x'; ok park x; ok backlog requeue R01
+    case $how in
+      next) ok_alone next R01; no_says "no kind" ;;
+      accept) bug; ok_alone accept R05 --delegated "clear"; is "$S/backlog.json" '.items[] | select(.id == "R05") | .kind == "behavior"'; continue ;;
+      begin) ok next R01; says "no kind (behavior, refactor or docs)"; ok loop begin claude decide ;;
+    esac
+    is "$S/backlog.json" '.items[0].kind == "behavior"'; ok wt _int; put "$I" src/a.x tidier work; no "it passes on the old code" verify; at_land; no "no listed check fails" land ff
+  done
+  kinded behavior 'test -s src/a.x'; no "can change to another one, not to none" backlog set R01 '{"kind":null}'; no "it is one of: behavior, refactor, docs" backlog set R01 '{"kind":"small"}'; no "it is one of" backlog import '[{"id":"R07","title":"x","checks":["true"],"kind":"x"}]'
+  ok backlog import '[{"id":"R08","title":"x","checks":["true"]}]'; says "no kind (behavior, refactor or docs)"; says "R08"
+  working; ok park x; draft R09; edit drafts/R09.json '.effects = []'; ok accept R09; says "no kind (behavior, refactor or docs)"; draft R10; edit drafts/R10.json '.effects = [] | .item.kind = "docs"'; ok accept R10; no_says "no kind"; is "$S/backlog.json" '.items[] | select(.id == "R10") | .kind == "docs"'
+  bug '.item.kind = "docs"'; no "changes no behavior (kind docs)" accept R05 --delegated "clear"
+}
+t_trust_empty() {   # nothing was built: it does not land, and is not DONE
+  local how kind
+  for kind in behavior refactor docs; do for how in ff squash manual; do
+    kinded $kind 'test -s src/a.x'; way $how; ok exec check-1 'test -s src/a.x'; at_land; no "there is no change" "${LAND[@]}"; put "$I" src/a.x new work; git -C "$I" revert --no-edit HEAD > /dev/null; no "there is no change" "${LAND[@]}"; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  done; done
+  kinded refactor 'test -s src/a.x'; git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; at_land; no "there is no change" land ff; no "there is no change" gate next
+}
+t_trust_manual() {   # DONE is on the person's branch; until then it is ready to land
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; no "R01 is ready to land, and not DONE: lbo/R01/integration is not in main" gate next; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  edit board.json '.feature.gate = "CLOSED"'; no "is ready to land, and not DONE" close; at_land; git merge -q lbo/R01/integration; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; git merge -q --squash lbo/R01/integration > /dev/null; git commit -qm "in one"; ok gate next; ok close
+}
+t_trust_reviews() {   # a review that is on needs a recorded pass on what lands
+  local role file; mkdir -p "$T/f"
+  review() { ok start R01 "$1"; mkdir -p "$S/findings"; rm -f "$S/findings/$3-R01.md"; [ -z "$2" ] || printf '%s\n\ntext\n' "$2" > "$S/findings/$3-R01.md"; ok finish R01 "$1" "${4:-DONE}"; }
+  reviewed() { kinded refactor 'test -s src/a.x'; edit backlog.json "$1"; put "$I" src/a.x tidier work; ok verify; edit board.json '.feature.gate = "REVIEW"'; setting '.runtimes.claude.t3_calls_per_window = 9'; }
+  for role in security performance architect; do
+    file=$role; [ $role != architect ] || file=conformance
+    if [ $role = architect ]; then reviewed '.items[0].review = true'; else reviewed ".items[0].tags = [\"$role\"]"; fi
+    no "$file: has no recorded verdict" gate next; at_land; no "$file: has no recorded verdict" land ff
+    review $role "" $file; says "no verdict recorded"; no "has no recorded verdict" land ff; review $role "Verdict: CLEAR" $file BLOCKED; no "has no recorded verdict" land ff
+    review $role "Verdict: FINDINGS 1" $file; says "review $file: findings"; no "$file: has findings" land ff; review $role "Verdict: CLEAR" $file; says "earlier findings on the same content stand"; no "$file: has findings" land ff
+    ok decide R01-review q APPROVE w; no "has findings" land ff; no_alone "cannot approve R01-review itself" decide R01-review q APPROVE w
+    put "$I" src/a.x fixed fix; ok exec check-1 'test -s src/a.x'; no "was of other content" land ff; review $role "Verdict: CLEAR" $file; says "review $file: passed"; ok land ff
+  done
+  reviewed '.items[0].tags = ["security"]'; review security "Verdict: FINDINGS 1" security; ok decide --by person R01-review q APPROVE "no path to it"; ok gate next; ok land ff
+  reviewed '.items[0].tags = ["security"]'; ok gate skip REVIEW; at_land; ok land ff   # only the person can skip it
+  # a commit made while the review runs was not reviewed
+  reviewed '.items[0].tags = ["security"]'; ok start R01 security; put "$I" src/a.x later late; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; no "was of other content" gate next
+}
+
 # ---- run them ------------------------------------------------------------------------------------
 # These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
 ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"

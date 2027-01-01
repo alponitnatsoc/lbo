@@ -31,6 +31,8 @@ pub struct Request<'a> {
     pub quiet: Option<i64>,
     pub name: &'a str,
     pub command: &'a str,
+    /// Why it runs, when not to prove the content: such a run is no evidence for landing.
+    pub purpose: Option<&'a str>,
 }
 
 /// logs/<name>.log.run
@@ -68,6 +70,8 @@ struct Run<'a> {
     log: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     made: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<&'a str>,
 }
 
 fn now() -> i64 {
@@ -123,7 +127,7 @@ pub fn folder_for(ctx: &Ctx, project: &Project, requirement: &str, from: &Path) 
     let inside = format!("{}/", here.display());
     if here.starts_with(&worktrees)
         || here.starts_with(parent.join("full"))
-        || ["build-batch.", "build-verify."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
+        || ["build-batch.", "build-verify.", "build-red."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
     {
         return Ok(None); // full: what has landed, for the full run of a batch
     }
@@ -447,11 +451,12 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             unsaved: unsaved.lines().take(20).collect(),
             log: &log_text,
             made: made.map(|file| file.to_string_lossy().into_owned()).collect(),
+            purpose: request.purpose,
         })
         .unwrap_or_default();
         line.push('\n');
         append(&runs, line.as_bytes())?;
-        if rc == 0 {
+        if rc == 0 && request.purpose.is_none() {
             remember(&history, &key, secs)?;
         }
         out.say(format!("RUN {i}/{} EXIT {rc}  {}  log: {log_text}", request.times, Seconds(secs as f64).as_clock()));

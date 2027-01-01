@@ -16,6 +16,7 @@ use crate::paths::names_checkout;
 use crate::requirement::ACCEPT_FORM;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
+use crate::trust::{KINDS, kind_of, settle_kind, unsaid_kind};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -73,6 +74,15 @@ fn check_risk(id: &str, item: &Item) -> Result<(), Failure> {
             "{id} could lose data ({risk}), but no check shows on fake data that it does not. Name that one in \"checks\" and in \"data_checks\"; nothing was saved"
         )),
         _ => Ok(()),
+    }
+}
+
+/// What the change is decides what has to show that it works (`trust::Kind`).
+fn check_kind(id: &str, item: &Item) -> Result<(), Failure> {
+    match item.other.get("kind") {
+        None => Ok(()),
+        Some(kind) if kind.as_str().is_some_and(|kind| KINDS.contains(&kind)) => Ok(()),
+        Some(kind) => refuse(format!("the kind of {id} is {kind}; it is one of: {}. Nothing was saved", KINDS.join(", "))),
     }
 }
 
@@ -170,7 +180,10 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     if !path.is_file() {
         return refuse(format!("draft {} is missing", path.display()));
     }
-    let draft: Draft = model::read(&path)?;
+    let mut draft: Draft = model::read(&path)?;
+    if args.option("unattended").is_some() {
+        settle_kind(&mut draft.item);
+    }
     if draft.item.id != id || draft.item.title.is_none() || !is_plain_name(&id) {
         return refuse(format!("draft {} must have item.id {id} and a title", path.display()));
     }
@@ -193,6 +206,7 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     check_checks(folders, &format!("draft {}", path.display()), &draft.item.checks)?;
     check_accept(&id, &draft.item)?;
     check_risk(&id, &draft.item)?;
+    check_kind(&id, &draft.item)?;
     if let Some(completes) = &draft.item.completes {
         let status = backlog.item(completes).map_or("not in the backlog".to_string(), |item| shown(&item.status.as_ref().map(name)));
         if status != "PARTIAL" {
@@ -253,6 +267,9 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     add_to_map(&mut map, &draft);
     store.save(change.json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
     let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
+    if kind_of(&draft.item).is_empty() {
+        let _ = writeln!(out, "{}", unsaid_kind(&[&id]));
+    }
     if delegated.is_some() {
         let _ = writeln!(out, "  approved in the person's name, and recorded as that: status, report and decisions show it with the reason");
     }
@@ -279,6 +296,9 @@ fn refuse_to_delegate(id: &str, draft: &Draft, old: Option<&Item>, decided: &[De
             Some(risk) => return refuse(format!("{id} could {what} ({risk}), {wait}")),
             None => return refuse(format!("the draft does not say in {field} whether {id} could {what} (\"none\", or what), {wait}")),
         }
+    }
+    if !["", "behavior"].contains(&kind_of(&draft.item)) {
+        return refuse(format!("the draft says that {id} changes no behavior (kind {}), and then no check has to fail without it, {wait}", kind_of(&draft.item)));
     }
     if draft.effects.iter().any(|effect| effect.action.ends_a_requirement()) {
         return refuse(format!("{id} replaces or removes a requirement, {wait}"));
@@ -436,6 +456,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
             other => return refuse(format!("{id} is {}: an imported item is PENDING or DONE; nothing was saved", name(other))),
         }
         check_checks(folders, &id, &item.checks)?;
+        check_kind(&id, &item)?;
         item.method.get_or_insert("skill".to_string());
         backlog.items.push(item);
     }
@@ -448,6 +469,10 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
         if !folders.requirement(&item.id).is_file() {
             let _ = writeln!(out, "  warning: no requirement text yet: {}", folders.requirement(&item.id).display());
         }
+    }
+    let unsaid: Vec<&str> = backlog.items.iter().filter(|item| !item.is_done() && kind_of(item).is_empty()).map(|item| item.id.as_str()).collect();
+    if !unsaid.is_empty() {
+        let _ = writeln!(out, "{}", unsaid_kind(&unsaid));
     }
     store.save(Change::default().json(folders.backlog(), &backlog)?)
 }
@@ -498,6 +523,10 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
     if new_risk || new_checks {
         check_risk(id, &new)?;
     }
+    check_kind(id, &new)?;
+    if kind_of(&new).is_empty() && !kind_of(item).is_empty() {
+        return refuse(format!("{id} is of the kind {}; it can change to another one, not to none. Nothing was saved", kind_of(item)));
+    }
     if args.option("unattended").is_some() && let Some(what) = loosened(item, &new) {
         return refuse(format!("{what}: that needs the person's yes, and an unattended session cannot give it{}", args.way_out()));
     }
@@ -539,6 +568,9 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
         if line.proof.as_deref() == Some("person") && now.proof != line.proof {
             return Some(format!("the person was to confirm \"{}\"", line.text));
         }
+    }
+    if matches!(kind_of(old), "" | "behavior") && matches!(kind_of(new), "refactor" | "docs") {
+        return Some(format!("no check would have to fail without {}", old.id));
     }
     let is_softer = |field: &str| old.risk(field).is_some_and(|risk| !risk.is_empty()) && new.risk(field).is_none_or(|risk| risk.is_empty());
     if let Some(field) = ["data_risk", "other_risk"].into_iter().find(|field| is_softer(field)) {

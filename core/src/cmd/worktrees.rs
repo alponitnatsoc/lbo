@@ -131,7 +131,7 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
             continue;
         }
         let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let saved = !repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty();
+        let saved = which == "red" || !repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty();
         let path = folder.to_string_lossy();
         let done = if saved {
             let removed = shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok();
@@ -180,6 +180,7 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     if holder.is_empty() || process::is_gone(&holder) {
         leftovers(&repo, "batch", out);
         leftovers(&repo, "verify", out);
+        leftovers(&repo, "red", out);
     }
     let _ = fs::remove_dir_all(repo.state.join("graph-int"));
     shown(&mut repo.git(&["worktree", "prune"]))?;

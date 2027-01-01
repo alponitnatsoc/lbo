@@ -45,6 +45,7 @@ pub fn run_in(ctx: &Ctx, folder: &Path, args: &[String], out: &mut Out) -> Resul
         quiet: number(quiet)?.map(i64::from),
         name,
         command: &command.join(" "),
+        purpose: None,
     };
     exec::run(ctx, &request, out).map(ExitCode::from)
 }

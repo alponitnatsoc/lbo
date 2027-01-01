@@ -154,7 +154,7 @@ these out of the repository, in any folder: `AGENTS.md`, `CLAUDE.md`, `.codex`, 
 - Only these exact names count, so an app's own `agents/`, `Claude.swift` or `docs/agents.md` is no problem.
 - What is in your checkout, tracked or not, and graphify's git hooks are only a warning in `next`, `land` and `doctor`. An
   untracked agent file does not stop `land`, as another untracked file does.
-- With `manual` landing you merge yourself, so nothing checks it. With `ff` a file that a later commit took out stays in the
+- With `manual` landing you merge yourself, so nothing checks it for agent files. With `ff` a file that a later commit took out stays in the
   history; `squash` leaves no trace of it.
 
 ## Project setup, once per repository

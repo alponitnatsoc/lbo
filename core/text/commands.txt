@@ -48,7 +48,7 @@
 #                               _int: for serial tasks and the whole requirement; an unknown branch is an error
 #   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch
 #                                       only files inside its Allowed Write Paths. --executable also does what chmod +x does
-#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed
+#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed, removed or switched off
 #                               of the last commit, a task, or all
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)

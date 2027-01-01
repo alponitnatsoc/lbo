@@ -16,6 +16,7 @@ use crate::check_lines::{self, Check};
 use crate::context::Ctx;
 use crate::landing::{LandingState, Repo, array, fed, field, in_paths, plain, stdout_of, strings};
 use crate::out::Out;
+use crate::trust::Kind;
 use crate::{Failure, cmd, content, front, git};
 
 /// Runs of the same check, in the record of `exec`.
@@ -70,10 +71,12 @@ pub struct Waiting {
     pub log: String,
 }
 
-/// The lines of a file with one JSON value on each; damaged lines are passed over.
-fn records_in(file: &Path) -> Vec<Value> {
+/// The lines of a file with one JSON value on each; damaged lines are passed over, and so are the runs that were not made
+/// to prove the content they ran on (`exec::Request::purpose`).
+pub fn records_in(file: &Path) -> Vec<Value> {
     let text = fs::read(file).unwrap_or_default();
-    text.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
+    let all = text.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok());
+    all.filter(|line: &Value| !truthy(line.get("purpose"))).collect()
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -92,7 +95,7 @@ pub fn is_approve(decision: &str) -> bool {
 }
 
 /// Appends records in this order of fields.
-fn append(file: &Path, record: &impl Serialize) -> Result<(), Failure> {
+pub fn append(file: &Path, record: &impl Serialize) -> Result<(), Failure> {
     let line = serde_json::to_string(record).map_err(|e| Failure::new(1, format!("cannot write {}: {e}", file.display())))?;
     let written = fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
     written.map_err(|e| Failure::new(1, format!("cannot write {}: {e}", file.display())))
@@ -136,7 +139,7 @@ impl Repo<'_> {
         content::writes_of(&self.board())
     }
 
-    fn base(&self) -> String {
+    pub fn base(&self) -> String {
         self.board().get("feature").map_or("", |feature| field(feature, "base")).to_string()
     }
 
@@ -503,13 +506,16 @@ impl Repo<'_> {
         if let Some(left) = self.left_out(if tip.is_empty() { "HEAD" } else { &tip }) {
             return Ok(Some(left));
         }
+        if let Some(nothing) = self.nothing_changed() {
+            return Ok(Some(nothing));
+        }
         // no branch: it needed no commit, or was merged by hand. Only what protects data must still be proven, on what is
         // checked out
         let mut data_only = false;
         let mut base = String::new();
         if tip.is_empty() {
             tip = git::run(&self.root, &["rev-parse", "HEAD"])?;
-            data_only = true;
+            data_only = self.kind() == Kind::NotSaid;
         } else {
             base = self.start_of(&integration);
         }
@@ -553,7 +559,11 @@ impl Repo<'_> {
             red |= passed.failed;
         }
         if list.is_empty() {
-            return Ok(None);
+            let own = self.rev(&format!("refs/heads/{integration}^{{commit}}")).unwrap_or(tip);
+            return Ok(match self.red_missing()? {
+                None => self.reviews_missing(&own)?,
+                missing => missing,
+            });
         }
         let mut text = format!("  checks that have not passed on exactly this content:{list}\n");
         if !folder.join(".git").exists() {

@@ -17,6 +17,7 @@ use crate::model::{self, Backlog, Board, Decision, DeferredProof, Feature, Gate,
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
+use crate::trust::{kind_of, settle_kind, unsaid_kind};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -91,12 +92,22 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     board.run.status = Some(LoopStatus::Run);
     board.run.wait_until = None;
     board.run.note = Some(String::new());
+    let mut kind = String::new();
     if let Some(item) = backlog.item_mut(&item.id) {
         item.status = Some(ItemStatus::Active);
+        if args.option("unattended").is_some() {
+            settle_kind(item);
+        }
+        if kind_of(item).is_empty() {
+            kind = unsaid_kind(&[&item.id]);
+        }
     }
     let _ = writeln!(out, "ACTIVE {}: {}", item.id, shown(&item.title));
     let size = item.other.get("size").map_or("M".to_string(), model::text);
     let _ = writeln!(out, "  size {size}  land {land}  base {}  checks {}", base.get(..9).unwrap_or(&base), board.feature.checks.len());
+    if !kind.is_empty() {
+        let _ = writeln!(out, "{kind}");
+    }
     let unproven = item.accept_lines().iter().filter(|line| line.proof.is_none()).count();
     if unproven > 0 {
         let _ = writeln!(out, "  {unproven} acceptance lines name no proof, so it would close PARTIAL. Name one for each now, with its text unchanged: lbo.sh backlog set {} '{{\"accept\": [{ACCEPT_FORM}]}}'", item.id);

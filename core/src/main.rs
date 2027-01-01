@@ -58,6 +58,7 @@ mod store;
 mod survey;
 mod sys;
 mod time;
+mod trust;
 mod view;
 mod update;
 mod unset;
