@@ -10,7 +10,7 @@ use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 pub use libc::{SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM};
 
@@ -38,6 +38,9 @@ pub fn no_such_process(pid: i32) -> bool {
 }
 
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
+/// How many `Catch` live. One made inside another (a probe while the driver traps signals, or in threads) keeps what
+/// was caught already: forgetting it would let a signal that came just before go unanswered.
+static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 extern "C" fn note(signal: libc::c_int) {
     CAUGHT.store(signal, Ordering::SeqCst); // an atomic store is safe inside a signal handler
@@ -66,7 +69,9 @@ fn install(signal: i32, new: &libc::sigaction) -> io::Result<libc::sigaction> {
 pub struct Catch(Vec<(i32, libc::sigaction)>);
 
 pub fn catch(signals: &[i32]) -> Catch {
-    CAUGHT.store(0, Ordering::SeqCst);
+    if DEPTH.fetch_add(1, Ordering::SeqCst) == 0 {
+        CAUGHT.store(0, Ordering::SeqCst);
+    }
     let handler = note as extern "C" fn(libc::c_int) as libc::sighandler_t;
     let mut before = Vec::new();
     for &signal in signals {
@@ -81,7 +86,7 @@ pub fn catch(signals: &[i32]) -> Catch {
     Catch(before)
 }
 
-/// The last signal that arrived since `catch`.
+/// The last signal that arrived since the outermost `catch`.
 pub fn caught() -> Option<i32> {
     Some(CAUGHT.load(Ordering::SeqCst)).filter(|signal| *signal != 0)
 }
@@ -91,6 +96,7 @@ impl Drop for Catch {
         for (signal, old) in &self.0 {
             let _ = install(*signal, old);
         }
+        DEPTH.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
