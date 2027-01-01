@@ -568,7 +568,9 @@ Writes the instructions for one agent and prints where they are.
 
 ### `ref`
 
-Prints one of the skill's own instruction files, so that agents need no access to its folder.
+Prints one of the skill's own instruction files, so that agents need no access to its folder. A session of `lbo-loop` need not ask: it begins with the
+rules for where the work is, and a command that begins another step prints the rules of that step, once in a session. There, lbo also prints every
+command with its full path, since permission rules compare the text of a command.
 
 ### `path`
 

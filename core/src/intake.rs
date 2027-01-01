@@ -16,7 +16,7 @@ use crate::paths::names_checkout;
 use crate::requirement::ACCEPT_FORM;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
-use crate::trust::{KINDS, kind_of, settle_kind, unsaid_kind};
+use crate::trust::{KINDS, RUNNERS, kind_of, settle_kind, unsaid_kind};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -36,6 +36,24 @@ pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// A suite that is listed under two command strings (`Tests/run.sh`, `bash Tests/run.sh`) runs twice, since a check counts by
+/// its exact command.
+pub fn same_suite(checks: &[String]) -> Option<String> {
+    let what = |check: &str| {
+        let mut words: Vec<&str> = check.split_whitespace().collect();
+        let runs = words.first().is_some_and(|word| RUNNERS.contains(&word.rsplit('/').next().unwrap_or(word)));
+        if runs && words.get(1).is_some_and(|word| !word.starts_with('-')) {
+            words.remove(0);
+        }
+        if let Some(first) = words.first_mut() {
+            *first = first.strip_prefix("./").unwrap_or(first);
+        }
+        words.join(" ")
+    };
+    let twin = checks.iter().enumerate().find_map(|(at, check)| Some((checks.iter().take(at).find(|other| *other != check && what(other) == what(check))?, check)));
+    twin.map(|(one, other)| format!("  warning: two checks run the same file, so it runs twice: {one}   and   {other}   Keep one of them: lbo.sh backlog set <id> '{{\"checks\": [...]}}'"))
 }
 
 /// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself. Some lists describe it in
@@ -267,6 +285,9 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     add_to_map(&mut map, &draft);
     store.save(change.json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
     let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
+    if let Some(twice) = same_suite(&draft.item.checks) {
+        let _ = writeln!(out, "{twice}");
+    }
     if kind_of(&draft.item).is_empty() {
         let _ = writeln!(out, "{}", unsaid_kind(&[&id]));
     }
@@ -470,6 +491,9 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
         }
         if !folders.requirement(&item.id).is_file() {
             let _ = writeln!(out, "  warning: no requirement text yet: {}", folders.requirement(&item.id).display());
+        }
+        if let Some(twice) = same_suite(&item.checks) {
+            let _ = writeln!(out, "{}", twice.replace("<id>", &item.id));
         }
     }
     let unsaid: Vec<&str> = backlog.items.iter().filter(|item| !item.is_done() && kind_of(item).is_empty()).map(|item| item.id.as_str()).collect();

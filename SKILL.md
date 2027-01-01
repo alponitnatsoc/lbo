@@ -33,12 +33,12 @@ work using `lbo.sh flow`. Keep one session through related changes and checks. P
 user's checkout, use isolated worktrees and budget each model dispatch with `start`.
 Use targeted search directly. Graphify is an optional local aid. An empty graph lookup proves nothing.
 
-Call `scripts/lbo.sh` from the project using its absolute path. Give long structured inputs
+Call `scripts/lbo.sh` from the project using its absolute path, one plain command per call: never through a variable or inside another command, which permission checks refuse. Give long structured inputs
 as JSON files. Never edit the state files directly. Run checks only for trusted projects
 and approved commands. A command string can execute arbitrary code.
 
-Each reference file belongs to one moment; print it
-then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
+Each reference file belongs to one moment. In a session that `loop.sh` started, lbo gives you each one when its moment
+comes. Otherwise print it then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
 
 | Read | When |
 |---|---|

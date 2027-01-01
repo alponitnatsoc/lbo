@@ -1,6 +1,6 @@
 # Unattended runs (`loop.autonomy` is `decide`)
 
-Read this when the prompt says `mode=auto` and `loop.autonomy` is `decide` (`loop.sh --unattended` sets it).
+This applies when the prompt says `mode=auto` and `loop.autonomy` is `decide` (`loop.sh --unattended` sets it, and gives it to each session).
 In an interactive session ask the person, whatever `loop.autonomy` says. The person is away and
 you own the run: you settle what you can with the project's goals in mind, a hard limit parks
 the requirement, each landed requirement leaves a checkpoint, and the run goes on until nothing

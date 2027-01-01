@@ -12,7 +12,7 @@ use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::out::Out;
 use crate::view::{self, Colours};
-use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, update};
+use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, rules, update};
 
 #[derive(Clone, Copy)]
 pub enum Program {
@@ -23,10 +23,15 @@ pub enum Program {
 pub fn main(program: Program, mut given: impl Iterator<Item = String>) -> ExitCode {
     let Some(script) = given.next() else { return complain(&Failure::new(2, "the launcher names itself first; run: lbo help")) };
     let ctx = Ctx::new(PathBuf::from(script));
+    rules::call_it(&ctx);
     let words: Vec<String> = given.collect();
     let mut out = Out::stdout();
     let result = match program {
-        Program::Lbo => lbo(&ctx, &words, &mut out),
+        Program::Lbo => lbo(&ctx, &words, &mut out).inspect(|code| {
+            if let Some((command, args)) = words.split_first().filter(|_| *code == ExitCode::SUCCESS) {
+                rules::after(&ctx, command, args, &mut out);
+            }
+        }),
         Program::Loop => cmd::drive(&ctx, &words, &mut out),
     };
     lock::release_all();
@@ -37,7 +42,7 @@ pub fn main(program: Program, mut given: impl Iterator<Item = String>) -> ExitCo
 pub fn complain(failure: &Failure) -> ExitCode {
     if !failure.message.is_empty() {
         let message = format!("lbo: {}", failure.message);
-        let message = if std::io::stderr().is_terminal() { as_typed(&message) } else { message };
+        let message = if std::io::stderr().is_terminal() { as_typed(&message) } else { rules::for_session(&message) };
         eprintln!("{message}");
     }
     ExitCode::from(failure.code)

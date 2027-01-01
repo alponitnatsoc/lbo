@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::context::in_shell;
 use crate::landing::{array, strings};
 
 #[derive(Serialize, Clone)]
@@ -95,7 +96,7 @@ pub fn check_lines(board: &Value, skill: &str, home: &str) -> Vec<Check> {
             }
         } else {
             let quoted = check.replace('\'', "'\\''");
-            line.run = format!("{skill}/scripts/lbo.sh exec {} '{quoted}'", line.name);
+            line.run = format!("{} exec {} '{quoted}'", in_shell(&format!("{skill}/scripts/lbo.sh")), line.name);
             line.cmd = Some(check.to_string());
         }
         lines.push(line);

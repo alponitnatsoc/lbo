@@ -51,6 +51,7 @@ mod quota;
 mod report;
 mod requirement;
 mod roles;
+mod rules;
 mod runtime;
 mod stale;
 mod status;

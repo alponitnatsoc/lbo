@@ -76,7 +76,7 @@ pub struct Trace<'a> {
 }
 
 /// The commands that run the file named after them.
-const RUNNERS: [&str; 11] = ["sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "source", "."];
+pub const RUNNERS: [&str; 11] = ["sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "source", "."];
 
 /// Does the command run this file, as `./x`, `x` or `sh x`?
 fn runs_file(command: &str, file: &str) -> bool {

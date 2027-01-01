@@ -137,8 +137,7 @@ impl Brief<'_> {
         let state = self.project.state.display().to_string();
         let state = state.as_str();
         let root = self.project.root.display().to_string();
-        let skill = ctx.skill_dir.display();
-        let lbo = format!("{skill}/scripts/lbo.sh");
+        let lbo = ctx.lbo();
         let exists = |name: String| Path::new(&name).is_file();
         let row = self.row.as_ref();
 

@@ -33,6 +33,11 @@ impl Project {
     }
 }
 
+/// A path as a shell reads it: in quotes only when it needs them.
+pub fn in_shell(path: &str) -> String {
+    if path.chars().all(|c| c.is_alphanumeric() || "/_.-+@%:,".contains(c)) { path.to_string() } else { format!("'{}'", path.replace('\'', "'\\''")) }
+}
+
 impl Ctx {
     pub fn new(script: PathBuf) -> Ctx {
         let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
@@ -47,6 +52,11 @@ impl Ctx {
             model::set_config_defaults(defaults);
         }
         Ctx { home, skill_dir, source_dir, script }
+    }
+
+    /// The command that calls lbo.sh, for a shell: its path in the skill folder, which permission rules and briefs name.
+    pub fn lbo(&self) -> String {
+        in_shell(&format!("{}/scripts/lbo.sh", self.skill_dir.display()))
     }
 
     /// The version in SKILL.md; empty when it cannot be read.

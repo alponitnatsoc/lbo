@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::context::{Ctx, cksum};
 use crate::out::Out;
-use crate::{Failure, cmd, config, git, model, owner, process, runtime, sys};
+use crate::{Failure, cmd, config, git, model, owner, process, rules, runtime, sys};
 
 /// The run ends with this exit code; what had to be said has been said.
 struct Quit(u8);
@@ -863,7 +863,9 @@ impl<'a> Driver<'a> {
     /// The command of one session.
     fn session_command(&self) -> Vec<String> {
         let setup = &self.setup;
-        let prompt = setup.prompt.clone();
+        let rules = rules::for_new_session(self.ctx, &setup.state, setup.autonomy == "decide");
+        // Claude Code reads its prompt as the skill's command, and may not hand on the lines after the first.
+        let prompt = if self.runtime == "claude" && env("LBO_CMD").is_none() { setup.prompt.clone() } else { format!("{}\n\n{rules}", setup.prompt) };
         if let Some(mut words) = turn::words_of("LBO_CMD") {
             words.push(prompt);
             return words;
@@ -872,7 +874,7 @@ impl<'a> Driver<'a> {
         let flags = |name: &str, usual: &str| turn::words_of(name).unwrap_or_else(|| usual.split(' ').map(str::to_string).collect());
         let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
         if self.runtime == "claude" {
-            let mut command = words(&["claude", "-p", &prompt, "--add-dir", &home]);
+            let mut command = words(&["claude", "-p", &prompt, "--append-system-prompt", &rules, "--add-dir", &home]);
             command.extend(flags("LBO_CLAUDE_FLAGS", "--model sonnet --effort medium --permission-mode acceptEdits"));
             command.extend(setup.claude_closed.iter().cloned());
             command

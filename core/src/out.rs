@@ -4,6 +4,7 @@
 use std::io::{IsTerminal, Write};
 
 use crate::as_typed;
+use crate::rules::for_session;
 
 pub struct Out {
     collected: Option<String>,
@@ -44,8 +45,9 @@ impl Out {
         match &mut self.collected {
             Some(collected) => collected.push_str(text.as_ref()),
             None => {
+                let text = for_session(text.as_ref());
                 let mut stdout = std::io::stdout();
-                self.broken |= stdout.write_all(text.as_ref().as_bytes()).and_then(|()| stdout.flush()).is_err();
+                self.broken |= stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()).is_err();
             }
         }
     }

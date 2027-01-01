@@ -12,7 +12,7 @@ use crate::args::{self, Args};
 use crate::decisions;
 use crate::folders::Folders;
 use crate::git::read as git;
-use crate::intake::{check_checks, is_diffcheck};
+use crate::intake::{check_checks, is_diffcheck, same_suite};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
@@ -209,6 +209,10 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
                 change = change.json(folders.backlog(), &backlog)?;
             }
             let _ = writeln!(said, "  check {}: {check}", board.feature.checks.len());
+            let twins: Vec<String> = board.feature.checks.iter().filter(|known| *known == check || same_suite(&[known.to_string(), check.to_string()]).is_some()).cloned().collect();
+            if let Some(twice) = same_suite(&twins) {
+                let _ = writeln!(said, "{}", twice.replace("<id>", &id));
+            }
         }
         ["path", path @ ("serial" | "parallel")] => board.feature.path = Some(path.to_string()),
         ["baseline", failing @ ..] if !failing.is_empty() => {

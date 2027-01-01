@@ -139,7 +139,7 @@ pub fn diff(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
 }
 
 pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
-    let given_id = args.first().filter(|id| !id.is_empty()).ok_or_else(|| Failure::new(1, "usage: lbo.sh diffcheck <task|_int>"))?;
+    let given_id = args.first().filter(|id| !id.is_empty()).ok_or_else(|| Failure::new(1, "usage: lbo.sh diffcheck <task|_int>   The whole requirement, and serial tasks: lbo.sh diffcheck _int"))?;
     let work = Work::read(ctx.project()?)?;
     if work.id.is_empty() {
         return Err(Failure::new(1, "no active feature"));

@@ -20,6 +20,16 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - * A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.
 - * A requirement that changed nothing cannot land or close.
 - * With `manual` landing a requirement is `DONE` only when you have merged it.
+- **A loop session gets its rules without asking.** It begins with the unattended rules and those for where the work is; a later step brings its own.
+  Before, a session that never ran `lbo.sh ref`, or was refused it, worked without them.
+- In a loop session lbo prints its commands with their full path, which permission rules accept as it is.
+- `diffcheck` without an argument says which command checks the whole requirement.
+
+### Fixed
+
+- `doctor` said `ready: yes` while Claude Code's settings kept it from reading the skill's files. It now names the folders to add.
+- Commands that lbo prints work when the path of the skill has a space.
+- A suite that is listed under two command strings is named when the list is saved.
 
 ## [0.12.0] - 2027-01-01
 

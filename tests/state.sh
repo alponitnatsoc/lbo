@@ -2202,6 +2202,108 @@ t_trust_branch() {   # whose change it is, and where it has to be
   edit board.json '.feature.gate = "CLOSED"'; no "lbo/R01/integration is not in main" close; at_land; git checkout -q main; git merge -q lbo/R01/integration; ok gate next; ok close
 }
 
+# ---- the rules of each step reach the session ----------------------------------------------------
+rule() { head -1 "$SKILL/references/$1.md"; }   # the title of a reference file
+given() {   # $1 = yes or no, $2 = file, the rest = names of rules: does the file have them?
+  local want=$1 file=$2 name has; shift 2
+  for name in "$@"; do checks=$((checks + 1)); has=yes; grep -qxF -- "$(rule "$name")" "$file" || has=no; [ "$has" = "$want" ] || { : > "$T/out"; fail "the rules '$name' are in $(basename "$file"): $has, not $want"; }; done
+}
+bare() { grep -nE '(^|[^/A-Za-z0-9_.-])lbo(\.sh)? (status|next|flow|gate|land|ref|tasks|start|finish|exec|brief|wt|verify|park|close|decide|feature|diff|diffcheck|testdiff|backlog|deferred|loop|recover|request|commit)\b' "$1" || true; }   # commands without their folder
+clis() {   # stand-ins for both programs; what they were given is in $T/args, one argument after another, and the first ones in $T/first
+  mkdir -p "$T/bin" "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
+  cat > "$T/bin/claude" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+esac
+printf '%s\n' "$@" > "$T_SEEN/args"; printf '%s\n' "$1 $2" > "$T_SEEN/first"; for last; do :; done; printf '%s\n' "$last" > "$T_SEEN/last"
+exec "$LBO_TEST_CLI" loop halt enough
+SH
+  cp "$T/bin/claude" "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+}
+begins() {   # one session of the loop with these arguments of loop.sh
+  ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" "$@" > "$T/out" 2>&1 || true
+  checks=$((checks + 1)); [ -s "$T/args" ] || fail "no session begins"
+}
+t_rules_begin() {   # a session has the rules for where it begins, without asking
+  local runtime; clis
+  for runtime in claude codex; do
+    fresh; ok backlog import "$ITEMS"; echo '{"objectives":["o"]}' > "$S/map.json"
+    begins $runtime 1 --unattended; given yes "$T/args" unattended starting; given no "$T/args" closing; same "" "$(bare "$T/args")" "commands without a path"
+    checks=$((checks + 1)); grep -qF "$L next" "$T/args" || fail "the rules name lbo by its full path"
+    begins $runtime 1; given yes "$T/args" starting; given no "$T/args" unattended closing
+    ok next R01; ok tasks "$ROWS"; begins $runtime 1 --unattended; given yes "$T/args" unattended; given no "$T/args" starting closing
+    edit board.json '.tasks[].status = "DONE"'; begins $runtime 1 --unattended; given yes "$T/args" unattended closing; given no "$T/args" starting
+    edit board.json '.feature.gate = "VERIFY"'; LBO_PROMPT="go on" begins $runtime 1; given yes "$T/args" closing; checks=$((checks + 1)); grep -qx "go on" "$T/args" || fail "the person's own prompt"
+  done
+  begins claude 1; same "-p /lbo resume mode=auto" "$(cat "$T/first")" "the prompt of Claude Code is only the command"
+  begins codex 1; same '$lbo resume mode=auto' "$(head -1 "$T/last")" "the prompt of Codex begins with the command"
+}
+t_rules_steps() {   # a step that begins within a session brings its rules, once
+  local -x LBO_LOOP_SESSION=1; fresh; (unset LBO_LOOP_SESSION; "$L" backlog import "$ITEMS" > /dev/null)
+  ok next R01; given yes "$T/out" starting; given no "$T/out" closing; ok gate; given no "$T/out" starting
+  ok tasks "$ROWS"; given no "$T/out" starting closing; ok start T1; ok finish T1 DONE; given no "$T/out" closing; ok start T2; ok finish T2 DONE; given yes "$T/out" closing
+  checks=$((checks + 1)); [ "$(wc -c < "$T/out")" -lt 28000 ] || fail "Claude Code would cut this output"
+  ok gate; given no "$T/out" closing starting
+  ok brief R01 architect; given yes "$T/out" team; ok brief R01 architect; given no "$T/out" team; echo w > "$T/w"; ok request "a wish"; ok brief R04 analyst; given yes "$T/out" requirements
+  # asked for before it was due: not twice; a refused command brings none, and does not use them up
+  rm -f "$S/logs/told"; ok ref closing; ok gate; given no "$T/out" closing
+  rm -f "$S/logs/told"; no "usage" gate nonsense; given no "$T/out" closing; ok gate; given yes "$T/out" closing
+  # a person, or a session with one, asks for what it needs
+  unset LBO_LOOP_SESSION; working; given no "$T/out" starting; closing; ok gate; given no "$T/out" closing starting
+}
+t_rules_whole() {   # from the first command to the landing, a session that never asks has had each of them
+  fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","kind":"behavior","writes":["src/**"],"checks":["grep -q new src/a.x"]}]}'; echo '{"objectives":["o"]}' > "$S/map.json"
+  cat > "$T/session" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$T_SEEN/all"
+{ "$LBO_TEST_CLI" flow
+  "$LBO_TEST_CLI" tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'
+  "$LBO_TEST_CLI" flow; (cd "$("$LBO_TEST_CLI" wt _int)" && mkdir -p src && echo new > src/a.x && "$LBO_TEST_CLI" commit T1 work)
+  "$LBO_TEST_CLI" finish T1 DONE; "$LBO_TEST_CLI" flow; } >> "$T_SEEN/all" 2>&1
+SH
+  chmod +x "$T/session"; T_SEEN=$T LBO_TEST_CLI=$L LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
+  is "$S/backlog.json" '.items[0].status == "DONE"'; given yes "$T/all" unattended starting closing; same "" "$(bare "$T/all")" "commands without a path"
+  same "1 1 1" "$(for n in unattended starting closing; do grep -cxF -- "$(rule $n)" "$T/all"; done | xargs)" "how often each came"
+}
+t_rules_paths() {   # what lbo prints for a session to run is the full path, and runs as it is
+  local -x LBO_LOOP_SESSION=1 LBO_SKILL_DIR="$T/a skill"; local command; mkdir -p "$T/a skill"; for command in scripts references templates core SKILL.md config agents docs; do [ ! -e "$SKILL/$command" ] || ln -sfn "$SKILL/$command" "$T/a skill/$command"; done
+  (unset LBO_LOOP_SESSION LBO_SKILL_DIR; proving; cp "$T/out" "$T/made"); cd "$T/repo"; export LBO_HOME=$T/home; S=$("$L" path); I=$S/wt/_int
+  "$L" land ff > "$T/out" 2>&1 || true; says "'$T/a skill/scripts/lbo.sh' exec"; same "" "$(bare "$T/out")" "a refusal"
+  command=$(sed -n "s/^ *\\('.*lbo.sh' exec .*\\)/\\1/p" "$T/out" | head -1); checks=$((checks + 1)); (cd "$I" && eval "$command") > "$T/out" 2>&1 || fail "the printed command does not run: $command"
+  for command in gate status decisions deferred "ref unattended" "gate nonsense" "start R01" "next R02" "feature" "wt" "diffcheck R09"; do
+    # shellcheck disable=SC2086
+    "$L" $command > "$T/out" 2>&1 || true; same "" "$(bare "$T/out")" "lbo $command"
+  done
+  ok brief R01 verifier; same "" "$(bare "$(head -1 "$T/out")")" "a brief"; checks=$((checks + 1)); grep -qF "'$T/a skill/scripts/lbo.sh' exec" "$(head -1 "$T/out")" || fail "the brief names a command that runs"
+  unset LBO_LOOP_SESSION; "$L" gate > "$T/out" 2>&1; says "lbo.sh gate next"; no_says "a skill/scripts/lbo.sh gate"
+}
+t_rules_doctor() {   # not ready while Claude Code may not read the skill's files, with the folders to add
+  local -x CLAUDE_CONFIG_DIR="$T/claude" LBO_SKILL_DIR; local brew=$T/brew home all; fresh; ok backlog import "$ITEMS"; ok next R01
+  mkdir -p "$brew/Cellar/lbo/9.9.9" "$brew/opt" "$T/claude/skills" .claude; ln -sfn "$SKILL" "$brew/Cellar/lbo/9.9.9/libexec"; rm -rf "$brew/Cellar/lbo/9.9.9/libexec"; mkdir "$brew/Cellar/lbo/9.9.9/libexec"
+  for all in "$SKILL"/*; do ln -s "$all" "$brew/Cellar/lbo/9.9.9/libexec/"; done
+  ln -sfn ../Cellar/lbo/9.9.9 "$brew/opt/lbo"; LBO_SKILL_DIR=$brew/opt/lbo/libexec; ln -sfn "$LBO_SKILL_DIR" "$T/claude/skills/lbo"; home=$LBO_HOME
+  reads() { printf '%s\n' "$1" > "$T/claude/settings.json"; rm -f .claude/settings.json; [ -z "${2:-}" ] || printf '%s\n' "$2" > .claude/settings.json; doctor; }
+  reads '{}'; no_says "cannot-read"; reads '{"permissions":{"additionalDirectories":[]}}'; no_says "cannot-read"
+  reads '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; says "ready: no"; says "claude-cannot-read-the-skill"; says "\"$brew/Cellar/lbo\""; says "\"$brew/opt/lbo\""; says "\"$T/claude/skills/lbo\""; says "\"$home\""; no_says "9.9.9\""; same '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}' "$(cat "$T/claude/settings.json")" "the settings"
+  all="\"$brew/Cellar/lbo\",\"$brew/opt/lbo\",\"$T/claude/skills/lbo\",\"$home\""
+  reads "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[$all]}}"; no_says "cannot-read"
+  reads "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[\"$brew/opt/lbo\"]}}"; says "cannot-read"; no_says "\"$brew/opt/lbo\""; says "\"$brew/Cellar/lbo\""
+  # any file can set the block; folders that the repository's own file adds do not count
+  reads '{}' "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[$all]}}"; says "cannot-read"
+  reads "{\"permissions\":{\"additionalDirectories\":[$all]}}" '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"
+  rm "$T/claude/skills/lbo"; reads '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"   # Claude Code does not use the skill
+}
+t_diffcheck_alone() {   # without an argument: refused, with the command that sessions meant
+  proving; no "The whole requirement, and serial tasks: lbo.sh diffcheck _int" diffcheck; ok diffcheck _int; says "OK: 1 files"; no_alone "serial tasks: $L diffcheck _int" diffcheck
+}
+t_same_suite() {   # one suite under two command strings runs twice: said when the list is saved
+  fresh; ok backlog import '{"items":[{"id":"R01","title":"a","checks":["Tests/run.sh","bash Tests/run.sh"]}]}'; says "run the same file"; says "Tests/run.sh"
+  ok next R01; ok feature check "sh ./Tests/run.sh"; says "run the same file"; ok feature check "Tests/run.sh --fast"; no_says "run the same file"
+  fresh; ok backlog import '{"items":[{"id":"R01","title":"a","checks":["Tests/run.sh one","bash Tests/run.sh two","make a","make b"]}]}'; no_says "run the same file"
+}
+
 # ---- run them ------------------------------------------------------------------------------------
 # These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
 ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"
