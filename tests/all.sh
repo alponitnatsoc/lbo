@@ -95,6 +95,8 @@ one cargo-test cargo test --release --locked --manifest-path $m || exit 1
 if command -v shellcheck > /dev/null; then at_once shellcheck shellcheck -S warning scripts/*.sh tools/*.sh tests/*.sh packaging/*.sh packaging/homebrew/bump.sh .githooks/pre-push; else echo "skip shellcheck: it is not installed"; fi
 at_once core-shell tests/core.sh --shell; at_once core tests/core.sh; at_once writers tests/writers.sh; at_once smoke tests/smoke.sh
 at_once controller tests/controller.sh; at_once driver tests/driver.sh
+at_once onboarding tests/onboarding.sh; at_once runtime tests/runtime.sh
+at_once config-upgrade tests/config-upgrade.sh; at_once terminal tests/terminal.sh
 rc=0; for p in $pids; do wait "$p" || rc=1; done
 one state tests/state.sh || rc=1   # run alone to avoid contending with the other checks
 [ "$rc" = 0 ] || exit 1

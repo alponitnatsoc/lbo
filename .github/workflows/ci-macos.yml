@@ -51,5 +51,11 @@ jobs:
         run: tests/controller.sh
       - name: Unattended loop driver
         run: tests/driver.sh
+      - name: Installation, onboarding and terminal commands
+        run: |
+          tests/config-upgrade.sh
+          tests/onboarding.sh
+          tests/runtime.sh
+          tests/terminal.sh
       - name: State files stay whole, also when commands overlap or are killed
         run: tests/state.sh

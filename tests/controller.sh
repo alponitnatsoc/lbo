@@ -140,7 +140,7 @@ begin A src later; work src one; "$L" flow; "$L" batch; state_is '.items[0].stat
 begin B two later; work two one; "$L" flow; "$L" batch; state_is '.items[1].status=="DONE"'
 
 # Halted while a check runs: nothing lands after that.
-project halted '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["touch \"$T/runs\"; while [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
+project halted '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["touch \"$T/runs\"; while [ -d \"$T\" ] && [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
 export T; begin A src; work src one; "$L" flow > "$T/halted.log" 2>&1 & flow=$!
 for _ in $(seq 100); do [ ! -e "$T/runs" ] || break; sleep 0.1; done
 "$L" loop halt "person says stop"; touch "$T/go"; wait $flow

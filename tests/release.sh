@@ -32,9 +32,10 @@ BREW
 printf '#!/bin/sh\necho Darwin; [ "$1" = -s ] || echo "${SYSTEM:-1}"\n' > "$T/bin/uname"; printf '#!/bin/sh\n' > "$T/bin/shellcheck"
 printf '#!/bin/sh\n[ "$1" != --version ] || exit 0; echo "check cargo $1" >> "$LOG"; [ "${CARGO_FAIL:-}" != "$1" ]\n' > "$T/bin/cargo"
 printf '#!/bin/sh\nn=$(basename "$0" .sh); echo "check $n${1:+ $1}" >> "$LOG"; [ "${TEST_FAIL:-}" != "$n" ]\n' |
-  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/controller.sh" "$T/r/tests/driver.sh" > "$T/r/tests/writers.sh"
+  tee "$T/r/tests/smoke.sh" "$T/r/tests/core.sh" "$T/r/tests/controller.sh" "$T/r/tests/driver.sh" \
+      "$T/r/tests/onboarding.sh" "$T/r/tests/runtime.sh" "$T/r/tests/config-upgrade.sh" "$T/r/tests/terminal.sh" > "$T/r/tests/writers.sh"
 # HOLD: it waits, and then fails. SWITCH: meanwhile somebody checks out another commit
-{ echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
+{ echo '#!/bin/sh'; echo '[ -z "${HOLD:-}" ] || { touch "$FAKE/waits"; while [ -d "$FAKE" ] && [ ! -e "$FAKE/go" ]; do sleep 0.1; done; exit 1; }'
   echo '[ -z "${SWITCH:-}" ] || git switch -q --detach HEAD~1'; tail -1 "$T/r/tests/smoke.sh"; } > "$T/r/tests/state.sh"
 printf '#!/bin/sh\n' > "$T/r/packaging/build-core.sh"
 printf '#!/bin/sh\necho "files $1" >> "$LOG"\n' > "$T/r/packaging/release-files.sh"
@@ -56,8 +57,8 @@ run 1.2.3 --check || fail "--check should pass"
 export PATH=$T/bin:$PATH
 CARGO_FAIL=build run 1.2.3 && fail "a build that fails on the Mac should stop it"
 grep -q '^check smoke' "$LOG" && fail "the smoke test ran before the program was built"
-for n in smoke core writers controller driver state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
-for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers controller driver state; do   # the last run got to the last check
+for n in smoke core writers controller driver onboarding runtime config-upgrade terminal state; do TEST_FAIL=$n run 1.2.3 && fail "a failing tests/$n.sh on the Mac should stop it"; done
+for n in "cargo build" smoke "core --shell" "cargo test" "cargo clippy" core writers controller driver onboarding runtime config-upgrade terminal state; do   # the last run got to the last check
   grep -qx "check $n" "$LOG" || fail "the release does not run: $n"
 done
 

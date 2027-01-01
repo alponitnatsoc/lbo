@@ -607,6 +607,46 @@ pub fn read_if_there<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Fail
     if path.is_file() { read(path).map(Some) } else { Ok(None) }
 }
 
+/// Merge the user's config over the installed defaults, matching jq's object merge in config.sh.
+pub fn read_config<T: DeserializeOwned>(folders: &Folders) -> Result<T, Failure> {
+    let path = folders.config();
+    let source = path.display().to_string();
+    let mut config: Value = match std::env::var_os("LBO_CONFIG_DEFAULTS") {
+        Some(defaults) => read(Path::new(&defaults))?,
+        None => parse(include_bytes!("../../templates/config.json"), "installed config defaults")?,
+    };
+    if !config.is_object() {
+        return Err(Failure::new(5, "installed config defaults must contain a JSON object"));
+    }
+    match fs::read(&path) {
+        Ok(content) => {
+            let mut overrides: Value = parse(&content, &source)?;
+            if !overrides.is_object() {
+                return Err(Failure::new(5, format!("{source} must contain a JSON object")));
+            }
+            if !folders.home.join(".config-overrides").is_file()
+                && let Some(runtimes) = overrides.get_mut("runtimes").and_then(Value::as_object_mut) {
+                for plan in runtimes.values_mut().filter_map(Value::as_object_mut) {
+                    plan.entry("max_parallel").or_insert(Value::Null);
+                }
+            }
+            merge_config(&mut config, overrides);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => (),
+        Err(error) => return Err(Failure::new(5, format!("cannot read {source}: {error}"))),
+    }
+    parse(config.to_string().as_bytes(), &source)
+}
+
+fn merge_config(base: &mut Value, overlay: Value) {
+    match (base, overlay) {
+        (Value::Object(base), Value::Object(overlay)) => {
+            for (key, value) in overlay { merge_config(base.entry(key).or_insert(Value::Null), value); }
+        }
+        (base, overlay) => *base = overlay,
+    }
+}
+
 /// `source` is what the message calls it: a file, or what the caller passed.
 pub fn parse<T: DeserializeOwned>(content: &[u8], source: &str) -> Result<T, Failure> {
     serde_json::from_slice(content).map_err(|e| damaged(content, source, &e))

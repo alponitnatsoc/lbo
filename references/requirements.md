@@ -23,10 +23,11 @@ changed as a side effect.
  "links": [{"from": "R05", "to": "R03", "type": "depends | extends | conflicts | replaces"}]}
 ```
 
+- `lbo.sh map` shows the map and where it no longer agrees with the backlog; `lbo.sh map refresh` settles that without a model.
 - No map yet: `lbo.sh map-seed` builds one from the backlog (one feature per requirement, links
   from `deps`). Then ask the user for the goal in one or two sentences and for any rule that
   must always hold (those become `nfr` entries). Write a copy of the map with both added to
-  `drafts/map.json` and install it with `lbo.sh map-set`. Do not build the map by reading code.
+  `drafts/map.json` for confirmation and install it with `lbo.sh map-set`. For discovery from existing code, use the `audit` workflow in the [onboarding reference](onboarding.md).
 - **`map <objectives or a source document>`** fills in what the backlog does not say. A backlog
   usually covers only current work, while the product already has features and goals beyond it.
   Save the person's objectives, verbatim, to `drafts/map.request.md` (with the path of any
@@ -36,8 +37,8 @@ changed as a side effect.
   objectives and requirements, and rules for objectives that are constraints (privacy, scale,
   data safety). Show the person `objectives → features` in plain language; on a yes run
   `lbo.sh map-set`. The backlog is not touched by this.
-- `lbo.sh coverage` prints each objective with its features and requirement statuses, and the
-  features linked to no objective. An objective with no features is a gap to raise with the
+- `lbo.sh coverage` prints each objective with what serves it and the state of each (from the backlog; `no req`: planned,
+  and no requirement builds it), and the features linked to no objective. An objective with no features is a gap to raise with the
   person, not something to fill in yourself. Every new requirement names the objective it serves;
   one that serves none is asked about before it is accepted.
 - The map is the dependency matrix. `lbo.sh impact` reads it together with the backlog and

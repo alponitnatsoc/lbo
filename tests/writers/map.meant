@@ -1,3 +1,6 @@
-# a missing draft is called missing
+# a second map-seed says where to go on
+< lbo: map.json already exists
+> lbo: this project has a map already. See it: lbo.sh map. Bring it in line with the backlog: lbo.sh map refresh
+# a missing draft is no fault: say so, and where to go on
 < lbo: STATE/drafts/map.json is not a map (needs objectives and features arrays)
-> lbo: draft STATE/drafts/map.json is missing
+> lbo: there is no new map to install: STATE/drafts/map.json does not exist. The map in use did not change; see it: lbo.sh map. For a new one, say in the agent: /lbo map <objectives or a document>

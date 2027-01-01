@@ -35,30 +35,88 @@ All its state lives in `~/.agent-orchestrator/`, outside your repositories. It n
 
 You need `git`, `jq`, and Claude Code or Codex ([details](docs/setup.md#what-you-need)).
 
+**1. Install it, once on your computer.** In your terminal:
+
 ```bash
 brew install alponitnatsoc/tap/lbo      # or clone it: see below
 lbo setup --settings                    # role agents for Claude Code and Codex, skill links
-cd ~/code/my-app && lbo init            # once per repository, no Git hooks required
 ```
 
-Then, inside the repository, in Claude Code (in Codex, type `$lbo` instead of `/lbo`):
+**2. Prepare your project, once for each repository.** Also in your terminal:
+
+| | A new project | A project you already have |
+|---|---|---|
+| First | `git init`, then `git commit --allow-empty -m "init"`: agents need one commit to start from | Commit or put away your changes: agents see only what is committed. Check out the branch to work from |
+| Then | `lbo init` | `lbo init`. Nothing in your repository changes |
+| See if it is ready | `lbo doctor` | `lbo doctor` |
+| Tell it what the product is | Not needed yet | Choose `lbo init --audit`, then `/lbo audit` in the agent, or choose `--incremental` to inspect existing work on the first request |
+| A list of work you have already | | In the agent: `/lbo plan <the list>` |
+| Start | In the agent: `/lbo <what to build>` | In the agent: `/lbo add <the first change>`, then `/lbo next` |
+
+What happens in each case: [new](docs/setup.md#a-new-project), [existing](docs/setup.md#a-project-already-in-progress).
+
+**3. Ask, in your own words.** Inside the repository, in Claude Code (in Codex type `$lbo` instead of `/lbo`):
 
 ```text
-/lbo add <what you want, in your own words>
+/lbo add <what you want>
 /lbo next
 ```
-
-See where things stand with `lbo dash`, and every command with `lbo help`.
 
 Without Homebrew, clone a release:
 
 ```bash
-git clone --branch v0.10.1 https://github.com/alponitnatsoc/lbo.git
+git clone --branch v0.11.0 https://github.com/alponitnatsoc/lbo.git
 cd lbo && scripts/lbo.sh setup --settings --bin
 ```
 
 lbo needs its Rust program to change its state. Homebrew installs it ready-made; in a clone, `setup` builds or downloads it
 ([details](docs/setup.md#the-rust-program)).
+
+**You have an older version?** Use `brew upgrade lbo`. For a clone, check out the new release and run `lbo setup` when its binary needs rebuilding. Your settings and project data live outside the installation ([what an update touches](docs/setup.md#updating-and-what-an-update-never-touches)).
+
+## Commands: two places to type
+
+```mermaid
+flowchart LR
+    A["In Claude Code or Codex<br/>/lbo ... or $lbo ..."] -->|"a model works,<br/>uses your quota"| W["Code gets built"]
+    T["In your terminal<br/>lbo ..."] -->|"no model"| S["Look, answer, undo"]
+    L["In your terminal<br/>lbo-loop"] -->|"opens agent sessions<br/>by itself"| W
+```
+
+| In the agent | |
+|---|---|
+| `/lbo add <what you want>` | Becomes a requirement, after your yes |
+| `/lbo next` | Builds the next one |
+| `/lbo resume` | Goes on in a new session |
+| `/lbo map <objectives>` | Records what the product is for |
+| `/lbo audit` | Reads existing code and proposes a baseline project map |
+
+| In your terminal | |
+|---|---|
+| `lbo status`, `lbo dash` | What is being built and what comes next; the same, live |
+| `lbo coverage`, `lbo map` | How far each objective is; what lbo knows about the product |
+| `lbo decisions open`, `lbo decide` | What waits for you; your answer |
+| `lbo report` | What was finished, and what an unattended run left for you |
+| `lbo try <id> --before`, `lbo rollback <id>` | Look at the version without it; undo it |
+| `lbo doctor` | What is wrong, and the command that fixes it |
+| `lbo-loop claude --unattended` | Works without you. Ctrl-C stops it |
+
+`lbo next` in the terminal is not `/lbo next`: it only puts a requirement on the board, and nobody builds it. Every command, with when to use it and examples:
+**[Commands](docs/commands.md)**, or `lbo help <command>`.
+
+## When something goes wrong
+
+| You see | Do this |
+|---|---|
+| Nothing starts, or you do not know why it stopped | `lbo status`: the first lines say it. Then `lbo doctor` |
+| `HALT` | Settle the reason it gives, then `lbo loop run` and `/lbo resume` |
+| A requirement is `partial` | It is in your branch, but something is not proven. `lbo status` says what; [two ways to finish it](docs/usage.md#partial) |
+| A requirement is `parked` | `lbo report` says why. Then `lbo backlog requeue <id>` and `/lbo next <id>` |
+| The session closed in the middle | `/lbo resume`. Nothing is lost or done twice |
+| Something that landed is wrong | `lbo try <id> --before` to be sure, then `lbo rollback <id>` |
+| `unknown command`, or an old version answers | `lbo version` shows which copy you run |
+
+More: [Troubleshooting](docs/troubleshooting.md).
 
 ## How it works
 
@@ -92,8 +150,9 @@ the requirement needs them.
 
 | Guide | For |
 |---|---|
-| [Install and set up](docs/setup.md) | Installing, new and existing projects, settings |
-| [Daily use](docs/usage.md) | Every command, and where files are |
+| [Install and set up](docs/setup.md) | Installing, new and existing projects, settings, updating |
+| [Commands](docs/commands.md) | Every command: what it does, when to use it, examples |
+| [Daily use](docs/usage.md) | A normal day, usage readings, `PARTIAL`, and where files are |
 | [Unattended runs](docs/unattended.md) | Leaving it to work through the backlog, on one subscription or two in turn, and what it will never do |
 | [How it works](docs/how-it-works.md) | The full diagrams, roles and architecture |
 | [Troubleshooting](docs/troubleshooting.md) | When something is off |

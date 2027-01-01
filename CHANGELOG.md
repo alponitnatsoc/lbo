@@ -2,6 +2,51 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-31
+
+Clearer terminal output, guided project onboarding and safer upgrades.
+
+### Added
+
+- **Project onboarding.** `lbo init` tells a new project from existing code and from existing LBO state. `--audit` or `--incremental` records how
+  existing code gets its map; `--keep-agent-files` or `--review-agent-files` records what to do with its agent instructions, which are listed by path and not read.
+  While a chosen audit has no map, `next`, `map-seed`, `flow` and `accept` refuse.
+- `lbo doctor --providers` checks that each agent CLI is installed and how it is signed in. It works outside Git and starts no session.
+- `lbo setup --config-baseline <file>` drops settings that equal the given original template, so that they follow the installed defaults again.
+- **[Commands](docs/commands.md): a guide with every command,** what it does, when you need it, an example and what to do when it refuses. `lbo help <command>` shows the same.
+- The README, the guide and `help` keep apart what you type in the agent (`/lbo`, `$lbo`) and in your terminal (`lbo`). `lbo add`, `resume`, `plan` and `run` say where they belong.
+- The README has the way to start for a new and for an existing project, how to update, and the first things to do when something goes wrong.
+- `lbo map` shows the project map and where it no longer agrees with the backlog. `lbo map refresh` settles that, without a model.
+- `roles` shows every role with its model on Claude Code and on Codex.
+
+### Changed
+
+- **`lbo-loop` starts only a CLI signed in with a subscription.** With an API key or a gateway it refuses, unless `--allow-alternative-auth` is given.
+- **`config.json` holds only your own settings,** laid over the installed defaults. An older file is backed up and keeps its values, and a runtime
+  without `max_parallel` keeps having no limit. A linked file is left as it is, with what to add to it.
+- Role files refresh by themselves after an upgrade, at a start with no loop running. One that differs from what this version would write is kept;
+  move it aside and run `lbo setup` to replace it. Only the `LBO_HOME` that wrote them refreshes them by itself.
+- A submodule or `--separate-git-dir` checkout keeps its state under its own folder. `init` and `doctor` point out state an earlier version kept elsewhere.
+- A bare repository with worktrees and no main checkout is refused with the reason. Nothing could be built in one before either.
+- **What you read in a terminal is laid out for people.** `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions` show names, one state
+  for each line, colours and the width of your window. In a pipe they print the same lines as before, so agents and scripts see no difference,
+  except that `doctor` now also reports the providers and names the project differently.
+  `LBO_VIEW=1` gives the layout in a pipe, and `| cat` the plain lines in a terminal.
+- `coverage` has one line for each feature with its name and one state, taken from the backlog, and says how much of each objective is done.
+  This is new in a pipe too.
+- In a terminal, messages say `lbo`, the command you type, not `lbo.sh`.
+- `help` has short descriptions that are not cut off.
+
+### Fixed
+
+- Map refresh waits for other writers of the state. Coverage flags requirements the map names and the backlog does not have.
+- A command without its arguments shows how to use it, not an error of the shell with a file and a line number.
+- `decisions open`, `decisions <id>` and `clean` say so when there is nothing to show or remove. `request` without a text no longer waits in silence.
+- `map-set` removes the draft it installed, so that an old one is not installed again later.
+- `lbo-loop` no longer hangs, or leaves the board marked as unattended, when the reader of its output goes away, as in `lbo-loop | head`.
+- `report` ends with exit code 0 when all is well. It was 1 whenever no skill proposal waited.
+- `deferred` names `lbo batch`, the shortest way to run what waits.
+
 ## [0.10.1] - 2026-12-31
 
 Repairs from a review of 0.10.0. Update before you run `lbo-loop` again.
@@ -46,6 +91,8 @@ it waits until `lbo batch` has passed that check. The backlog records which land
 - The unattended driver runs once per project, tracks durable progress, and respects quota waits and completion on its final turn.
 - Graphify is optional and project initialization installs no Git hooks. Push checks are lightweight, with integrated verification required for releases.
 - Reject dependency cycles and two writers in the same worktree. Check approvals apply to the named command on the reviewed content.
+- `lbo-loop` halts after two sessions in a row that made no progress; before, after three that did not change the board. Three failed
+  sessions still halt it.
 
 ## [0.9.1] - 2026-12-31
 
@@ -200,6 +247,7 @@ Checks and tests:
 - `testdiff` and `diffcheck` read file names with spaces or accents correctly.
 - `start` compared write paths as plain text, so two agents could write the same file. `src/a/**` and `src/a/x.swift` now count as
   shared, and `src/a` and `src/ab` do not. It refuses work on the integration branch while the Decider reads changed tests there.
+- `impact` listed only requirements and features that named a file with the very same text. It now compares paths as `start` does.
 - A diagnosis overwrote that of another requirement. Its file name now has the requirement in it: `findings/diag-<requirement>-<id>.md`.
 
 Parking and undoing:
@@ -210,6 +258,7 @@ Parking and undoing:
   nothing when that fails.
 - `park` marked a `DONE`, replaced or rolled back requirement as `PARKED`. It now refuses one that is done or has landed, and an
   ended one keeps its status.
+- `rollback` in a project without a backlog ended without a message.
 - **`rollback` always refused a requirement landed with `ff` when its branch held a merge**, as after two parallel tasks. It now
   undoes a requirement as one revert commit, and refuses when later work moved the code elsewhere.
 

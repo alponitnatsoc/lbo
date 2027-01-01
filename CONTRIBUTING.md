@@ -59,7 +59,8 @@ The README is the short introduction for a person. Everything else has one place
 | `README.md` | What lbo is, quick start, limits | The pinned version |
 | `docs/how-it-works.md` | Diagrams, roles, sizes, architecture | Every role and closing step |
 | `docs/setup.md` | Install, machine and project setup, settings | Every config key |
-| `docs/usage.md` | Commands, usage readings, where files are | Every command |
+| `docs/commands.md` | Each command: what it does, when, an example. `lbo help <command>` prints its section | Every command has a section |
+| `docs/usage.md` | A normal day, usage readings, where files are | |
 | `docs/unattended.md`, `docs/troubleshooting.md` | Running without a person; problems and fixes | |
 | `CONTRIBUTING.md`, `docs/releasing.md` | Working on lbo; publishing a version | Every reference file, in the layout below |
 | `SKILL.md`, `references/` | What the agent running lbo reads. Never send it to `docs/` | Size limits, every command |
@@ -79,6 +80,7 @@ It also checks internal links. Update affected documentation with the change. No
 | [`references/team.md`](references/team.md) | Read only for the team path: Architect calls, parallel file locks, Merger, conformance review |
 | [`references/unattended.md`](references/unattended.md) | Read only in unattended runs: the Decider, hard limits, parking, checkpoints, waiting requests, skill proposals |
 | [`scripts/lbo.sh`](scripts/lbo.sh) | Helper: setup and readiness (`setup`, `check`, `doctor`, `init`), worktrees and briefs, a requirement's start and end (`next`, `feature`, `close`), task and step state (`tasks`, `start`, `finish`, `handoff`, `stale`), the loop's state (`loop`), running checks (`exec`, `watch`), closing order (`gate`), file-lock and test-change checks (`diffcheck`, `testdiff`), intake and map (`impact`, `accept`, `backlog`, `map-seed`, `map-set`, `coverage`, `roles`), landing, checkpoints and parking (`land`, `rollback`, `park`), graph lookups, usage readings |
+| [`scripts/view.jq`](scripts/view.jq) | What a person sees in a terminal for `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions`, made from the plain lines that agents get. Change what a command says in the command, and how it looks here |
 | [`scripts/loop.sh`](scripts/loop.sh) | Unattended driver: one fresh session per step, waits for window resets, stops hung sessions; with two runtimes, hands over between them and reads their usage; `--unattended` lets the Decider answer for you |
 | [`core/`](core/) | The Rust program, `lbo-core`: makes every change to the state files, and runs `status`, `report` and `stale`. `lbo.sh` calls it |
 | `core/src/main.rs`, `args.rs` | The list of commands; the options and JSON they are given |

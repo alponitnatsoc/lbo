@@ -1,2 +1,2 @@
 id       method   quota%  tasks  retries  blocked fix-rounds  stops  sessions
-exit 1
+exit 0

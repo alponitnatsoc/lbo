@@ -26,14 +26,48 @@ set -u
 # to its stable opt path, so links and permission rules survive upgrades.
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 HERE=${LBO_SKILL_DIR:+$LBO_SKILL_DIR/scripts}; HERE=${HERE:-$(cd "$(dirname "$self")" && pwd)}
-case ${1:-} in --version|-v) exec "$HERE/lbo.sh" --version ;; esac
-AUTONOMY=halt; ARGS=()
-for a in "$@"; do if [ "$a" = --unattended ]; then AUTONOMY=decide; else ARGS+=("$a"); fi; done
+case ${1:-} in
+  --version|-v) exec "$HERE/lbo.sh" --version ;;
+  --help|-h|help)
+    cat <<'EOF'
+Usage
+  lbo-loop [claude|codex] [max_iterations] [--unattended]
+  lbo-loop <preferred-runtime> <fallback-runtime> [max_iterations] [--unattended]
+
+Run from an initialized Git repository. With no runtime argument, use the
+project's selected runtime. The default limit is 40 iterations.
+
+  lbo-loop codex 5               Run up to five sessions with Codex
+  lbo-loop claude codex 10       Prefer Claude Code and switch when needed
+  lbo-loop codex --unattended   Allow the Decider to resolve eligible questions
+
+Install and sign in to each provider you want to use. Known API-key and gateway
+access require --allow-alternative-auth. Run lbo doctor --providers
+for provider status and sign-in guidance. Claude Code headless sessions also
+need permission to run the LBO script. Unattended mode needs fast-forward or
+squash landing and a project map with objectives.
+EOF
+    exit 0 ;;
+esac
+# shellcheck source=scripts/runtime.sh
+. "$HERE/runtime.sh"
+AUTONOMY=halt; AUTH_POLICY=subscription; ARGS=()
+for a in "$@"; do
+  case $a in --unattended) AUTONOMY=decide ;; --allow-alternative-auth) AUTH_POLICY=allow-alternative ;; *) ARGS+=("$a") ;; esac
+done
 set -- ${ARGS[@]+"${ARGS[@]}"}
 export LBO_HOME=${LBO_HOME:-$HOME/.agent-orchestrator}
 S=$("$HERE/lbo.sh" path) || exit 2
 BOARD=$S/board.json
-CFG=$LBO_HOME/config.json
+CFG_PATH=$LBO_HOME/config.json
+LBO_CONFIG_DEFAULTS=$HERE/../templates/config.json
+# shellcheck source=scripts/config.sh
+. "$HERE/config.sh"
+command -v perl >/dev/null || { echo "loop: Perl is required for unattended runs" >&2; exit 2; }
+"$HERE/lbo.sh" _refresh-agents || exit 2
+exec 8>>"$(agent_lock_path)" || exit 2
+agent_lock shared || exit 2
+CFG=$(config_json) || exit 2
 
 RUNTIME=${1:-$("$HERE/lbo.sh" loop runtime)} || exit 2
 ORDER=("$RUNTIME"); case ${2:-} in ''|*[0-9]*) ;; *) ORDER+=("$2"); shift ;; esac   # more than one: a relay, the preferred one first
@@ -41,7 +75,7 @@ MAX=${2:-40}
 case $MAX in ''|*[!0-9]*) echo "loop: max_iterations must be a positive integer" >&2; exit 2 ;; esac
 [ "$MAX" -gt 0 ] 2>/dev/null || { echo "loop: max_iterations must be a positive integer" >&2; exit 2; }
 is_relay() { [ "${#ORDER[@]}" -gt 1 ]; }
-prompt_for() {   # how each runtime is started or measured is known here, in run_once, *_usage and is_logged_out, nowhere else
+prompt_for() {   # the selected runtime determines how to invoke the skill
   case $1 in
     claude) PROMPT=${LBO_PROMPT:-"/lbo resume mode=auto"} ;;
     codex)  PROMPT=${LBO_PROMPT:-"\$lbo resume mode=auto"} ;;
@@ -67,7 +101,7 @@ GIT_DIR_SHARED=$(git rev-parse --path-format=absolute --git-common-dir) || exit 
 SKILL_REAL=$(cd "$HERE/.." && pwd -P)
 [ "$SKILL_REAL" = "$(git rev-parse --show-toplevel 2>/dev/null)" ] || CLAUDE_CLOSED+=("Edit(/$SKILL_REAL/**)")
 SLEEP=${LBO_SLEEP_CMD:-sleep}
-TIMEOUT=${LBO_TIMEOUT_S:-$(( $(jq -r '.iteration_timeout_min // 90' "$CFG") * 60 ))}
+TIMEOUT=${LBO_TIMEOUT_S:-$(( $(jq -r '.iteration_timeout_min // 90' <<<"$CFG") * 60 ))}
 POLL=${LBO_POLL_S:-60}
 
 getb()  { jq -r "$1" "$BOARD"; }
@@ -114,11 +148,9 @@ on_wait() {  # sleep until the usage window resets, then go on; another loop on 
 # ---- relay: two runtimes, one at a time ----------------------------------------------------------
 # The figures come from the CLIs themselves, without a model call. Each function prints "<5-hour %> <its reset> <week %>
 # <its reset>", resets in seconds since 1970, `-` for what is not known; nothing when the usage cannot be read.
-# Without fd 9: a process that a CLI leaves behind must not hold the driver's lock.
-within() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@" 9>&-; }   # $1 = seconds: a CLI that hangs does not hold up the loop
 claude_usage() {   # `/usage` is a local command
   local text zone five freset week wreset
-  text=$(within 60 claude -p "/usage" --output-format json < /dev/null 2>/dev/null | jq -r '.result // empty' 2>/dev/null)
+  text=$(runtime_within 60 claude -p "/usage" --output-format json < /dev/null 2>/dev/null | jq -r '.result // empty' 2>/dev/null)
   IFS=$'\t' read -r zone five freset week wreset < <(jq -nr --arg t "$text" '
     def row($name): [$t | capture($name + ": (?<n>[0-9]+)% used(?<rest>[^\n]*)")][0];
     def reset: [(.rest // "") | capture("resets (?<at>[^(\n]+) \\((?<zone>[^)\n]+)\\)")][0];
@@ -154,33 +186,39 @@ codex_usage() {   # keep stdin open for the response, within a single deadline f
     }
     alarm(1); # give the server time to exit after EOF without delaying the next session
     close $in; close $out; waitpid($pid, 0);
-  ' 2>/dev/null 9>&- |
+  ' 2>/dev/null 8>&- 9>&- |
     # Some plans have only one of the two limits, so its length says which it is.
     jq -r 'select(.id == 2) | .result.rateLimits | select(. != null)
       | [(.primary // {} | .windowDurationMins //= 300), (.secondary // {} | .windowDurationMins //= 10080)] | map(select(.usedPercent != null))
       | ([.[] | select(.windowDurationMins <= 360)][0]) as $five | ([.[] | select(.windowDurationMins > 360)][0]) as $week | select($five != null or $week != null)
       | [$five.usedPercent // "-", $five.resetsAt // "-", $week.usedPercent // "-", $week.resetsAt // "-"] | join(" ")' 2>/dev/null
 }
-is_logged_out() {   # only when the CLI itself says so; any other failure proves nothing
-  local rc=0
-  case $1 in
-    claude) within 60 claude auth status ;;
-    codex)  within 60 codex login status ;;
-  esac < /dev/null > /dev/null 2>&1 || rc=$?
-  [ "$rc" = 1 ]
-}
 # What this run knows of a runtime, by kind: `week` and `failed` are "<until> <why>", `unusable` is why it cannot be started.
 keep()  { printf -v "KNOWN_$1_$2" '%s' "$3"; }   # $1 = kind, $2 = runtime, $3 = the text, empty for nothing
 known() { local name=KNOWN_$1_$2; printf '%s' "${!name:-}"; }
 note()  { [ "$(known said "$1")" = "$2" ] || { keep said "$1" "$2"; [ -z "$2" ] || echo "loop: $1 $2"; }; }   # says it once, until it changes
+report_runtime_auth() {
+  [ "$2" = subscription ] && return 0
+  printf 'loop: %s %s\n' "$1" "$(runtime_description "$2" "$1")" >&2
+  runtime_guidance "$1" "$2" >&2
+}
 look() {  # $1 = runtime: saves its figures; sets WORD for `loop relay`: its name, and what stops it besides the 5-hour window
-  local rt=$1 at five freset week wreset kind until why=""; at=$(now); WORD=$rt
-  read -r five freset week wreset < <(command -v "$rt" > /dev/null && "${rt}_usage")
-  if [ -z "${five:-}" ]; then
-    if ! command -v "$rt" > /dev/null; then why="is not installed"; elif is_logged_out "$rt"; then why="is not logged in"; fi
+  local rt=$1 at five="" freset week wreset kind until auth rules why=""; at=$(now); WORD=$rt
+  auth=$(runtime_status "$rt")
+  if [ "$auth" != "$(known auth "$rt")" ]; then
+    report_runtime_auth "$rt" "$auth"
+    keep auth "$rt" "$auth"
+  fi
+  if ! runtime_ready "$auth" "$AUTH_POLICY"; then
+    why=$(runtime_description "$auth" "$rt")
+  elif [ "$rt" = claude ] && [ -z "${LBO_CMD:-}" ] && ! rules=$(claude_permissions 2>&1); then
+    why="needs permission rules for headless work"
+    [ "$why" = "$(known unusable "$rt")" ] || printf '%s\n' "$rules" >&2
+  else
+    case $auth in subscription|managed-subscription) read -r five freset week wreset < <("${rt}_usage") ;; esac
   fi
   keep unusable "$rt" "$why"
-  if [ -n "$why" ]; then note "$rt" "$why"; WORD="$rt@:$why"; return; fi
+  if [ -n "$why" ]; then WORD="$rt@:$why"; return; fi
   if [ -n "${five:-}" ]; then
     note "$rt" ""
     if [ "$five" != - ]; then
@@ -189,7 +227,7 @@ look() {  # $1 = runtime: saves its figures; sets WORD for `loop relay`: its nam
     fi
     keep week "$rt" ""
     # The CLIs round, so 99% can be all of it. Without a reset time, look again in 15 minutes.
-    if [ "$week" != - ] && jq -ne --arg rt "$rt" --argjson used "$week" --slurpfile c "$CFG" '$used >= 99 - ($c[0].runtimes[$rt].keep_pct // 0)' > /dev/null; then
+    if [ "$week" != - ] && jq -e --arg rt "$rt" --argjson used "$week" '$used >= 99 - (.runtimes[$rt].keep_pct // 0)' <<<"$CFG" > /dev/null; then
       if [ "$wreset" = - ]; then wreset=$((at + 900)); fi
       keep week "$rt" "$wreset $week% of its week is used"
     fi
@@ -263,7 +301,7 @@ run_once() {   # always with `&`: that process becomes the session. With ( ) the
   LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null); export LBO_OWNER_PID LBO_OWNER_NS LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
   # In a process group of its own: Ctrl-C and a terminal that closes reach only the driver, which then stops the session with all it
   # started. Otherwise the session could end first, and nobody would know what it left. Signals are as in a new terminal again.
-  local own=(perl -e 'setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM); exec { $ARGV[0] } @ARGV or exit 127')
+  local own=(perl -e 'setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM PIPE); exec { $ARGV[0] } @ARGV or exit 127')
   # shellcheck disable=SC2086  # the command and its arguments
   [ -n "${LBO_CMD:-}" ] && exec "${own[@]}" $LBO_CMD "$PROMPT"
   case $RUNTIME in
@@ -314,18 +352,18 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
 
 run_turn() {  # always with `&`, like run_once; keeps the project lock while this session runs, even if the driver is killed
   local pid="" wd=""
-  trap '' INT   # bash 5 would end this one before it has stopped the session
+  trap '' INT PIPE   # bash 5 would end this one before it has stopped the session; what `watch` prints may have no reader
   trap 'kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null' EXIT
   # One signal is enough: a second one, from the group and from the driver, would run this inside itself.
   trap 'trap "" TERM HUP; stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM HUP
-  run_once 9>&- & pid=$!  # the CLI and any daemons it starts must not retain the driver lock
+  run_once 8>&- 9>&- & pid=$!  # the CLI and any daemons it starts must not retain the driver locks
   watch "$pid" & wd=$!
   local rc=0; wait "$pid" || rc=$?
   exit "$rc"   # said, not left to the end of the function: bash 3.2 runs the EXIT trap only then
 }
 
-if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" "$CFG" 2>/dev/null)" -gt 0 ] 2>/dev/null; then   # removed in 0.8.1
-  echo "loop: 'accounts' in $CFG is no longer used; this run uses the login and environment it was started with" >&2
+if [ "$(jq ".runtimes.$RUNTIME.accounts // [] | length" <<<"$CFG" 2>/dev/null)" -gt 0 ] 2>/dev/null; then   # removed in 0.8.1
+  echo "loop: 'accounts' in $CFG_PATH is no longer used; this run uses the login and environment it was started with" >&2
 fi
 if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leaves a checkpoint, and the goals are written down
   case $(jq -r '.land // "manual"' "$S/backlog.json" 2>/dev/null) in ff|squash) ;; *)
@@ -334,10 +372,11 @@ if [ "$AUTONOMY" = decide ]; then   # nothing may need the person: landing leave
     echo "loop: --unattended needs a project map with objectives, which the Decider decides against (lbo.sh map-seed, then add them)" >&2; exit 2; }
   echo "loop: unattended; decisions go to the Decider and are logged in $S/decisions.jsonl; review with lbo.sh report"
 fi
-if [ -z "${LBO_CMD:-}" ] && { [ "$RUNTIME" = claude ] || { is_relay && command -v claude > /dev/null; }; }; then
+claude_permissions() {
   # A headless session cannot approve a command, and rules match the path as typed. The orchestrator calls lbo.sh
   # through the skill link, agents through the path their briefs name: without a rule for both, each session stops
   # at its first call. Stop here instead of spending sessions on that.
+  local R C p missing=()
   R=$(git rev-parse --show-toplevel 2>/dev/null || pwd); C=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
   allowed() {  # $1 = script path: is there a Bash rule that matches it?
     local f p
@@ -350,7 +389,6 @@ if [ -z "${LBO_CMD:-}" ] && { [ "$RUNTIME" = claude ] || { is_relay && command -
     done
     return 1
   }
-  missing=()
   for p in "$HERE/lbo.sh" "$C/skills/lbo/scripts/lbo.sh"; do
     [ -e "$p" ] && ! allowed "$p" && missing+=("$p")
   done
@@ -359,13 +397,18 @@ if [ -z "${LBO_CMD:-}" ] && { [ "$RUNTIME" = claude ] || { is_relay && command -
     echo "  Add these to permissions.allow in $C/settings.json (or the repo's .claude/settings.local.json), then run again:" >&2
     printf '    "Bash(%s:*)"\n' "${missing[@]}" >&2
     echo "  Every check runs through lbo.sh exec and every commit through lbo.sh commit, so neither needs a rule of its own." >&2
-    exit 2
+    return 1
   fi
+}
+if ! is_relay && [ -z "${LBO_CMD:-}" ]; then
+  auth=$(runtime_status "$RUNTIME")
+  report_runtime_auth "$RUNTIME" "$auth"
+  runtime_ready "$auth" "$AUTH_POLICY" || exit 2
+  [ "$RUNTIME" != claude ] || claude_permissions || exit 2
 fi
 WORKS=""   # in a relay, the runtime that was named last in the log
 # The lock file stays in place. The kernel releases the lock when the driver and its active turn both end.
 # Acquiring it in a short-lived Perl process locks the descriptor shared with this shell.
-command -v perl >/dev/null || { echo "loop: Perl is required for unattended runs" >&2; exit 2; }
 exec 9>>"$S/logs/loop-driver.lock" || exit 2
 if ! perl -MFcntl=:flock -e 'open my $lock, "<&=9" or die $!; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)'; then
   echo "loop: another lbo-loop already works on this project" >&2; exit 2
@@ -378,10 +421,13 @@ if [[ $previous =~ ^[1-9][0-9]*\| ]] && [ -n "${previous#*|}" ] && [ "$(started 
 fi
 identity="$$|$(started "$$")"
 turn='' began=0
-trap 'if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
+trap 'trap "" PIPE; if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP   # the terminal was closed
+# The reader of the output has gone (`lbo-loop | head`). Without this, bash runs the EXIT trap in the middle of that write, and can hang there.
+# bash 3.2 also keeps the text it could not write, and gives it to the next $(...): the `echo` empties that into /dev/null.
+trap 'exec >/dev/null; echo; exit 141' PIPE
 recovered
 if is_relay; then
   if [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ]; then

@@ -642,7 +642,7 @@ t_exec_folder() {   # a check tests the change: called in the main checkout, `ex
   ok start T1; no "$w/_int" exec both 'pwd -P'; ok finish gate verifier DONE; ok start R02 analyst; ok exec one 'pwd -P'; ran_in "$w/T1" one
   edit ../../config.json '.check_runs_max = 1'; no "check run limit reached for T1" exec again 'pwd -P'; edit ../../config.json 'del(.check_runs_max)'
   # two: refused from outside, unchanged from inside, also in the worktree of neither. With the analyst three agents run
-  setting 'del(.runtimes.claude.max_parallel)'
+  setting '.runtimes.claude.max_parallel = null'
   ok start T2; no "$w/T2" exec two 'pwd -P'; says "$w/T1"; gone_from "$S/logs/R01-two.log"
   for t2 in T1 T2 _int; do cd "$w/$t2"; ok exec "in-$t2" 'pwd -P'; ran_in "$w/$t2" "in-$t2"; ! grep -q '^exec: running in' "$T/out" || fail "exec changed the folder in $t2"; done; cd "$main"
   ok finish T1 DONE; ok finish T2 DONE; ok start S1; ok exec serial 'pwd -P'; ran_in "$w/_int" serial; ok finish S1 DONE
@@ -744,11 +744,19 @@ t_diagnosis_name() {   # F1 of one requirement must not write over the diagnosis
 }
 t_loop_claude_wait() {   # claude -p stops background work 10 minutes after its last turn, unless it is told otherwise
   fresh; ok backlog import "$ITEMS"; mkdir -p "$T/bin"; local x
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "%s/wait"\n"%s" loop done finished\n' "$T" "$L" | tee "$T/bin/claude" > "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+  cat > "$T/bin/claude" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+esac
+echo "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}" > "${CLAUDE_CONFIG_DIR%/*}/wait"
+exec "$LBO_TEST_CLI" loop done finished
+SH
+  cp "$T/bin/claude" "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
   session() {   # $1 = runtime, the rest = variables for loop.sh; what the session saw is in $T/wait
     local runtime=$1; shift; rm -f "$T/wait"; ok loop run again
-    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
+    env -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$@" "$SKILL/scripts/loop.sh" "$runtime" 1 > "$T/out" 2>&1 || true
     cat "$T/wait" 2>/dev/null
   }
   mkdir -p "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
@@ -1043,7 +1051,7 @@ later() { no "was not started" start "$@"; local rc=0; "$L" start "$@" > "$T/out
 t_start_limit() {   # max_parallel counts tasks and role steps together; what ended makes room
   apart; ok start A; ok start gate verifier; later B; says "2 of 2 agents run already (A gate/verifier)"; says "lbo.sh recover"; later R03 analyst
   ok finish gate verifier DONE; ok start B; later C; ok finish A READY; ok start C
-  setting 'del(.runtimes.claude.max_parallel)'; ok start A; ok start gate verifier; ok start R03 analyst
+  setting '.runtimes.claude.max_parallel = null'; ok start A; ok start gate verifier; ok start R03 analyst
   local i; for i in 1 2 3 4 5; do   # two at the same moment with room for one, by the limit and by the quota
     apart; if [ "$i" -gt 2 ]; then ledger 85; else ok start C; fi; rm -f "$T/won"
     for n in A B; do ("$L" start "$n" > "$T/s$n" 2>&1 && echo won >> "$T/won") & done; wait
@@ -1120,7 +1128,7 @@ t_start_reserve_other() {   # the reserve is for the active requirement, not for
 
 # ---- the person's figure: at <seconds> moves the clock, shows <pct> asks what start counts as used ------------------
 at() { export LBO_NOW=$((NOW + $1)); }
-used() { apart; NOW=$(date +%s); at 0; setting 'del(.runtimes.claude.max_parallel)'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
+used() { apart; NOW=$(date +%s); at 0; setting '.runtimes.claude.max_parallel = null'; ok tasks '{"id":"PROBE","title":"p","role":"worker","writes":["p"],"est_pct":90}'; }
 shows() { no "Used: $1% (" start PROBE; }
 t_usage_keeps() {   # it corrects a wrong ledger, too high or too low, until the window ends
   used; ledger 88; ok usage 30; ok start A; at 660; shows 34; ok start B; shows 38; is "$LEDGER" '.ledger_pct == 96'
@@ -1607,7 +1615,12 @@ X
   cat >> "$R/bin/claude" <<'X'
 me=${0##*/}; u=$(cat "$R/$me.usage" 2>/dev/null)
 case "$1 $2" in
-  "auth status"|"login status") [ ! -e "$R/$me.out" ]; exit ;;
+  "auth status")
+    if [ -e "$R/claude.out" ]; then echo '{"loggedIn":false}'; exit 1; fi
+    echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status")
+    if [ -e "$R/codex.out" ]; then echo 'Not logged in' >&2; exit 1; fi
+    echo 'Logged in using ChatGPT' >&2; exit ;;
   "-p /usage")
     echo claude >> "$R/asked"; [ ! -e "$R/claude.out" ] || u=bad; [ "$u" != bad ] || { echo '{"result":"Total cost: $0"}'; exit; }
     jq -n --arg u "$u" 'def at: tonumber | gmtime | strftime("%b %d at %I:%M%p (UTC)") | sub("AM"; "am") | sub("PM"; "pm") | gsub(" 0"; " ");
@@ -1676,7 +1689,7 @@ t_relay_unreadable() {   # without a figure the ledger counts, and nothing stops
 t_relay_missing() {   # one CLI not installed or logged out: the other works as if it were alone
   relay_up; rm "${R:?}/bin/codex"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not installed"; same 1 "$(grep -c 'waiting until' "$T/out")" "waits"
   relay_up; : > "$R/codex.out"; use claude 95 3600; relay claude codex 5 0; ran claude; began 1 3660; says "loop: codex is not logged in"
-  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed)"
+  relay_up; rm "${R:?}/bin/claude"; relay claude codex 5 0; ran codex; says "codex works now (claude: is not installed or is missing from PATH)"
   # shellcheck disable=SC2016
   relay_up; echo ': > "$R/claude.out"' > "$R/do.1"; relay claude codex 5 0; ran "claude codex"; says "codex works now (claude: is not logged in)"
   relay_up; : > "$R/codex.out"; : > "$R/claude.out"; relay claude codex 5 1; ran ""; says "no runtime can work"; is "$S/board.json" '.loop.status == "HALT"'
