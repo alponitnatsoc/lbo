@@ -15,6 +15,10 @@ mod usage;
 mod land;
 mod park;
 mod rollback;
+mod next;
+mod worktrees;
+mod projects;
+mod deferred;
 
 use std::process::ExitCode;
 
@@ -46,6 +50,13 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "land" => land::run(ctx, args, out),
         "park" => park::run(ctx, args, out),
         "rollback" => rollback::run(ctx, args, out),
+        "next" => next::run(ctx, args, out),
+        "wt" => worktrees::wt(ctx, args, out),
+        "set-aside" => worktrees::set_aside(ctx, args, out),
+        "clean" => worktrees::clean(ctx, args, out),
+        "try" => worktrees::try_version(ctx, args, out),
+        "projects" => projects::run(ctx, args, out),
+        "deferred" => deferred::run(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),
