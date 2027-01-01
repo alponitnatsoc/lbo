@@ -11,6 +11,11 @@ use crate::out::Out;
 const USAGE: &str = "usage: lbo.sh exec [-n times] [--max min] [--quiet min] <log-name> <command>";
 
 pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    run_in(ctx, Path::new("."), args, out)
+}
+
+/// `(cd <folder> && lbo.sh exec <args>)`.
+pub fn run_in(ctx: &Ctx, folder: &Path, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     ctx.config()?; // before anything about the words, as in the shell
     let usage = || Failure::new(1, USAGE);
     let (mut times, mut max, mut quiet) = (None, None, None);
@@ -34,7 +39,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
         digits.then(|| text.parse().ok()).flatten().map(Some).ok_or_else(usage)
     };
     let request = Request {
-        folder: Path::new("."),
+        folder,
         times: number(times)?.unwrap_or(1),
         max: number(max)?.map(i64::from),
         quiet: number(quiet)?.map(i64::from),

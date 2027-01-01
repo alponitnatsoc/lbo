@@ -25,6 +25,7 @@ mod recover;
 mod show;
 mod state;
 mod testdiff;
+mod controller;
 
 use std::process::ExitCode;
 
@@ -83,6 +84,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "diffcheck" => changes::diffcheck(ctx, args, out),
         "commit" => changes::commit(ctx, args, out),
         "testdiff" => testdiff::run(ctx, args, out),
+        "flow" | "verify" | "batch" => controller::run(ctx, command, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),

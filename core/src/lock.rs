@@ -58,10 +58,22 @@ pub fn shared_with_caller(home: &Path) -> Option<String> {
     std::env::var("LBO_LOCK").ok()
 }
 
+/// How many locks are held, for `release_since`.
+pub fn count() -> usize {
+    held().len()
+}
+
 /// Called by the front end as the command ends.
 pub fn release_all() {
+    release_since(0);
+}
+
+/// Releases the locks taken after `count` of them were held, as the end of a command called by another one did.
+pub fn release_since(count: usize) {
     let own = std::process::id().to_string();
-    for lock in held().drain(..) {
+    let mut locks = held();
+    let from = count.min(locks.len());
+    for lock in locks.drain(from..) {
         let link = lock.home.join(".lock");
         if fs::read_link(&link).is_ok_and(|holder| holder.to_string_lossy() == own) {
             let _ = fs::remove_file(link);

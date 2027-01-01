@@ -76,24 +76,37 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
             return Err(Failure::new(1, "unfinished state write: run lbo recover first"));
         }
     }
+    if takes_the_lock(command, args) {
+        lock::state(&ctx.home)?;
+    }
+    cmd::run(ctx, command, args, out)
+}
+
+/// The commands that hold the state lock from their start to their end.
+fn takes_the_lock(command: &str, args: &[String]) -> bool {
     let first = args.first().map(String::as_str);
-    let locks = match command {
+    match command {
         "land" | "park" | "rollback" | "next" | "wt" | "clean" => true,
         "deferred" => first == Some("drop"),
         "gate" => !args.is_empty(),
         "recover" => first != Some("--check"),
         _ => false,
-    };
-    if locks {
-        lock::state(&ctx.home)?;
     }
-    // What a person looks at is laid out for a terminal, from the same lines that a pipe gets. LBO_VIEW does it in a
-    // pipe too. Each command named here prints nothing but through `out`.
-    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    if matches!(command, "status" | "report" | "impact" | "decisions") && !set("LBO_PLAIN") && (out.is_terminal() || set("LBO_VIEW")) {
-        return laid_out(ctx, command, args, out);
-    }
-    cmd::run(ctx, command, args, out)
+}
+
+/// `"$0" <command>` inside a longer command (`flow`): with the lock that command takes when typed, and every lock it
+/// took released again when it is done.
+pub fn call(ctx: &Ctx, command: &str, args: &[&str], out: &mut Out) -> Result<ExitCode, Failure> {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    let held = lock::count();
+    let result = (|| {
+        if takes_the_lock(command, &args) {
+            lock::state(&ctx.home)?;
+        }
+        show(ctx, command, &args, out)
+    })();
+    lock::release_since(held);
+    result
 }
 
 /// A command called by another one (`"$0" doctor` in `init`): a person gets it laid out, as when they type it.

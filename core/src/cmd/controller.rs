@@ -1,0 +1,511 @@
+//! `lbo flow`, `lbo verify` and `lbo batch` (controller.sh). Check commands are passed as data. The other commands that
+//! these call run in this process (`front::call`).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde_json::Value;
+
+use crate::check_lines::Check;
+use crate::context::Ctx;
+use crate::landing::{Repo, array, branch_in, field, plain, shown};
+use crate::out::Out;
+use crate::{Failure, front, git, lock, owner};
+
+/// Why a command ends before its last line: `die`, or a command that it called has said why and gave this code.
+enum Stop {
+    Failure(Failure),
+    Code(ExitCode),
+}
+
+impl From<Failure> for Stop {
+    fn from(failure: Failure) -> Stop {
+        Stop::Failure(failure)
+    }
+}
+
+fn die<T>(message: impl Into<String>) -> Result<T, Stop> {
+    Err(Stop::Failure(Failure::new(1, message.into())))
+}
+
+/// `set -e`.
+fn succeeded(code: ExitCode) -> Result<(), Stop> {
+    // ExitCode cannot be compared.
+    if format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS) { Ok(()) } else { Err(Stop::Code(code)) }
+}
+
+pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
+    match controller(ctx, command, args, out) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(Stop::Code(code)) => Ok(code),
+        Err(Stop::Failure(failure)) => Err(failure),
+    }
+}
+
+fn controller(ctx: &Ctx, action: &str, args: &[String], out: &mut Out) -> Result<(), Stop> {
+    let project = ctx.project()?;
+    let folder = project.state.join("controller");
+    crate::context::make_folder(&folder)?;
+    lock::other(&folder)?;
+    let repo = Repo::new(ctx, &project)?;
+    match action {
+        "verify" if !args.is_empty() => die("usage: lbo verify"),
+        "verify" => verify_plan(&repo, out),
+        "batch" if !args.is_empty() => die("usage: lbo batch"),
+        "batch" => verify_batch(&repo, out),
+        _ if args.len() > 1 => die("usage: lbo flow [task]"),
+        _ => flow(&repo, args.first().map_or("", String::as_str), out),
+    }
+}
+
+// ---- running the checks ------------------------------------------------------------------------
+
+/// Runs the command of another one of lbo, and stops when it fails.
+fn call(repo: &Repo, command: &str, args: &[&str], out: &mut Out) -> Result<(), Stop> {
+    succeeded(front::call(repo.ctx, command, args, out)?)
+}
+
+/// The same, for what the shell took as `$(...)`.
+fn said(repo: &Repo, command: &str, args: &[&str]) -> Result<String, Stop> {
+    let mut out = Out::collect();
+    call(repo, command, args, &mut out)?;
+    Ok(out.take().trim_end_matches('\n').to_string())
+}
+
+/// Runs one line of the checks in `folder`, as `exec` does. A refusal of `exec` is said here, and gives its code.
+fn run_check(repo: &Repo, check: &Check, folder: &Path, label: &str, out: &mut Out) -> Result<Result<(), ExitCode>, Stop> {
+    let Some(command) = check.cmd.as_deref().filter(|command| !command.is_empty()) else {
+        return die(format!("unsupported exec wrapper; rewrite it as a plain check: {}", check.check));
+    };
+    let mut args = vec!["-n".to_string(), check.repeat.to_string()];
+    for (option, value) in [("--max", check.max), ("--quiet", check.quiet)] {
+        if let Some(value) = value {
+            args.extend([option.to_string(), value.to_string()]);
+        }
+    }
+    let name = if check.wrapped && !check.name.is_empty() { &check.name } else { label };
+    args.extend([name.to_string(), command.to_string()]);
+    let code = super::exec::run_in(repo.ctx, folder, &args, out).unwrap_or_else(|failure| front::complain(&failure));
+    Ok(match succeeded(code) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(code),
+    })
+}
+
+/// A new file that a listed check left behind is no change, as for `land` and `gate next`.
+fn check_checkout(repo: &Repo, folder: &Path, tip: &str, branch: &str) -> Result<(), Stop> {
+    repo.forget_made(); // by_check remembers the files of earlier runs, and a check may just have run
+    let head = git::read(folder, &["rev-parse", "HEAD"]).unwrap_or_default();
+    if head == tip && branch_in(folder) == branch && repo.same_content(&repo.content(folder), tip, &repo.tree_of(tip)).is_ok() {
+        return Ok(());
+    }
+    die(format!("check content changed or is uncommitted in {}; inspect it before retrying", folder.display()))
+}
+
+/// `batch` or `verify`: the disposable checkout that a failed run kept. With commits that no branch has, it moves to
+/// kept/. `clean` calls this too.
+pub fn leftovers(repo: &Repo, kind: &str, out: &mut Out) {
+    let start = format!("build-{kind}.");
+    let entries = fs::read_dir(&repo.state).into_iter().flatten().flatten();
+    let named = entries.filter(|entry| entry.file_name().to_string_lossy().starts_with(&start));
+    let mut folders: Vec<PathBuf> = named.map(|entry| entry.path()).filter(|folder| folder.is_dir()).collect();
+    folders.sort();
+    for folder in folders {
+        if !folder.join(".git").exists() {
+            let _ = fs::remove_dir(&folder);
+            continue;
+        }
+        let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
+        let saved = repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).is_some_and(|found| !found.is_empty());
+        let gone = if saved {
+            let removed = shown(&mut repo.git(&["worktree", "remove", "--force", &folder.to_string_lossy()])).is_ok();
+            if removed {
+                out.say(format!("removed the old checkout {}", folder.display()));
+            }
+            removed
+        } else {
+            repo.set_aside(&folder, out)
+        };
+        if !gone {
+            eprintln!("cannot remove the old checkout {}", folder.display());
+        }
+    }
+}
+
+/// `mktemp -d "<state>/build-<kind>.XXXXXX"` with a checkout of `commit` in it.
+fn checkout(repo: &Repo, kind: &str, commit: &str) -> Result<PathBuf, Stop> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
+    let mut seed = u64::from(clock) ^ (u64::from(std::process::id()) << 30);
+    let folder = loop {
+        let mut rest = seed;
+        let mut ending = String::new();
+        for _ in 0..6 {
+            let at = (rest % LETTERS.len() as u64) as usize;
+            ending.push(char::from(LETTERS.get(at).copied().unwrap_or(b'x')));
+            rest /= LETTERS.len() as u64;
+        }
+        let folder = repo.state.join(format!("build-{kind}.{ending}"));
+        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Ok(()) => break folder,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => seed = seed.wrapping_add(1),
+            Err(e) => return die(format!("cannot create {}: {e}", folder.display())),
+        }
+    };
+    let path = folder.to_string_lossy();
+    shown(&mut repo.git(&["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", &path, commit]))?;
+    Ok(folder)
+}
+
+fn remove_checkout(repo: &Repo, folder: &Path) -> Result<(), Stop> {
+    shown(&mut repo.git(&["worktree", "remove", "--force", &folder.to_string_lossy()]))?;
+    Ok(())
+}
+
+// ---- verify ------------------------------------------------------------------------------------
+
+fn gate_of(board: &Value) -> &str {
+    board.get("feature").map_or("", |feature| field(feature, "gate"))
+}
+
+fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
+    let fid = &repo.fid;
+    if fid.is_empty() {
+        return die("no active requirement");
+    }
+    let mut branch = repo.integration();
+    let board = repo.board();
+    if !array(&board, "tasks").iter().all(|task| field(task, "status") == "DONE") || !array(&board, "steps").is_empty() {
+        return die("finish running tasks and steps before verification");
+    }
+    let mut folder = repo.state.join("wt/_int");
+    if branch_in(&folder) != branch {
+        folder = PathBuf::from(said(repo, "wt", &["_int"])?);
+    }
+    let mut tip = git::run(&folder, &["rev-parse", "HEAD"])?;
+    let mut extra = None;
+    if gate_of(&repo.board()) == "LAND" {
+        tip = repo.landing_tip()?;
+        if repo.tree_of(&tip) != repo.tree_of(&branch) {
+            leftovers(repo, "verify", out);
+            folder = checkout(repo, "verify", &tip)?;
+            extra = Some(folder.clone());
+            branch = String::new();
+            out.say(format!("Verifying manual landing {tip} in {}", folder.display()));
+        } else {
+            tip = git::run(&folder, &["rev-parse", "HEAD"])?;
+        }
+    }
+    let tree = repo.tree_of(&tip);
+    let plan = repo.needed_checks();
+    check_checkout(repo, &folder, &tip, &branch)?;
+    for (index, check) in plan.iter().enumerate().map(|(at, check)| (at + 1, check)) {
+        let passed = repo.passed(check, &tree, None);
+        if passed.ok {
+            out.say(format!("check {index}: recorded pass"));
+            continue;
+        }
+        if passed.waits(check) {
+            out.say(format!("check {index}: deferred to batch"));
+            continue;
+        }
+        if repo.baseline_approved(check, &tip, passed.failed) {
+            out.say(format!("check {index}: recorded baseline exception"));
+            continue;
+        }
+        run_check(repo, check, &folder, &format!("check-{index}"), out)?.map_err(Stop::Code)?;
+        check_checkout(repo, &folder, &tip, &branch)?;
+        let passed = repo.passed(check, &tree, None);
+        if !passed.ok {
+            return die(format!("check {index} has no matching evidence for integration: {}", passed.why));
+        }
+    }
+    if let Some(extra) = extra {
+        remove_checkout(repo, &extra)?;
+    }
+    out.say(format!("Verification complete for {fid} at {tip}"));
+    Ok(())
+}
+
+// ---- batch -------------------------------------------------------------------------------------
+
+fn batch_ready(repo: &Repo, head: &str) -> Result<(), Stop> {
+    let backlog = repo.backlog();
+    if !backlog.as_ref().is_some_and(|backlog| array(backlog, "items").iter().all(|item| field(item, "status") != "ACTIVE")) {
+        return die("close active work before batch verification");
+    }
+    if array(&repo.board(), "steps").iter().any(|step| field(step, "id") == "full") {
+        return die("a full verifier is already running");
+    }
+    if git::run(&repo.root, &["rev-parse", "HEAD"])? != head {
+        return die("HEAD changed during batch; retry on the current branch");
+    }
+    Ok(())
+}
+
+fn verify_batch(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
+    if !repo.state.join("backlog.json").is_file() {
+        return die("no backlog");
+    }
+    let head = git::run(&repo.root, &["rev-parse", "HEAD"])?;
+    batch_ready(repo, &head)?;
+    leftovers(repo, "batch", out);
+    let tree = repo.tree_of(&head);
+    let wanted: Vec<String> = repo.waiting_checks().into_iter().map(|waiting| waiting.check.check).collect();
+    let (mut plan, unlisted) = repo.batch_plan(&head, false, &wanted)?;
+    // Reconcile new PARTIAL state even if a previous pass left the ledger satisfied but the controller was interrupted
+    // before recording acceptance.
+    let backlog = repo.backlog().unwrap_or(Value::Null);
+    plan.retain(|row| {
+        let pair = serde_json::json!({"check": row.get("check"), "landing": row.get("commit")});
+        wanted.iter().any(|check| check == field(row, "check"))
+            || array(&backlog, "items").iter().any(|item| {
+                field(item, "id") == field(row, "req") && field(item, "status") == "PARTIAL"
+                    && array(item, "missing").iter().any(|line| line.get("deferred") == Some(&pair))
+            })
+    });
+    if plan.is_empty() {
+        if unlisted {
+            return Err(Stop::Failure(Failure::silent(1)));
+        }
+        out.say("No pending batch checks on this branch");
+        return Ok(());
+    }
+    let checks: BTreeSet<&str> = plan.iter().map(|row| field(row, "check")).collect();
+    let mut folder: Option<PathBuf> = None;
+    for (index, listed) in checks.into_iter().enumerate().map(|(at, check)| (at + 1, check)) {
+        let Some(check) = repo.check_line(&Value::from(listed)) else {
+            return die(format!("batch refused: invalid listed check {}", Value::from(listed)));
+        };
+        let differs = plan.iter().filter(|row| field(row, "check") == check.check).any(|row| {
+            let command = row.get("cmd").and_then(Value::as_str);
+            let old_record = matches!(row.get("cmd"), None | Some(Value::Null)) && check.wrapped && matches!(row.get("repeat"), None | Some(Value::Null));
+            command != check.cmd.as_deref() && !old_record
+        });
+        if differs {
+            return die(format!("batch refused: recorded command differs from {}", Value::from(listed)));
+        }
+        let covered = repo.batch_covered(&check, &plan).to_string();
+        batch_ready(repo, &head)?;
+        if !repo.passed(&check, &tree, Some((&head, false))).ok {
+            let here = match &folder {
+                Some(here) => here.clone(),
+                None => {
+                    let made = checkout(repo, "batch", &head)?;
+                    out.say(format!("Batch {head} in {}", made.display()));
+                    folder = Some(made.clone());
+                    made
+                }
+            };
+            git::run(&here, &["clean", "-fdq"])?; // what the check before this one made
+            check_checkout(repo, &here, &head, "")?;
+            if let Err(code) = run_check(repo, &check, &here, &format!("batch-{index}"), out)? {
+                eprintln!("Batch stopped. Retained checkout: {}", here.display());
+                return Err(Stop::Code(code));
+            }
+            git::run(&here, &["clean", "-fdq"])?;
+            check_checkout(repo, &here, &head, "")?;
+        }
+        let held = lock::count();
+        let recorded = record_batch(repo, &check, &head, &tree, covered, out);
+        lock::release_since(held);
+        recorded?;
+    }
+    if let Some(folder) = folder {
+        remove_checkout(repo, &folder)?;
+    }
+    if unlisted {
+        eprintln!("Batch at {head}: every listed check passed; the others are named above");
+        return Err(Stop::Failure(Failure::silent(1)));
+    }
+    out.say(format!("Batch verification complete at {head}"));
+    Ok(())
+}
+
+/// Under the state lock: what the run of one check proved goes into the backlog.
+fn record_batch(repo: &Repo, check: &Check, head: &str, tree: &str, covered: String, out: &mut Out) -> Result<(), Stop> {
+    lock::state(&repo.ctx.home)?;
+    batch_ready(repo, head)?;
+    let passed = repo.passed(check, tree, Some((head, false)));
+    if !passed.ok {
+        return die(format!("the batch has no matching evidence: {}", passed.why));
+    }
+    let mut text = String::new();
+    let code = front::internal(repo.ctx, &repo.project(), "backlog", &[], &["record-batch".to_string(), covered], &mut text);
+    out.text(&text);
+    succeeded(code?)
+}
+
+// ---- flow --------------------------------------------------------------------------------------
+
+/// Nothing in the worktree still has to be committed. Build output outside the allowed paths does not count.
+fn settled(repo: &Repo, folder: &Path) -> bool {
+    let changed = git::command(folder, &["status", "--porcelain", "--untracked-files=no"]).stderr(std::process::Stdio::inherit()).output();
+    changed.is_ok_and(|answer| answer.status.success() && answer.stdout.is_empty())
+        && repo.loose(folder).iter().all(|file| file.is_empty() || repo.by_check(file))
+}
+
+/// The worktrees of the tasks on the board, without the integration one.
+fn task_worktrees(board: &Value) -> BTreeSet<String> {
+    let names = array(board, "tasks").iter().map(|task| task.get("wt").filter(|wt| !wt.is_null()).or_else(|| task.get("id")));
+    names.map(|name| name.map_or_else(|| "null".to_string(), plain)).filter(|name| name != "_int").collect()
+}
+
+/// Is there finished work, such as a fix task's, that the integration branch does not have?
+fn outside(repo: &Repo) -> bool {
+    let integration = repo.integration();
+    if repo.rev(&format!("refs/heads/{integration}^{{commit}}")).is_none() {
+        return false;
+    }
+    task_worktrees(&repo.board()).iter().any(|worktree| {
+        let branch = repo.branch_of(worktree);
+        !worktree.is_empty()
+            && repo.rev(&format!("refs/heads/{branch}^{{commit}}")).is_some()
+            && !repo.brought_in(&branch, &integration)
+            && !repo.brought_in(&branch, "HEAD")
+    })
+}
+
+/// Merges only clean task branches into a clean, isolated integration checkout. Completed merges are kept on a retry. A
+/// conflict requires a real resolution.
+fn integrate_clean(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
+    repo.forget_made();
+    let integration = said(repo, "wt", &["_int"])?;
+    let into = repo.state.join("wt/_int");
+    if integration != into.to_string_lossy() || branch_in(&into) != repo.branch_of("_int") || !settled(repo, &into) {
+        return die("inspect integration before merging");
+    }
+    for worktree in task_worktrees(&repo.board()).iter().filter(|name| !name.is_empty()) {
+        let branch = repo.branch_of(worktree);
+        let folder = repo.state.join("wt").join(worktree);
+        if branch_in(&folder) != branch || !settled(repo, &folder) {
+            return die(format!("{worktree} needs a clean worktree on {branch}"));
+        }
+        let tip = git::run(&repo.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")])?;
+        if git::ok(&into, &["merge-base", "--is-ancestor", &tip, "HEAD"]) {
+            continue;
+        }
+        call(repo, "diffcheck", &[worktree], out)?;
+        if git::run(&folder, &["rev-parse", "HEAD"])? != tip {
+            return die(format!("{branch} moved during the merge check"));
+        }
+        let mut trial = git::command(&into, &["merge-tree", "--write-tree", "HEAD", &tip]);
+        if shown(trial.stdout(std::process::Stdio::null())).is_err() {
+            return die(format!("merge {branch} into integration manually and resume flow (conflict or unsupported Git)"));
+        }
+        shown(&mut git::command(&into, &["merge", "--no-edit", &tip]))?;
+    }
+    Ok(())
+}
+
+/// The first task that can start now: READY or PAUSED, the one asked for if any, with all its dependencies DONE.
+fn runnable(board: &Value, asked: &str) -> String {
+    let tasks = array(board, "tasks");
+    let done: Vec<&Value> = tasks.iter().filter(|task| field(task, "status") == "DONE").filter_map(|task| task.get("id")).collect();
+    let next = tasks.iter().find(|task| {
+        matches!(field(task, "status"), "READY" | "PAUSED")
+            && (asked.is_empty() || field(task, "id") == asked)
+            && array(task, "deps").iter().all(|dep| done.contains(&dep))
+    });
+    next.map_or_else(String::new, |task| field(task, "id").to_string())
+}
+
+fn loop_field<'a>(board: &'a Value, name: &str) -> &'a str {
+    board.get("loop").map_or("", |state| field(state, name))
+}
+
+fn flow(repo: &Repo, asked: &str, out: &mut Out) -> Result<(), Stop> {
+    call(repo, "recover", &[], out)?;
+    let board = repo.board();
+    let status = loop_field(&board, "status");
+    if matches!(status, "WAIT" | "HALT") {
+        out.say(format!("loop: {status}"));
+        return Ok(());
+    }
+    let fid = &repo.fid;
+    let tasks = array(&board, "tasks");
+    if fid.is_empty() || (gate_of(&board) == "CLOSED" && tasks.is_empty()) {
+        let backlog: Value = crate::model::read(&repo.ctx.backlog_file(&repo.state))?;
+        let open = array(&backlog, "items").iter().any(|item| field(item, "id") == fid && field(item, "status") == "ACTIVE");
+        return call(repo, if open { "close" } else { "next" }, &[], out);
+    }
+    if !array(&board, "steps").is_empty() || tasks.iter().any(|task| field(task, "status") == "IN_PROGRESS") {
+        return call(repo, "status", &[], out);
+    }
+    if tasks.iter().any(|task| field(task, "status") != "DONE") {
+        let task = runnable(&board, asked);
+        if task.is_empty() {
+            return die("no runnable task: inspect dependencies or blocked work with lbo status");
+        }
+        said(repo, "wt", &[&repo.wt_of(&task)])?;
+        let note = said(repo, "brief", &[&task])?;
+        call(repo, "start", &[&task], out)?;
+        out.say(format!("Dispatch {task} using {note}"));
+        return Ok(());
+    }
+    if tasks.is_empty() {
+        out.say(format!("Plan {fid} with lbo.sh tasks"));
+        return Ok(());
+    }
+    loop {
+        // A check can take long. Somebody may have halted the loop meanwhile, or the session that asked for this has
+        // ended.
+        let board = repo.board();
+        if loop_field(&board, "status") == "HALT" {
+            out.say(format!("loop: HALT {}", loop_field(&board, "note")));
+            return Ok(());
+        }
+        if owner::session_over() {
+            return die("the session that started this has ended; nothing more is done for it");
+        }
+        let gate = match gate_of(&board) {
+            "" => "WORK",
+            gate => gate,
+        };
+        match gate {
+            "WORK" | "OPEN" => {
+                let merged = array(&board, "tasks").iter().any(|task| task.get("wt").filter(|wt| !wt.is_null()).or_else(|| task.get("id")).and_then(Value::as_str) != Some("_int"));
+                if merged {
+                    integrate_clean(repo, out)?;
+                }
+            }
+            "VERIFY" => {
+                if outside(repo) {
+                    integrate_clean(repo, out)?;
+                }
+                verify_plan(repo, out)?;
+            }
+            "LAND" => {
+                if outside(repo) {
+                    // new content; and look again whether to go on
+                    integrate_clean(repo, out)?;
+                    verify_plan(repo, out)?;
+                    continue;
+                }
+                let feature = board.get("feature").unwrap_or(&Value::Null);
+                match field(feature, "land") {
+                    "ff" => call(repo, "land", &["ff"], out)?,
+                    "squash" => {
+                        let goal = feature.get("goal").filter(|goal| !matches!(goal, Value::Null | Value::Bool(false)));
+                        let message = format!("{fid}: {}", goal.map_or_else(|| "completed work".to_string(), plain));
+                        call(repo, "land", &["squash", &message], out)?;
+                    }
+                    _ => {
+                        if repo.landing_tip()? != git::run(&repo.root, &["rev-parse", "HEAD"])? {
+                            return call(repo, "gate", &[], out);
+                        }
+                        if repo.tree_of(&repo.integration()) != repo.tree_of("HEAD") {
+                            verify_plan(repo, out)?;
+                        }
+                    }
+                }
+            }
+            "CLOSED" => return call(repo, "close", &[], out),
+            _ => return call(repo, "gate", &[], out),
+        }
+        call(repo, "gate", &["next"], out)?;
+    }
+}
