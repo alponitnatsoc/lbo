@@ -30,7 +30,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - **A check that was already broken.** When a check fails in `lbo verify`, lbo runs it once on the code from before the change, in a
   folder of its own, and says whether it failed in the same way: the same exit code and the same failures, leaving out times, temporary
   paths and addresses. A run that didn't end, or output that names no failure, counts as not the same. What it saw is kept in
-  `logs/before.jsonl`. Fewer failures than before is the same, as long as none is new. Approving a failed check is unchanged for now.
+  `logs/before.jsonl`. Fewer failures than before is the same, as long as none is new. Only a failure that lbo saw before the
+  change too can be approved, and only by you. After a later failure of the same check, also on the same content, lbo looks again.
 - **Finished, with a test that was already failing.** When a failed check lands with your yes, `close` and `report` name it, and lbo adds
   one backlog item to fix it (none when one that isn't finished is there already).
 - **Changed tests with you present.** Only your own yes, or the answer of a Decider that ran, approves them. The orchestrator's
@@ -44,7 +45,7 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 ### Changed
 
 - A yes to files outside the allowed paths (`<id>-files`) is for their content. When one changes after it, lbo asks again.
-- A failed check needs your own yes. The Decider's or the orchestrator's no longer counts.
+- A failed check needs your own yes, and lbo must have seen it fail in the same way before the change. The Decider's or the orchestrator's yes no longer counts.
 - An unattended session cannot record its own yes to changed tests. Only you or a Decider that ran can, and a typed `--by decider` does not count.
 - `testdiff` also lists early exits and skips that were added to a test file that was there.
 - A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.

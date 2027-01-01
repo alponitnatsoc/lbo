@@ -250,12 +250,12 @@ pub fn close(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let met = repo.met_lines(&at);
     let deferred = serde_json::to_string(&repo.deferred_at(&fid, &at)).unwrap_or_default();
     let tree = repo.tree_of(&at);
-    let failing: Vec<(String, bool)> = repo
+    let failing: Vec<String> = repo
         .needed_checks()
         .into_iter()
         .filter_map(|check| {
             let passed = repo.passed(&check, &tree, None);
-            (!passed.ok && repo.baseline_approved(&check, &at, passed.failed)).then(|| (check.check.clone(), repo.failed_before(&check.check, &at)))
+            (!passed.ok && repo.baseline_approved(&check, &at, &passed)).then(|| check.check.clone())
         })
         .collect();
     let failing = serde_json::to_string(&failing).unwrap_or_default();

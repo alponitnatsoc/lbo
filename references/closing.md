@@ -78,9 +78,10 @@ commands that solve it, one kind at a time. If the same thing is still missing a
   included, so a Worker's or fix task's own run of the same command counts. The last run on that content decides. Commits
   that change nothing, changes under the `docs` paths, `squash`, and a merge that brings nothing ask for no new run.
   Runs that a version before this rule recorded do not count: run the checks once.
-- **A check that failed before this requirement too** can never pass: when nothing else fails in it, ask the person. Only their own yes counts, never the
-  Decider's or yours (unattended: park). Record it as decision
-  `lbo.sh decide --by person --check "<exact command>" <id>-checks "<question>" APPROVE "<baseline evidence>"`. It applies to the named check on the reviewed content. Acceptance still requires its own passing evidence.
+- **A check that failed before this requirement too** can never pass. `lbo.sh verify` runs a failed check on the code from before too; only when it says
+  "in the same way before <id>" ask the person. Their own yes counts, never the Decider's or yours (unattended: park):
+  `lbo.sh decide --by person --check "<exact command>" <id>-checks "<question>" APPROVE "<baseline evidence>"`. It is for this check on this content; after
+  a later failure run `verify` again. It proves no acceptance line. In every other case the change broke it, and nobody can approve that.
 
 ## Tests by risk
 

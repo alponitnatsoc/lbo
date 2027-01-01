@@ -351,8 +351,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     // One that was rolled back or replaced meanwhile keeps that status: closing it only frees the board.
     let mut outcome = "item DONE".to_string();
     let mut left = String::new();
-    // The failed checks that landed with the person's yes: [[check, seen failing before]].
-    let failing: Vec<(String, bool)> = args.option("already-failing").map_or(Ok(Vec::new()), |list| model::parse(list.as_bytes(), "--already-failing"))?;
+    // The checks that landed failing as they did before the change, with the person's yes.
+    let failing: Vec<String> = args.option("already-failing").map_or(Ok(Vec::new()), |list| model::parse(list.as_bytes(), "--already-failing"))?;
     match backlog.item_mut(&id) {
         Some(item) if is_active => {
             let mut missing = missing_lines(folders, args, &board, item)?;
@@ -375,22 +375,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
             item.missing = missing;
             item.result = Some(result);
             if !failing.is_empty() {
-                let seen_list: Vec<&String> = failing.iter().filter(|(_, seen)| *seen).map(|(check, _)| check).collect();
-                let unseen_list: Vec<&String> = failing.iter().filter(|(_, seen)| !*seen).map(|(check, _)| check).collect();
-                if !seen_list.is_empty() {
-                    item.other.insert("already_failing".to_string(), json!(seen_list));
-                }
-                if !unseen_list.is_empty() {
-                    item.other.insert("approved_failing".to_string(), json!(unseen_list));
-                }
-                let seen: Vec<&str> = failing.iter().filter(|(_, seen)| *seen).map(|(check, _)| check.as_str()).collect();
-                let unseen: Vec<&str> = failing.iter().filter(|(_, seen)| !*seen).map(|(check, _)| check.as_str()).collect();
-                if !seen.is_empty() {
-                    outcome.push_str(&format!(", finished, with a test that was already failing: {}", seen.join("; ")));
-                }
-                if !unseen.is_empty() {
-                    outcome.push_str(&format!(", finished, with a failed check that the person approved: {}", unseen.join("; ")));
-                }
+                item.other.insert("already_failing".to_string(), json!(failing));
+                outcome.push_str(&format!(", finished, with a test that was already failing: {}", failing.join("; ")));
             }
         }
         Some(item) => outcome = format!("item stays {}", shown(&item.status.as_ref().map(name))),
@@ -472,14 +458,14 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
 }
 
 /// One backlog item to fix each failed check that landed, unless one that is not finished is there already.
-fn add_fixes(backlog: &mut Backlog, id: &str, failing: &[(String, bool)], out: &mut String) {
-    for (check, seen) in failing {
+fn add_fixes(backlog: &mut Backlog, id: &str, failing: &[String], out: &mut String) {
+    for check in failing {
         let known = backlog.items.iter().any(|item| !item.is_done() && item.other.get("fixes_check").and_then(Value::as_str) == Some(check.as_str()));
         if known {
             continue;
         }
         let number = (1..).find(|n| backlog.item(&format!("{id}-fix{n}")).is_none()).unwrap_or(1);
-        let new = json!({"id": format!("{id}-fix{number}"), "title": if *seen { format!("Fix the check that was already failing: {check}") } else { format!("Fix the failed check that landed with the person's yes: {check}") }, "status": "PENDING",
+        let new = json!({"id": format!("{id}-fix{number}"), "title": format!("Fix the check that was already failing: {check}"), "status": "PENDING",
             "kind": "behavior", "checks": [check], "fixes_check": check, "found_in": id});
         if let Ok(item) = serde_json::from_value::<Item>(new) {
             let _ = writeln!(out, "  added {}: {}", item.id, shown(&item.title));

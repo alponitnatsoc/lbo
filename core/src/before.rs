@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::landing::{Repo, field};
-use crate::proof::{append, records_in};
+use crate::proof::{Passed, append, records_in};
 use crate::Failure;
 
 /// One line of logs/before.jsonl: how a check that failed on the new content did on the code from before the change.
@@ -15,9 +15,11 @@ use crate::Failure;
 pub struct Before<'a> {
     pub req: &'a str,
     pub check: &'a str,
+    /// The run that failed (`Run::id`): a later one on the same content may fail in another way.
+    pub run: &'a str,
     /// The tree it failed on, and the tree of the code before the change.
     pub new: &'a str,
-    /// The commit whose content failed; a later change to documents only keeps it, as for every approval.
+    /// The commit whose content failed.
     pub commit: &'a str,
     pub old: &'a str,
     pub rc_new: i64,
@@ -100,14 +102,12 @@ impl Repo<'_> {
         append(&self.state.join("logs/before.jsonl"), before)
     }
 
-    /// Did lbo see this check fail in the same way before the change, for the content of `tip` (documents aside)?
-    pub fn failed_before(&self, check: &str, tip: &str) -> bool {
-        let tree = self.tree_of(tip);
-        let last = records_in(&self.state.join("logs/before.jsonl")).into_iter().rev().find(|seen: &Value| {
-            let same = field(seen, "new") == tree || (!field(seen, "commit").is_empty() && self.same_content(field(seen, "new"), field(seen, "commit"), &tree).is_ok());
-            field(seen, "req") == self.fid && field(seen, "check") == check && same
-        });
-        last.is_some_and(|seen| field(&seen, "result") == "same")
+    /// Did lbo see this failure before the change too? What it saw is about one run: after a later failure of the same
+    /// check, also on the same content, it has to look again.
+    pub fn failed_before(&self, check: &str, passed: &Passed) -> bool {
+        let Some(run) = passed.run.as_ref().filter(|run| passed.failed && !run.id.is_empty()) else { return false };
+        let about = |seen: &Value| field(seen, "req") == self.fid && field(seen, "check") == check && field(seen, "run") == run.id;
+        records_in(&self.state.join("logs/before.jsonl")).into_iter().rev().find(about).is_some_and(|seen| field(&seen, "result") == "same")
     }
 }
 

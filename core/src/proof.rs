@@ -33,7 +33,10 @@ struct Record {
 }
 
 /// One run that counts as evidence.
+#[derive(Clone)]
 pub struct Run {
+    /// Which run it was; empty for one that a version before 0.9 recorded.
+    pub id: String,
     pub rc: i64,
     pub commit: String,
     pub log: String,
@@ -48,6 +51,8 @@ pub struct Passed {
     pub why: String,
     /// It ran on this content and failed.
     pub failed: bool,
+    /// The run that failed.
+    pub run: Option<Run>,
 }
 
 impl Passed {
@@ -363,7 +368,11 @@ impl Repo<'_> {
             if !at_root {
                 continue;
             }
-            let result = |r: &Record| Run { rc: r.rc as i64, commit: r.commit.clone(), log: r.log.clone(), tree: r.tree.clone(), made: r.made.clone() };
+            let id = |r: &Record| match r.i {
+                Some(i) if !r.invocation.is_empty() => format!("{}/{i}", r.invocation),
+                _ => String::new(),
+            };
+            let result = |r: &Record| Run { id: id(r), rc: r.rc as i64, commit: r.commit.clone(), log: r.log.clone(), tree: r.tree.clone(), made: r.made.clone() };
             if record.rc != 0.0 {
                 found.push(result(&record));
                 series.retain(|_, earlier| earlier.tree != record.tree);
@@ -424,11 +433,11 @@ impl Repo<'_> {
                 continue;
             }
             if run.rc == 0 {
-                return Passed { ok: true, why, failed: false };
+                return Passed { ok: true, why, failed: false, run: None };
             }
-            return Passed { ok: false, why: format!("it FAILED on this content (exit {}), log: {}", run.rc, run.log), failed: true };
+            return Passed { ok: false, why: format!("it FAILED on this content (exit {}), log: {}", run.rc, run.log), failed: true, run: Some(run.clone()) };
         }
-        Passed { ok: false, why, failed: false }
+        Passed { ok: false, why, failed: false, run: None }
     }
 
     /// The checks whose last run on the content of the requirement as it is now failed.
@@ -450,9 +459,10 @@ impl Repo<'_> {
     }
 
     /// One named check that failed on the reviewed content, with the person's own yes for that: no model approves a failed
-    /// check. `failed` is what `passed` said.
-    pub fn baseline_approved(&self, check: &Check, tip: &str, failed: bool) -> bool {
-        if !failed {
+    /// check. `passed` is what `passed` said.
+    pub fn baseline_approved(&self, check: &Check, tip: &str, passed: &Passed) -> bool {
+        // Only when lbo itself saw this failure, and no later one, on the code from before the change too.
+        if !self.failed_before(&check.check, passed) {
             return false;
         }
         let id = format!("{}-checks", self.fid);
@@ -560,7 +570,7 @@ impl Repo<'_> {
                 continue;
             }
             let passed = self.passed(&check, &tree, None);
-            if passed.ok || passed.waits(&check) || self.baseline_approved(&check, &tip, passed.failed) {
+            if passed.ok || passed.waits(&check) || self.baseline_approved(&check, &tip, &passed) {
                 continue;
             }
             list.push_str(&format!("\n    {}\n      {}", check.run, passed.why));
@@ -581,7 +591,7 @@ impl Repo<'_> {
         }
         text.push_str("  Run the remaining checks: lbo.sh verify");
         if red {
-            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before {fid} too: ask the person,\n  then: lbo.sh decide --by person --check \"<exact command>\" {fid}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"\n  For a failed check only the person's own yes counts (unattended: lbo.sh park)", fid = self.fid));
+            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). lbo.sh verify also runs it on the code from before {fid}: only when it\n  failed there in the same way may the person approve it, then: lbo.sh decide --by person --check \"<exact command>\" {fid}-checks \"<question>\" \"APPROVE\" \"<why>\"\n  For a failed check only the person's own yes counts (unattended: lbo.sh park, and other work goes on)", fid = self.fid));
         }
         Ok(Some(text))
     }

@@ -15,7 +15,7 @@ use crate::context::Ctx;
 use crate::landing::{Repo, array, branch_in, field, plain, shown};
 use crate::exec::{self, Request};
 use crate::out::Out;
-use crate::proof::records_in;
+use crate::proof::Run;
 use crate::trust::Red;
 use crate::{Failure, front, git, lock, owner};
 
@@ -186,14 +186,18 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
             out.say(format!("check {index}: deferred to batch"));
             continue;
         }
-        if repo.baseline_approved(check, &tip, passed.failed) {
-            let seen = if repo.failed_before(&check.check, &tip) { "" } else { " (lbo has not seen it fail this way before the change)" };
-            out.say(format!("check {index}: recorded baseline exception{seen}"));
+        if repo.baseline_approved(check, &tip, &passed) {
+            out.say(format!("check {index}: recorded baseline exception"));
             continue;
         }
         if let Err(code) = run_check(repo, check, &folder, &format!("check-{index}"), out)? {
-            if repo.passed(check, &tree, None).failed {
-                let before = compare_before(repo, check, index, (&tree, &tip), &folder, out)?;
+            if let Some(run) = repo.passed(check, &tree, None).run {
+                let before = compare_before(repo, check, index, (&tree, &tip, &run), &folder, out)?;
+                // the person approved this check on this content before, and it fails as it did before the change
+                if repo.baseline_approved(check, &tip, &repo.passed(check, &tree, None)) {
+                    out.say(format!("check {index}: recorded baseline exception"));
+                    continue;
+                }
                 out.say(before.trim_start_matches('\n'));
             }
             return Err(Stop::Code(code));
@@ -281,13 +285,11 @@ fn show_red(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
 
 /// A check that failed on the new content runs once on the code from before the change, in a folder of its own. Only
 /// when it failed there in the same way may the person approve it; what lbo saw is kept in logs/before.jsonl.
-fn compare_before(repo: &Repo, check: &Check, index: usize, (tree, tip): (&str, &str), folder: &Path, out: &mut Out) -> Result<String, Stop> {
+fn compare_before(repo: &Repo, check: &Check, index: usize, (tree, tip, last): (&str, &str, &Run), folder: &Path, out: &mut Out) -> Result<String, Stop> {
     let Some(command) = check.cmd.as_deref().filter(|command| !command.is_empty()) else { return Ok(String::new()) };
     let Some((from, _)) = repo.before_change() else { return Ok(String::new()) };
-    let last = records_in(&repo.state.join("logs/runs.jsonl")).into_iter().rev().find(|run| field(run, "cmd") == command && field(run, "tree") == tree);
-    let Some(last) = last else { return Ok(String::new()) };
-    let rc_new = last.get("rc").and_then(Value::as_f64).map_or(-1, |rc| rc as i64);
-    let log_new = fs::read_to_string(field(&last, "log")).unwrap_or_default();
+    let rc_new = last.rc;
+    let log_new = fs::read_to_string(&last.log).unwrap_or_default();
     out.say(format!("check {index} failed: running it on the code from before {}", repo.fid));
     let here = checkout(repo, "before", &from)?;
     let request = Request {
@@ -310,9 +312,12 @@ fn compare_before(repo: &Repo, check: &Check, index: usize, (tree, tip): (&str, 
         Ok(()) => ("same", format!("it failed in the same way before {} (exit {rc_old}), log: {log}", repo.fid)),
         Err(why) => (if why.contains("can't tell") { "unclear" } else { "different" }, why),
     };
-    repo.record_before(&crate::before::Before { req: &repo.fid, check: &check.check, new: tree, commit: tip, old: &old, rc_new, rc_old, result, why: why.clone() })?;
-    // Until the owner allows the last test that expects the old rule to change, this is what lbo saw, and approving is as before.
-    Ok(if result == "same" { format!("\n  {why}") } else { format!("\n  Not the same failure as before {}: {why}", repo.fid) })
+    repo.record_before(&crate::before::Before { req: &repo.fid, check: &check.check, run: &last.id, new: tree, commit: tip, old: &old, rc_new, rc_old, result, why: why.clone() })?;
+    Ok(if result == "same" {
+        format!("\n  {why}. The person may approve it for this content: lbo.sh decide --by person --check \"{}\" {}-checks \"<question>\" \"APPROVE\" \"<why>\"\n  It then lands, but proves no acceptance line and no new behavior", check.check, repo.fid)
+    } else {
+        format!("\n  Not the same failure as before {}: {why}. Nobody can approve that: fix it (Diagnostician, then a fix task), or lbo.sh park \"<reason>\"", repo.fid)
+    })
 }
 
 fn shown_in(folder: &Path, args: &[&str]) -> Result<(), Stop> {

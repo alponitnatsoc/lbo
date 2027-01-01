@@ -2381,7 +2381,7 @@ t_data_checks_land() {   # what protects data has passed on what lands, whatever
   done
   risky; ok feature defer 2 why; ok backlog set R02 "$data"; ok exec check-1 "$CHECK"; no "slow suite" land ff   # a check that protects the data of another item
   # an agent's yes for "it failed before too" does not cover it; the person's does
-  proving; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; put "$I" slow-fault x fault; edit board.json '.feature.writes += ["slow-fault"]'; ok exec check-1 "$CHECK"; no "" exec check-2 "$SLOW"
+  proving; ok backlog set R01 "$(jq -n --arg c "$CHECK" --arg s "$BROKEN" '{checks: [$c, $s], data_risk: "all notes", data_checks: [$s]}')"; ok exec check-1 "$CHECK"; no "in the same way before R01" verify
   ok decide R01-checks q APPROVE "failed before"; no "only the person's own yes counts" land ff; ok decide --by person R01-checks q APPROVE "failed before"; ok land ff
   # merged by hand and its branch deleted
   proving; way manual; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; git merge -q lbo/R01/integration; git worktree remove --force "$I"; git branch -qD lbo/R01/integration; no "slow suite" gate next
@@ -2470,6 +2470,23 @@ t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a 
   proving 'test ! -s src/a.x || { echo "error: broken"; false; }'; no "the change broke it" verify
   proving 'echo fine; exit 3'; no "names no failure, so lbo can't tell" verify; is "$S/logs/before.jsonl" '.result == "unclear"'
   proving 'echo "error: one"; test -s src/a.x || echo "error: two"; false'; no "in the same way before R01" verify   # fewer than before, none new
+}
+t_followup_only_seen() {   # proves 4.1, 4.3 and 4.4: the person's yes counts only for a failure that lbo saw before the change too, and proves nothing else
+  local check
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; ok decide --by person --check "$BROKEN" R01-checks q APPROVE "it failed before"; no "FAILED on this content" land ff; no "FAILED on this content" gate next   # lbo did not look yet
+  ok verify; says "recorded baseline exception"; ok land ff
+  for check in 'test ! -s src/a.x || { echo "error: broken"; false; }' 'if test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false' 'false'; do   # it passed before, failed in another way, or nobody can tell
+    proving "$check"; way ff; no "Nobody can approve that" verify; ok decide --by person --check "$check" R01-checks q APPROVE w; no "FAILED on this content" land ff; no "Nobody can approve that" verify; no "FAILED on this content" land ff
+  done
+  kinded behavior "$BROKEN"; put "$I" src/a.x new work; no "in the same way before R01" verify; ok decide --by person --check "$BROKEN" R01-checks q APPROVE w; at_land; no "no check was seen to fail without this change" land ff
+}
+t_followup_later_failure() {   # proves 4.2 and 4.5: what lbo saw is about one run, so a later and different failure on the same content does not inherit it
+  local check='if [ -e "$T/later" ] && test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false'
+  export T; rm -f "$T/later"; proving "$check"; way ff; no "in the same way before R01" verify; ok decide --by person --check "$check" R01-checks q APPROVE w; ok verify
+  : > "$T/later"; no "" exec check-1 "$check"; no "FAILED on this content" land ff; no "FAILED on this content" gate next; no "it fails in a new way now: error: new" verify; no "FAILED on this content" land ff
+  ok decide --by person --check "$check" R01-checks q APPROVE again; no "FAILED on this content" land ff
+  rm "$T/later"; no "" exec check-1 "$check"; no "FAILED on this content" land ff   # the first failure again: lbo looks again, and the yes stands
+  ok verify; says "recorded baseline exception"; ok land ff
 }
 t_followup_already_failing() {   # proves 4.6: the report names a check that was already failing, and its fix goes on the backlog once
   proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"
