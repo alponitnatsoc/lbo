@@ -433,6 +433,15 @@ impl<'a> Driver<'a> {
                 return fail(2, format!("loop: another lbo-loop already works on this project (process {pid})"));
             }
         }
+        // Its turn holds the lock until the session ends, unless that was killed too.
+        let session = fs::read_to_string(turn::session_file(&self.setup.state)).unwrap_or_default();
+        if let Some((pid, start)) = session.trim_end_matches('\n').split_once('|')
+            && !start.is_empty()
+            && pid.parse::<u32>().is_ok_and(|pid| pid > 1)
+            && owner::started(pid) == start
+        {
+            return fail(2, format!("loop: a session of an earlier lbo-loop still works on this project, and nothing watches its time limit. End it first: kill {pid}"));
+        }
         let pid = std::process::id();
         Ok(format!("{pid}|{}", owner::started(&pid.to_string())))
     }

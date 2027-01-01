@@ -18,10 +18,12 @@ use serde_json::Value;
 
 use crate::context::Ctx;
 use crate::out::Out;
-use crate::{Failure, process, sys};
+use crate::{Failure, owner, process, sys};
 
 pub const TURN: &str = "__turn";
 pub const SESSION: &str = "__session";
+/// In the environment of a session and of all it starts, other in each session.
+const MARK: &str = "LBO_SESSION_MARK";
 
 const AS_NEW: &[i32] = &[sys::SIGINT, sys::SIGQUIT, sys::SIGHUP, sys::SIGTERM, sys::SIGPIPE];
 
@@ -77,6 +79,12 @@ struct Turn<'a> {
     here: PathBuf,
     session: Child,
     ended: Option<i32>,
+    seen: Seen,
+}
+
+/// The file with the "pid|start time" of the session that runs, for a driver that starts after this turn was killed.
+pub fn session_file(state: &Path) -> PathBuf {
+    state.join("logs/loop-session")
 }
 
 /// `__turn <descriptor> <descriptor> <state> <scripts> <time limit> <poll> <command...>`
@@ -93,18 +101,26 @@ pub fn turn(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failu
     sys::ignore(sys::SIGQUIT);
     let _catch = sys::catch(&[sys::SIGTERM, sys::SIGHUP]);
     let mut command = this_program(ctx, SESSION);
-    command.args(argv).stdin(Stdio::null());
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let mark = format!("{}.{clock}", std::process::id());
+    command.args(argv).stdin(Stdio::null()).env(MARK, &mark);
     let session = command.spawn().map_err(|e| Failure::new(127, format!("cannot start a session: {e}")))?;
     let (limit, poll) = (limit.parse().unwrap_or(i64::MAX), poll.parse().unwrap_or(60));
-    let mut turn = Turn { ctx, state: PathBuf::from(state), here: PathBuf::from(here), session, ended: None };
+    let seen = Seen { mark, known: HashMap::new(), groups: HashSet::new() };
+    let mut turn = Turn { ctx, state: PathBuf::from(state), here: PathBuf::from(here), session, ended: None, seen };
+    turn.look();
+    let pid = turn.session.id();
+    let note = session_file(&turn.state);
+    let _ = fs::write(&note, format!("{pid}|{}\n", owner::started(&pid.to_string())));
     turn.watch(limit, poll, out);
     // One signal is enough: a second one changes nothing here.
-    if sys::caught().is_some() {
+    let is_told = sys::caught().is_some();
+    if is_told {
         turn.stop();
-        turn.wait();
-        return Ok(ExitCode::from(143));
     }
-    Ok(ExitCode::from(u8::try_from(turn.wait()).unwrap_or(1)))
+    let code = turn.wait();
+    let _ = fs::remove_file(&note);
+    Ok(ExitCode::from(if is_told { 143 } else { u8::try_from(code).unwrap_or(1) }))
 }
 
 impl Turn<'_> {
@@ -130,11 +146,16 @@ impl Turn<'_> {
     /// has been stopped, or this process is told to stop.
     fn watch(&mut self, limit: i64, poll: u64, out: &mut Out) {
         let mut passed: i64 = 0;
+        let mut looked = Instant::now();
         while !self.told() {
             let next = Instant::now() + Duration::from_secs(poll);
             while Instant::now() < next {
                 if self.told() {
                     return;
+                }
+                if looked.elapsed() >= Duration::from_secs(1) {
+                    self.look();
+                    looked = Instant::now();
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -167,56 +188,115 @@ impl Turn<'_> {
         String::from_utf8_lossy(&answer.stdout).lines().find(|line| line.starts_with("STALE")).map(str::to_string)
     }
 
+    fn look(&mut self) {
+        let session = if self.has_ended() { None } else { i32::try_from(self.session.id()).ok() };
+        self.seen.look(session);
+    }
+
     /// With all it started: a tool's shell and its `lbo flow` would go on, and land work after the driver has gone.
     fn stop(&mut self) {
-        if self.has_ended() {
-            return;
-        }
-        let Ok(session) = i32::try_from(self.session.id()) else { return };
-        let mut left = descendants(&[session]);
-        signal_all(&left, sys::SIGTERM);
-        // Their parents may be gone by now, so go by the list; look again for what they started meanwhile.
+        self.look();
+        self.seen.look_for_mark();
+        self.seen.signal(sys::SIGTERM);
+        // Look again for what they started meanwhile.
         for _ in 0..6 {
-            self.has_ended(); // reaped, or it would still count as there
-            left.retain(|pid| sys::kill(*pid, 0).is_ok());
-            if left.is_empty() {
+            self.look(); // the session is reaped, or it would still count as there
+            if self.seen.known.is_empty() {
                 return;
             }
             thread::sleep(Duration::from_millis(500));
-            left = descendants(&left);
         }
-        signal_all(&left, sys::SIGKILL);
+        for _ in 0..3 {
+            self.look();
+            self.seen.look_for_mark();
+            if self.seen.known.is_empty() {
+                return;
+            }
+            self.seen.signal(sys::SIGKILL);
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
-fn signal_all(processes: &[i32], signal: i32) {
-    for pid in processes.iter().filter(|pid| **pid > 1) {
-        let _ = sys::kill(*pid, signal);
-    }
+struct Process {
+    parent: i32,
+    group: i32,
+    started: String,
 }
 
-/// These processes and everything they started.
-fn descendants(roots: &[i32]) -> Vec<i32> {
-    let listed = process::read(process::command("ps").args(["-A", "-o", "pid=", "-o", "ppid="])).unwrap_or_default();
-    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for line in listed.lines() {
-        let mut words = line.split_whitespace().filter_map(|word| word.parse().ok());
-        if let (Some(pid), Some(parent)) = (words.next(), words.next()) {
-            children.entry(parent).or_default().push(pid);
+fn processes() -> HashMap<i32, Process> {
+    let listed = process::read(process::command("ps").args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="])).unwrap_or_default();
+    let line = |line: &str| {
+        let mut words = line.split_whitespace();
+        let mut number = || words.next()?.parse::<i32>().ok();
+        let (pid, parent, group) = (number()?, number()?, number()?);
+        Some((pid, Process { parent, group, started: words.collect::<Vec<_>>().join(" ") }))
+    };
+    listed.lines().filter_map(line).collect()
+}
+
+/// The processes of a session. One that leaves its parent is no child of the session any more, so they are remembered while
+/// it runs, each with its start time: a number alone may belong to another program later.
+struct Seen {
+    mark: String,
+    known: HashMap<i32, String>,
+    groups: HashSet<i32>,
+}
+
+impl Seen {
+    fn look(&mut self, session: Option<i32>) {
+        self.update(&processes(), session, i32::try_from(std::process::id()).unwrap_or(0));
+    }
+
+    /// Forgets what has ended, and adds what the known ones started and what is in their process groups.
+    fn update(&mut self, all: &HashMap<i32, Process>, session: Option<i32>, me: i32) {
+        // Until the session has its own process group it is in the group of this turn and of the driver.
+        let mine = all.get(&me).map_or(0, |process| process.group);
+        self.known.retain(|pid, started| all.get(pid).is_some_and(|process| process.started == *started));
+        // The number of a group that has ended may be given again.
+        self.groups.retain(|group| self.known.keys().any(|pid| all.get(pid).is_some_and(|process| process.group == *group)));
+        if let Some((pid, process)) = session.and_then(|pid| Some((pid, all.get(&pid)?))) {
+            self.known.insert(pid, process.started.clone());
+        }
+        loop {
+            self.groups.extend(self.known.keys().filter_map(|pid| all.get(pid)).map(|process| process.group).filter(|group| *group > 1 && *group != mine));
+            let is_new = |pid: &i32, process: &Process| {
+                *pid > 1 && *pid != me && !self.known.contains_key(pid) && (self.known.contains_key(&process.parent) || self.groups.contains(&process.group))
+            };
+            let new: Vec<(i32, String)> = all.iter().filter(|(pid, process)| is_new(pid, process)).map(|(pid, process)| (*pid, process.started.clone())).collect();
+            if new.is_empty() {
+                break;
+            }
+            self.known.extend(new);
         }
     }
-    let mut all = roots.to_vec();
-    let mut seen = HashSet::new();
-    let mut next = 0;
-    let mut found = Vec::new();
-    while let Some(&pid) = all.get(next) {
-        next += 1;
-        if seen.insert(pid) {
-            found.push(pid);
-            all.extend(children.get(&pid).into_iter().flatten());
+
+    /// One that left between two looks still has the session's mark in its environment. macOS does not show that of its own
+    /// programs, such as /bin/sleep.
+    fn look_for_mark(&mut self) {
+        let mark = format!("{MARK}={}", self.mark);
+        let marked: Vec<i32> = if cfg!(target_os = "macos") {
+            let listed = process::command("ps").args(["-A", "-E", "-ww", "-o", "pid=", "-o", "command="]).stderr(Stdio::null()).output();
+            let listed = listed.map(|answer| String::from_utf8_lossy(&answer.stdout).into_owned()).unwrap_or_default();
+            listed.lines().filter(|line| line.split_whitespace().any(|word| word == mark)).filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect()
+        } else {
+            let found = fs::read_dir("/proc").into_iter().flatten().flatten();
+            let has_mark = |folder: &Path| fs::read(folder.join("environ")).is_ok_and(|all| all.split(|byte| *byte == 0).any(|word| word == mark.as_bytes()));
+            found.filter(|entry| has_mark(&entry.path())).filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect()
+        };
+        let all = processes();
+        let me = i32::try_from(std::process::id()).unwrap_or(0);
+        for (pid, process) in marked.into_iter().filter(|pid| *pid > 1 && *pid != me).filter_map(|pid| Some((pid, all.get(&pid)?))) {
+            self.known.insert(pid, process.started.clone());
+        }
+        self.update(&all, None, me);
+    }
+
+    fn signal(&self, signal: i32) {
+        for pid in self.known.keys().filter(|pid| **pid > 1) {
+            let _ = sys::kill(*pid, signal);
         }
     }
-    found
 }
 
 /// The values of a file of JSON values, one after another; None when it is not that (`jq -n '[inputs]'`).
@@ -269,4 +349,40 @@ pub fn ask(state: &Path, here: &Path, out: &mut Out) {
         }
     }
     looked_at(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Process, Seen};
+    use std::collections::{HashMap, HashSet};
+
+    fn table(rows: &[(i32, i32, i32, &str)]) -> HashMap<i32, Process> {
+        rows.iter().map(|(pid, parent, group, started)| (*pid, Process { parent: *parent, group: *group, started: (*started).to_string() })).collect()
+    }
+
+    fn known(seen: &Seen) -> Vec<i32> {
+        let mut all: Vec<i32> = seen.known.keys().copied().collect();
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn only_the_processes_of_the_session_are_known() {
+        let mut seen = Seen { mark: String::new(), known: HashMap::new(), groups: HashSet::new() };
+        // 10 is the driver, 11 this turn, 12 the session before it has a group of its own, 13 another program of the driver
+        seen.update(&table(&[(10, 1, 10, "a"), (11, 10, 10, "a"), (12, 11, 10, "b"), (13, 10, 10, "b")]), Some(12), 11);
+        assert_eq!(known(&seen), [12]);
+        // 20 is a tool's shell in its own group, which started 21
+        let all = [(10, 1, 10, "a"), (11, 10, 10, "a"), (12, 11, 12, "b"), (13, 10, 10, "b"), (20, 12, 20, "c"), (21, 20, 20, "c"), (30, 1, 30, "a")];
+        seen.update(&table(&all), Some(12), 11);
+        assert_eq!(known(&seen), [12, 20, 21]);
+        // 20 has ended; 21 has no parent any more and has started 22, and 23 is new in its group
+        seen.update(&table(&[(11, 10, 10, "a"), (12, 11, 12, "b"), (21, 1, 20, "c"), (22, 21, 22, "d"), (23, 1, 20, "d"), (30, 1, 30, "a")]), Some(12), 11);
+        assert_eq!(known(&seen), [12, 21, 22, 23]);
+        // all have ended, and another program has the number of one of them
+        seen.update(&table(&[(11, 10, 10, "a"), (21, 1, 20, "e"), (24, 21, 20, "e")]), None, 11);
+        assert_eq!(known(&seen), [0; 0]);
+        seen.update(&table(&[(11, 10, 10, "a"), (21, 1, 20, "e"), (24, 21, 20, "e")]), None, 11);
+        assert_eq!(known(&seen), [0; 0]);
+    }
 }

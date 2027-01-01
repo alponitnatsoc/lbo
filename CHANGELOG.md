@@ -51,6 +51,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - `lbo batch`, `lbo verify` and `lbo clean` no longer delete what you changed in the checkout of a failed run. It moves to `kept/`, as other worktrees do.
 - A loop with one runtime waits when its CLI ends at the usage limit, and goes on after the reset. Before, three such sessions stopped the loop.
   A reset time without a date is the next such time, not always the one of tomorrow.
+- A stopped loop session leaves nothing behind, also not a process that left the session's process tree. On macOS, one of Apple's own programs that
+  left it within a second can still escape. No loop starts beside a session whose loop was killed; lbo names the process to end.
 
 ## [0.12.0] - 2027-01-01
 

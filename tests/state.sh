@@ -1929,6 +1929,30 @@ t_limit_alone() {   # one runtime meets its limit, and its CLI ends as if it had
   relay_up; for n in 1 2 3; do echo 'exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"; says "loop: halted"   # a failure with room left is one
   relay_up; for n in 1 2 3; do echo 'echo bad > "$R/claude.usage"; exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"
 }
+t_stop_all() {   # a stop reaches what left the session, and no loop starts beside a session that nothing watches any more
+  local how pid turn n; working; ok wt _int; lives() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
+  soon() { for n in $(seq 100); do [ -s "$1" ] && return; sleep 0.1; done; fail "$1 was not written"; }
+  # slow: seen while its parent lived. quick: gone from its parent at once, and known by its environment.
+  printf '%s\n' '#!/bin/bash' 'perl -MPOSIX -e '"'"'fork && do { sleep 3; exit }; setsid; fork && do { sleep 3; exit }; open F, ">", "$ARGV[0]/slow"; print F $$; close F; $SIG{TERM} = "IGNORE"; sleep 120'"'"' "$T_DIR" &' \
+    'perl -MPOSIX -e '"'"'fork && exit; setsid; fork && exit; open F, ">", "$ARGV[1]/quick"; print F $$; close F; chdir "$ENV{WT}"; exec $ARGV[0], "exec", "quick", "sleep 120"'"'"' "$L" "$T_DIR"' 'echo $$ > "$T_DIR/session"; sleep 5; echo up > "$T_DIR/up"; sleep 120' > "$T/session.sh"; chmod +x "$T/session.sh"
+  for how in limit signal; do
+    rm -f "$T/slow" "$T/quick" "$T/up"; sleep 300 & local other=$!
+    T_DIR=$T L=$L WT=$S/wt/_int LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: LBO_POLL_S=$([ $how = limit ] && echo 7 || echo 60) LBO_TIMEOUT_S=7 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 & pid=$!
+    soon "$T/slow"; soon "$T/quick"; same "yes yes" "$(lives "$(cat "$T/slow")") $(lives "$(cat "$T/quick")")" "both run ($how)"
+    soon "$T/up"; [ $how = limit ] || kill -TERM $pid; wait $pid 2>/dev/null || true
+    n="$(lives "$(cat "$T/session")") $(lives "$(cat "$T/slow")") $(lives "$(cat "$T/quick")")"; kill -9 "$(cat "$T/slow")" "$(cat "$T/quick")" 2>/dev/null || true
+    same "no no no" "$n" "the session and what left it, after a stop by $how"
+    same yes "$(lives $other)" "another program"; kill $other; wait $other 2>/dev/null || true; gone_from "$S/logs/loop-session"
+  done
+  # the driver is killed, and the turn that watched the session too
+  printf '%s\n' '#!/bin/bash' 'echo $$ > "$T_DIR/session"; exec sleep 120' > "$T/session.sh"; rm -f "$T/session"
+  T_DIR=$T LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 & pid=$!
+  soon "$T/session"; soon "$S/logs/loop-session"; turn=$(ps -o ppid= -p "$(cat "$T/session")" | tr -d ' '); kill -9 $pid "$turn"; wait $pid 2>/dev/null || true
+  same yes "$(lives "$(cat "$T/session")")" "the session goes on"; checks=$((checks + 1))
+  if LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1; then fail "a second loop started beside the session"; fi; says "End it first: kill $(cat "$T/session")"
+  kill "$(cat "$T/session")"; for n in $(seq 50); do [ "$(lives "$(cat "$T/session")")" = no ] && break; sleep 0.1; done
+  LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true; no_says "End it first"
+}
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
   proving; ok exec x "$CHECK"; local -x LBO_LOOP_SESSION=1 LBO_OWNER_PID=$gone_one LBO_OWNER_NS; LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null) || true; no "has ended" land ff; no "has ended" flow
