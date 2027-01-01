@@ -5,6 +5,7 @@ mod dash;
 mod help;
 mod doctor;
 mod doctor_links;
+mod drive;
 mod init;
 mod path;
 mod roles;
@@ -30,6 +31,9 @@ mod brief;
 mod gate;
 
 use std::process::ExitCode;
+
+/// lbo-loop (scripts/loop.sh).
+pub use drive::run as drive;
 
 use crate::Failure;
 use crate::context::Ctx;
@@ -99,9 +103,4 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
             Ok(ExitCode::from(2))
         }
     }
-}
-
-/// lbo-loop (scripts/loop.sh).
-pub fn drive(_ctx: &Ctx, _args: &[String], _out: &mut Out) -> Result<ExitCode, Failure> {
-    Err(Failure::new(2, "lbo-loop is not in this program yet"))
 }
