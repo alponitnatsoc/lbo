@@ -80,6 +80,12 @@ jobs:
       - name: Unattended loop driver
         if: steps.scope.outputs.full != 'false'
         run: tests/driver.sh
+      - name: What an unattended loop needs (checks in a sandbox, landings by the driver)
+        if: steps.scope.outputs.full != 'false'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 || true
+          tests/overnight.sh
       - name: Installation, onboarding and terminal commands
         if: steps.scope.outputs.full != 'false'
         run: |

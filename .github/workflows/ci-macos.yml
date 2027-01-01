@@ -49,6 +49,8 @@ jobs:
         run: tests/controller.sh
       - name: Unattended loop driver
         run: tests/driver.sh
+      - name: What an unattended loop needs (checks in a sandbox, landings by the driver)
+        run: tests/overnight.sh
       - name: Installation, onboarding and terminal commands
         run: |
           tests/config-upgrade.sh

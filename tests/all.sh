@@ -98,6 +98,7 @@ at_once controller tests/controller.sh; at_once driver tests/driver.sh
 at_once onboarding tests/onboarding.sh; at_once runtime tests/runtime.sh
 at_once config-upgrade tests/config-upgrade.sh; at_once terminal tests/terminal.sh
 rc=0; for p in $pids; do wait "$p" || rc=1; done
+one overnight tests/overnight.sh || rc=1
 one state tests/state.sh || rc=1   # run alone to avoid contending with the other checks
 [ "$rc" = 0 ] || exit 1
 
