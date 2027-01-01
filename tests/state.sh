@@ -1676,17 +1676,17 @@ t_relay_cut_off() {   # a limit in the middle of three tasks: the other runtime 
   relay_up; cat > "$R/do.1" <<'X'
 w=$("$L" wt A); "$L" start A; echo half > "$w/a"
 w=$("$L" wt B); "$L" start B; echo done > "$w/b"; git -C "$w" add b; GIT_COMMITTER_DATE="@$(($(cat "$R/clock") + 1)) +0000" git -C "$w" commit -qm "B work"
-read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; exit 1
+read -r _ b c d < "$R/codex.usage"; echo "100 $b $c $d" > "$R/codex.usage"; exit 1
 X
   cat > "$R/do.2" <<'X'
 "$L" recover > "$R/again"; cp "$(dirname "$("$L" wt A)")/../board.json" "$R/seen"; "$L" start A; "$L" finish A DONE 3; "$L" loop "done" finished
 X
-  edit board.json '.tasks[2].status = "DONE"'; relay claude codex 5 0; ran "claude codex"
-  says "loop: claude works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: codex works now (claude: 100% of its usage window is used)"
-  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "codex"'
+  edit board.json '.tasks[2].status = "DONE"'; relay codex claude 5 0; ran "codex claude"
+  says "loop: codex works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: claude works now (codex: 100% of its usage window is used)"
+  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "claude"'
   is "$R/seen" '.tasks[0].handoff | .files == ["a"] and (.next | test("uncommitted"))'; is "$R/seen" '.tasks[1].handoff.done[0] | test("B work")'
-  same half "$(cat "$S/wt/A/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
-  is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 3'   # what Claude did stays on its account
+  same half "$(cat "$S/wt/_int/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
+  is "$LBO_HOME/accounts/claude-0.json" '.ledger_pct == 3'   # what Codex did stays on its account
 }
 t_relay_both_used() {   # both used up: one wait until the first reset, right by the clock also when the Mac slept
   relay_up; use claude 100 10800; use codex 95 3600; relay claude codex 5 0; ran codex; began 1 3660
@@ -1855,7 +1855,7 @@ t_followup_claude_guard() {   # proves 3.1, 3.2 and 3.3: a Claude loop session r
   done
   is "$T/settings.json" "[.permissions.deny[] | select(endswith(\".env/**)\") or endswith(\".json/**)\"))] == []"
   is "$T/settings.json" "(.permissions.deny | index(\"Read(**/.env)\") != null) and ([.permissions.deny[], .sandbox.filesystem.denyRead[] | select(contains(\".env.example\"))] == [])"
-  is "$T/settings.json" ".sandbox.filesystem.allowRead == [\"$ROOT/.env.example\"]"
+  is "$T/settings.json" ".sandbox.filesystem.allowRead == [\"$ROOT\", \"$ROOT/.env.example\", \"$S/wt/_int/.env.example\", \"$S/full/.env.example\", \"$S/try/.env.example\", \"$S/build-*/.env.example\"]"
   is "$T/settings.json" "(.permissions.deny | index(\"Read(/$ROOT/private/**)\") != null) and (.permissions.deny | index(\"Bash(curl:*)\") != null)"
   is "$T/settings.json" '(has("hooks") or has("env") or (.permissions | has("allow"))) | not'
   is "$T/settings.json" "(.sandbox.filesystem.allowWrite | index(\"$LBO_HOME\") != null) and (.sandbox.filesystem.allowWrite | index(\"$(git rev-parse --path-format=absolute --git-common-dir)\") != null)"

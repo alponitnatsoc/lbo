@@ -14,7 +14,7 @@ git commit -qm base --allow-empty
 S=$("$L" path)
 "$L" backlog import '{"land":"ff","has_users":false,"items":[
  {"id":"A","title":"write one file","size":"S","writes":["src"],"checks":["test -s src"],"accept":[{"text":"has content","proof":"test -s src","control":"none"}]},
- {"id":"B","title":"check two","size":"S","data_risk":"none","writes":["src"],"checks":["test -s src","grep -q two src && test ! -e batch-fault"],"accept":[{"text":"owner checked the result","proof":"person","control":"none"}]},
+ {"id":"B","title":"check two","kind":"refactor","size":"S","data_risk":"none","writes":["src"],"checks":["test -s src","grep -q two src && test ! -e batch-fault"],"accept":[{"text":"owner checked the result","proof":"person","control":"none"}]},
  {"id":"C","title":"requires B","deps":["B"],"writes":["src"],"checks":["test -s src"]}]}'
 implement() {
   "$L" next "$1"
@@ -140,7 +140,7 @@ begin A src later; work src one; "$L" flow; "$L" batch; state_is '.items[0].stat
 begin B two later; work two one; "$L" flow; "$L" batch; state_is '.items[1].status=="DONE"'
 
 # Halted while a check runs: nothing lands after that.
-project halted '{"land":"ff","items":[{"id":"A","title":"a","writes":["src"],"checks":["touch \"$T/runs\"; while [ -d \"$T\" ] && [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
+project halted '{"land":"ff","items":[{"id":"A","title":"a","kind":"refactor","writes":["src"],"checks":["touch \"$T/runs\"; while [ -d \"$T\" ] && [ ! -e \"$T/go\" ]; do sleep 0.1; done"]}]}'
 export T; begin A src; work src one; "$L" flow > "$T/halted.log" 2>&1 & flow=$!
 for _ in $(seq 100); do [ ! -e "$T/runs" ] || break; sleep 0.1; done
 "$L" loop halt "person says stop"; touch "$T/go"; wait $flow
