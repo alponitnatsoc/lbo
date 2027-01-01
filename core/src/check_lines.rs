@@ -1,6 +1,5 @@
 //! What `scripts/checks.jq` does: one line for each listed check, with the command that `exec` records for it. The
 //! arguments of a listed "lbo.sh exec ..." are read without running a shell.
-#![allow(dead_code)] // until the port is complete
 
 use serde::Serialize;
 use serde_json::Value;

@@ -1,6 +1,5 @@
 //! scripts/config.sh: the user's settings over the installed defaults (the merge is `model::read_config`), and the
 //! lock on the generated role files, which belong to the user's home even when project state has its own LBO_HOME.
-#![allow(dead_code)] // until the port is complete
 
 use std::fs::{File, OpenOptions};
 use std::io;

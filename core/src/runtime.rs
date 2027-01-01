@@ -1,5 +1,4 @@
 //! Provider diagnostics (`runtime.sh`): only the CLI's own authentication status, never a model or credential files.
-#![allow(dead_code)] // lbo-loop is not ported yet
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -20,22 +19,6 @@ pub enum Auth {
     Missing,
     LoggedOut,
     ProbeFailed,
-}
-
-impl Auth {
-    /// The word the shell used for it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Auth::Subscription => "subscription",
-            Auth::ManagedSubscription => "managed-subscription",
-            Auth::ApiKey => "api-key",
-            Auth::Gateway => "gateway",
-            Auth::AuthenticatedUnknown => "authenticated-unknown",
-            Auth::Missing => "missing",
-            Auth::LoggedOut => "logged-out",
-            Auth::ProbeFailed => "probe-failed",
-        }
-    }
 }
 
 /// Runs a provider CLI with a deadline, in a process group of its own (`runtime_probe`, `runtime_within`). The CLI, and

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::context::{Ctx, Project};
+use crate::landing::Repo;
 use crate::look::{Look, look};
 use crate::out::Out;
 use crate::time::Seconds;
@@ -19,9 +20,9 @@ use crate::{Failure, front, process, sys};
 
 const SIGNALS: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
-/// TO WIRE (landing part): `waiting_checks | grep -c .`, the deferred checks that have not passed yet.
-fn waiting_count(_project: &Project) -> usize {
-    0
+/// `waiting_checks | grep -c .`: the deferred checks that have not passed yet.
+fn waiting_count(ctx: &Ctx, project: &Project) -> usize {
+    Repo::new(ctx, project).map_or(0, |repo| repo.waiting_checks().len())
 }
 
 pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
@@ -216,7 +217,7 @@ fn draw(ctx: &Ctx, project: &Project, once: bool) -> Result<String, Failure> {
         let count = |status: &str| items.iter().filter(|item| item.get("status").and_then(Value::as_str) == Some(status)).count();
         lines.push(format!("backlog   {} pending · {} done · {} partial · {} parked", count("PENDING"), count("DONE"), count("PARTIAL"), count("PARKED")));
     }
-    let waiting = waiting_count(project);
+    let waiting = waiting_count(ctx, project);
     if waiting != 0 {
         lines.push(format!("{yellow}deferred: {waiting}{off}  checks have not passed yet  (lbo deferred)"));
     }

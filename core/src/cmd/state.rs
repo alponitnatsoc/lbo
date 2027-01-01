@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use super::pending;
 use crate::context::{Ctx, Project};
+use crate::landing::Repo;
 use crate::model::{self, text};
 use crate::out::Out;
 use crate::{Failure, front, lock, orphans, owner, roles};
@@ -17,6 +17,13 @@ fn core(ctx: &Ctx, project: &Project, command: &str, options: &[(&str, &str)], w
     let result = front::internal(ctx, project, command, options, words, &mut said);
     out.text(&said);
     result
+}
+
+/// The lines of `show_waiting`: the deferred checks that have not passed yet.
+fn waiting(ctx: &Ctx, project: &Project) -> Result<String, Failure> {
+    let mut said = Out::collect();
+    Repo::new(ctx, project)?.show_waiting(&mut said);
+    Ok(said.take())
 }
 
 /// A field of the board as text; empty when it is missing (`jq -r '... // empty'`).
@@ -47,16 +54,18 @@ pub fn status(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
             String::new()
         }
     };
-    if !lock::busy(&ctx.home) {
-        lines.push_str(&pending::landed_note(ctx, &project, &id)?);
+    if !lock::busy(&ctx.home)
+        && let Some(note) = Repo::new(ctx, &project)?.landed_note(&id)
+    {
+        lines.push_str(&format!("{note}\n"));
     }
-    lines.push_str(&pending::show_waiting(ctx, &project)?);
+    lines.push_str(&waiting(ctx, &project)?);
     core(ctx, &project, "status", &[("orphans", &lines)], &[], out)
 }
 
 pub fn report(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
     let project = looked_at(ctx)?;
-    out.text(pending::show_waiting(ctx, &project)?);
+    out.raw(waiting(ctx, &project)?);
     core(ctx, &project, "report", &[], &[], out)
 }
 
@@ -94,7 +103,7 @@ pub fn finish(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let tiers = roles::tiers(&config)?;
     let code = core(ctx, &project, "finish", &[("tiers", &tiers)], args, out)?;
     if full {
-        pending::reconcile_checks(ctx, &project)?;
+        Repo::new(ctx, &project)?.reconcile_checks(out);
     }
     Ok(code)
 }
@@ -111,7 +120,11 @@ pub fn change(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Resul
     let project = ctx.project()?;
     let id = board_field(&project, "/feature/id")?;
     let first = args.first().map_or("", String::as_str);
-    let failed = if (command, first) == ("feature", "defer") && !id.is_empty() { pending::failed_now(ctx, &project)? } else { String::new() };
+    let failed = if (command, first) == ("feature", "defer") && !id.is_empty() {
+        serde_json::to_string(&Repo::new(ctx, &project)?.failed_now()).unwrap_or_default()
+    } else {
+        String::new()
+    };
     if (command, first) == ("backlog", "record-batch") {
         return Err(Failure::new(1, "run lbo.sh batch to verify deferred checks"));
     }
@@ -132,7 +145,10 @@ pub fn run_loop(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, F
     }
     let first = args.first().map_or("", String::as_str);
     let mut options = match first {
-        "done" | "begin" => pending::left_checks(ctx, &project)?,
+        "done" | "begin" => match Repo::new(ctx, &project)?.left_checks() {
+            Some((not_passed, not_run)) => vec![("not-passed", not_passed), ("not-run", not_run)],
+            None => Vec::new(),
+        },
         "mode" if owner::unattended(&project.state).is_none() => vec![("attended", "yes".to_string())],
         _ => Vec::new(),
     };
@@ -142,7 +158,7 @@ pub fn run_loop(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, F
     let options: Vec<(&str, &str)> = options.iter().map(|(name, value)| (*name, value.as_str())).collect();
     let code = core(ctx, &project, "loop", &options, args, out)?;
     if first == "done" {
-        out.text(pending::show_waiting(ctx, &project)?);
+        out.raw(waiting(ctx, &project)?);
     }
     Ok(code)
 }
@@ -185,7 +201,7 @@ pub fn decide(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let project = ctx.project()?;
     let id = board_field(&project, "/feature/id")?;
     if words.first().is_some_and(|word| *word == format!("{id}-checks")) && approves(words.get(2).map_or("", String::as_str)) {
-        let failed: Vec<String> = model::parse(pending::failed_now(ctx, &project)?.as_bytes(), "the failed checks")?;
+        let failed = Repo::new(ctx, &project)?.failed_now();
         if check.is_empty() && let [only] = failed.as_slice() {
             check = only.clone();
         }

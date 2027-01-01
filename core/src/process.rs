@@ -1,5 +1,4 @@
 //! Starting other programs (git, claude, codex, graphify, bash, ps), and whether a process still runs.
-#![allow(dead_code)] // until the port is complete
 
 use std::ffi::OsStr;
 use std::io::Read;

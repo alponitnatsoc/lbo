@@ -1,5 +1,4 @@
 //! The role definitions: the one source of the generated agent files and of the briefs.
-#![allow(dead_code)] // until the port is complete
 
 use serde_json::Value;
 
@@ -46,7 +45,6 @@ pub enum Field {
     Tier,
     Effort,
     Turns,
-    Run,
 }
 
 /// jq's `-r`: a string as it is, anything else as JSON.
@@ -79,7 +77,6 @@ pub fn role_field(config: &Value, role: &str, field: Field) -> Result<String, Fa
         Field::Tier => ("tier", default.tier.to_string()),
         Field::Effort => ("effort", default.effort.to_string()),
         Field::Turns => ("turns", default.turns.to_string()),
-        Field::Run => ("run", default.run.to_string()),
     };
     let mut found = given(member(own, key)?);
     if found.is_none() && matches!(field, Field::Turns) {

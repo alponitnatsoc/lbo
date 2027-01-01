@@ -6,9 +6,9 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use super::doctor_links as links;
 use super::graph::{self, GraphState};
-use crate::context::{Ctx, Project};
+use crate::context::{Ctx, Project, glob};
+use crate::landing::Repo;
 use crate::out::Out;
 use crate::survey::{self, raw};
 use crate::{Failure, git, lock, process};
@@ -135,19 +135,17 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     let id = raw(field("feature", "id"));
     let id = if id.is_empty() { "none" } else { &id };
     out.say(format!("feature: {id} loop={} gate={}", raw(field("loop", "status")), raw(field("feature", "gate"))));
+    let repo = Repo::new(ctx, &project)?;
     if !lock::busy(&ctx.home)
-        && let Some(id) = field("feature", "id").and_then(Value::as_str).filter(|id| !id.is_empty())
-        && let Some(note) = links::landed_note(&project, id)
+        && let Some(note) = repo.landed_note(&repo.fid)
     {
         out.say(note);
     }
     kept_worktrees(state, out);
     let backlog = fs::read(state.join("backlog.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let items = backlog.as_ref().and_then(|b| b.get("items")).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    undone_landings(&project, items, out);
-    if let Some(note) = links::agent_note(&project) {
-        out.say(note);
-    }
+    undone_landings(&repo, items, out);
+    repo.agent_note(out);
     open_items(items, out);
     if !found.warn.is_empty() {
         out.say(format!("warnings:{}", found.warn));
@@ -164,11 +162,8 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
 }
 
 fn kept_worktrees(state: &Path, out: &mut Out) {
-    let mut kept: Vec<_> = fs::read_dir(state.join("kept")).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-    kept.sort();
-    for folder in kept {
-        let hidden = folder.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
-        if !hidden && folder.is_dir() {
+    for folder in glob(&state.join("kept")) {
+        if folder.is_dir() {
             let folder = folder.display();
             out.say(format!("kept worktree: {folder}   (when nothing in it is needed: git worktree remove --force '{folder}')"));
         }
@@ -176,8 +171,8 @@ fn kept_worktrees(state: &Path, out: &mut Out) {
 }
 
 /// Requirements that are DONE while their landing is no longer on its branch.
-fn undone_landings(project: &Project, items: &[Value], out: &mut Out) {
-    let root = &project.root;
+fn undone_landings(repo: &Repo, items: &[Value], out: &mut Out) {
+    let root = &repo.root;
     for item in items {
         if !matches!(item.get("status").and_then(Value::as_str), Some("DONE" | "PARTIAL")) {
             continue;
@@ -189,11 +184,11 @@ fn undone_landings(project: &Project, items: &[Value], out: &mut Out) {
         if id.is_empty() || !git::ok(root, &["rev-parse", "-q", "--verify", &branch]) || !git::ok(root, &["cat-file", "-e", after]) {
             continue;
         }
-        let undone = links::undo_commit(project, before, after, &branch);
+        let undone = Some(repo.undo_commit(before, after, &branch)).filter(|commit| !commit.is_empty());
         if undone.is_none() && git::ok(root, &["merge-base", "--is-ancestor", after, &branch]) {
             continue;
         }
-        if !links::traces(project, before, after, undone.as_deref().unwrap_or(before), &branch) {
+        if !repo.traces(before, after, undone.as_deref().unwrap_or(before), &branch) {
             out.say(format!("UNFINISHED: nothing of {id} is left on {name}, but it is DONE. If it was rolled back: lbo.sh rollback {id}"));
         } else if let Some(undone) = undone {
             let short = git::read(root, &["rev-parse", "--short", &undone]).unwrap_or_default();

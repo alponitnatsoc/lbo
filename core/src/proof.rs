@@ -2,7 +2,6 @@
 //!
 //! `exec` records the content that a check ran on, as a git tree. So a commit that only records work, a merge that changes
 //! nothing and a squash all keep the proof, and only a change of content asks for the check again.
-#![allow(dead_code)] // until the port is complete
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -15,9 +14,9 @@ use serde_json::{Value, json};
 
 use crate::check_lines::{self, Check};
 use crate::context::Ctx;
-use crate::landing::{LandingState, Repo, array, fed, field, in_paths, nul_list, nul_names, plain, stdout_of, strings};
+use crate::landing::{LandingState, Repo, array, fed, field, in_paths, plain, stdout_of, strings};
 use crate::out::Out;
-use crate::{Failure, cmd, front, git};
+use crate::{Failure, cmd, content, front, git};
 
 /// Runs of the same check, in the record of `exec`.
 #[derive(Clone)]
@@ -129,21 +128,12 @@ impl Repo<'_> {
     // ---- what a requirement may write --------------------------------------------------------------
 
     pub fn docs_paths(&self) -> Vec<String> {
-        match self.backlog().as_ref().and_then(|backlog| backlog.get("docs")) {
-            None | Some(Value::Null | Value::Bool(false)) => Vec::new(),
-            Some(Value::Array(paths)) => paths.iter().map(plain).collect(),
-            Some(path) => vec![plain(path)],
-        }
+        self.backlog().as_ref().map(content::docs_paths).unwrap_or_default()
     }
 
     /// Of the whole requirement.
     pub fn writes_of(&self) -> Vec<String> {
-        let board = self.board();
-        let own = strings(board.get("feature").unwrap_or(&Value::Null), "writes");
-        if !own.is_empty() {
-            return own;
-        }
-        array(&board, "tasks").iter().flat_map(|task| strings(task, "writes")).collect()
+        content::writes_of(&self.board())
     }
 
     fn base(&self) -> String {
@@ -169,81 +159,16 @@ impl Repo<'_> {
         serde_json::Deserializer::from_slice(&text).into_iter::<Value>().collect::<Result<_, _>>().ok()
     }
 
-    /// The last decision `<feature>-<kind>`.
-    fn last_decision(&self, kind: &str) -> Option<Value> {
-        let id = format!("{}-{kind}", self.fid);
-        self.decisions()?.into_iter().rev().find(|decision| field(decision, "id") == id)
-    }
-
-    /// Who said yes to testdiff, files or checks, for a message.
-    pub fn yes_by(&self, kind: &str) -> String {
-        if !self.state.join("decisions.jsonl").exists() {
-            return String::new();
-        }
-        let last = self.last_decision(kind).unwrap_or(Value::Null);
-        if field(&last, "by") == "person" {
-            return "by the person".to_string();
-        }
-        let by = last.get("by").filter(|by| truthy(Some(by))).map_or("an agent".to_string(), plain);
-        format!("in the person's name by {by}: {}", plain(last.get("why").unwrap_or(&Value::Null)))
-    }
-
-    /// The tip of the integration branch when the last decision `<feature>-<kind>` said APPROVE.
-    pub fn approved(&self, kind: &str) -> Option<String> {
-        let last = self.last_decision(kind)?;
-        let yes = is_approve(field(&last, "decision")) && field(&last, "limit") == "none";
-        Some(field(&last, "tip").to_string()).filter(|tip| yes && !tip.is_empty())
-    }
-
     // ---- content -----------------------------------------------------------------------------------
 
-    /// The git tree of what a check in this folder tests: the commit, unsaved changes, and new files that may be
-    /// committed. Empty when git cannot tell.
+    /// The git tree of what a check in this folder tests (`content::content`).
     pub fn content(&self, folder: &Path) -> String {
-        let Some(top) = git::read(folder, &["rev-parse", "--show-toplevel"]) else { return String::new() };
-        let top = Path::new(&top);
-        let mut patterns = self.writes_of();
-        patterns.extend(self.docs_paths());
-        let mut list = git::command(top, &["ls-files", "-z", "--others", "--exclude-standard"]);
-        let untracked = list.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map(|answer| answer.stdout).unwrap_or_default();
-        let new: Vec<Vec<u8>> = nul_names(&untracked).into_iter().filter(|file| in_paths(&String::from_utf8_lossy(file), &patterns)).collect();
-        let Some(changed) = git::read(top, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"]) else { return String::new() };
-        if new.is_empty() && changed.is_empty() {
-            return git::read(top, &["rev-parse", "-q", "--verify", "HEAD^{tree}"]).unwrap_or_default();
-        }
-        // never the real index
-        let index = self.state.join(format!("logs/.index.{}", std::process::id()));
-        if let Some(own) = git::read(top, &["rev-parse", "--path-format=absolute", "--git-path", "index"]) {
-            let _ = fs::copy(own, &index);
-        }
-        let with_index = |args: &[&str]| {
-            let mut command = git::command(top, args);
-            command.env("GIT_INDEX_FILE", &index).stderr(Stdio::null());
-            command
-        };
-        // When git cannot save the files (a sandbox keeps .git read-only), the index still has the old content: print
-        // nothing then.
-        let added = with_index(&["add", "-u"]).stdin(Stdio::null()).status().is_ok_and(|status| status.success())
-            && (new.is_empty() || {
-                let mut add = with_index(&["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"]);
-                fed(&mut add, &nul_list(&new), true).is_some_and(|answer| answer.status.success())
-            });
-        let tree = if added { stdout_of(&mut with_index(&["write-tree"])) } else { String::new() };
-        let _ = fs::remove_file(&index);
-        tree
+        content::content(&self.project(), folder)
     }
 
     /// The files in the allowed paths that are changed or new in a folder and not committed.
     pub fn loose(&self, folder: &Path) -> Vec<String> {
-        let Some(top) = git::read(folder, &["rev-parse", "--show-toplevel"]) else { return Vec::new() };
-        let top = Path::new(&top);
-        let mut patterns = self.writes_of();
-        patterns.extend(self.docs_paths());
-        let changed = ["--no-optional-locks", "diff", "--name-only", "--no-renames", "--ignore-submodules=untracked", "-z", "HEAD"];
-        let changed = stdout_of(&mut git::command(top, &changed));
-        let new = stdout_of(&mut git::command(top, &["ls-files", "-z", "--others", "--exclude-standard"]));
-        let files = changed.split('\0').chain(new.split('\0')).filter(|file| !file.is_empty() && in_paths(file, &patterns));
-        files.map(|file| file.replace('\n', "?")).collect()
+        content::loose(&self.project(), folder).iter().map(|file| file.to_string_lossy().into_owned()).collect()
     }
 
     /// Did a listed check make or change the file? What another command left, such as a generator, must be committed.

@@ -1,6 +1,5 @@
 //! What the front end knows before a command runs: the state home, the skill folder, and for a command in a
 //! repository its checkout and state folder (`ensure_home`, `root`, `project_path`, `state`, ... of lbo.sh).
-#![allow(dead_code)] // until the port is complete
 
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -234,6 +233,14 @@ fn by_characters() -> bool {
 }
 
 /// The first number `cksum` prints for these bytes (POSIX CRC).
+/// What `"$folder"/*` names: no hidden files, in the shell's order. Empty when there is no such folder.
+pub fn glob(folder: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names: Vec<_> = entries.map(|entry| entry.file_name()).filter(|name| !name.as_encoded_bytes().starts_with(b".")).collect();
+    names.sort_by(|a, b| crate::sys::collate(a, b));
+    names.into_iter().map(|name| folder.join(name)).collect()
+}
+
 pub fn cksum(bytes: &[u8]) -> u32 {
     let mut length = bytes.len() as u64;
     let mut tail = Vec::new();

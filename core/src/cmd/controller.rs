@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
+use super::worktrees::leftovers;
 use crate::check_lines::Check;
 use crate::context::Ctx;
 use crate::landing::{Repo, array, branch_in, field, plain, shown};
@@ -103,36 +104,6 @@ fn check_checkout(repo: &Repo, folder: &Path, tip: &str, branch: &str) -> Result
         return Ok(());
     }
     die(format!("check content changed or is uncommitted in {}; inspect it before retrying", folder.display()))
-}
-
-/// `batch` or `verify`: the disposable checkout that a failed run kept. With commits that no branch has, it moves to
-/// kept/. `clean` calls this too.
-pub fn leftovers(repo: &Repo, kind: &str, out: &mut Out) {
-    let start = format!("build-{kind}.");
-    let entries = fs::read_dir(&repo.state).into_iter().flatten().flatten();
-    let named = entries.filter(|entry| entry.file_name().to_string_lossy().starts_with(&start));
-    let mut folders: Vec<PathBuf> = named.map(|entry| entry.path()).filter(|folder| folder.is_dir()).collect();
-    folders.sort();
-    for folder in folders {
-        if !folder.join(".git").exists() {
-            let _ = fs::remove_dir(&folder);
-            continue;
-        }
-        let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let saved = repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).is_some_and(|found| !found.is_empty());
-        let gone = if saved {
-            let removed = shown(&mut repo.git(&["worktree", "remove", "--force", &folder.to_string_lossy()])).is_ok();
-            if removed {
-                out.say(format!("removed the old checkout {}", folder.display()));
-            }
-            removed
-        } else {
-            repo.set_aside(&folder, out)
-        };
-        if !gone {
-            eprintln!("cannot remove the old checkout {}", folder.display());
-        }
-    }
 }
 
 /// `mktemp -d "<state>/build-<kind>.XXXXXX"` with a checkout of `commit` in it.

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::context::glob;
 use crate::folders::Folders;
 use crate::model;
 use crate::process::is_gone;
@@ -51,12 +52,8 @@ pub fn running(folders: &Folders, now: Seconds) -> Vec<Check> {
 
 /// Every record in this logs folder, also of a check that has ended, which is shown once: its record is deleted.
 pub fn recorded(logs: &Path, now: Seconds) -> Vec<Check> {
-    let Ok(entries) = fs::read_dir(logs) else { return Vec::new() };
-    let mut paths: Vec<PathBuf> =
-        entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "run")).collect();
-    paths.sort();
     let mut checks = Vec::new();
-    for path in paths {
+    for path in glob(logs).into_iter().filter(|path| path.extension().is_some_and(|e| e == "run")) {
         // An unreadable record may be one that is being written at this moment: leave it alone.
         let Ok(record) = model::read::<Record>(&path) else { continue };
         let alive = !is_gone(&record.pid.to_string());

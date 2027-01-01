@@ -2,7 +2,6 @@
 //! What std already does safely is not here: a new process group (`CommandExt::process_group(0)`), advisory file
 //! locks (`File::lock`, `lock_shared`, `try_lock`: flock, as the shell's perl used them).
 #![allow(unsafe_code)]
-#![allow(dead_code)] // until the port is complete
 
 use std::time::Duration;
 use std::ffi::CString;
@@ -13,7 +12,6 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-#[allow(unused_imports)]
 pub use libc::{SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM};
 
 fn checked(answer: libc::c_int) -> io::Result<()> {
@@ -139,6 +137,19 @@ pub fn terminal_size() -> Option<(u16, u16)> {
     Some((size.ws_row, size.ws_col))
 }
 
+/// The order in which the shell lists the names of a `*`: the locale's collation.
+pub fn collate(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> std::cmp::Ordering {
+    static LOCALE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: only the collation changes, once; nothing else here reads or writes the locale.
+    LOCALE.call_once(|| unsafe {
+        libc::setlocale(libc::LC_COLLATE, c"".as_ptr());
+    });
+    let (Ok(first), Ok(second)) = (CString::new(a.as_encoded_bytes()), CString::new(b.as_encoded_bytes())) else { return a.cmp(b) };
+    // SAFETY: both are live, terminated strings that strcoll only reads.
+    let order = unsafe { libc::strcoll(first.as_ptr(), second.as_ptr()) };
+    order.cmp(&0).then_with(|| a.cmp(b))
+}
+
 /// A shell pattern as `case` reads it: `*` and `?` match `/` and a leading dot too; `\` takes the next character as it is.
 pub fn pattern_matches(pattern: &[u8], name: &[u8]) -> bool {
     let (Ok(pattern), Ok(name)) = (CString::new(pattern), CString::new(name)) else { return false };
@@ -231,11 +242,4 @@ pub fn calendar(seconds: i64, zone: Option<&str>) -> Option<Calendar> {
         second: tm.tm_sec as u32,
         offset: tm.tm_gmtoff,
     })
-}
-
-/// Whether a text matches a pattern of the shell, as in `case`: `*` matches `/` too.
-pub fn matches(pattern: &str, text: &str) -> bool {
-    let (Ok(pattern), Ok(text)) = (std::ffi::CString::new(pattern), std::ffi::CString::new(text)) else { return false };
-    // SAFETY: both are NUL-terminated strings that live through the call.
-    unsafe { libc::fnmatch(pattern.as_ptr(), text.as_ptr(), 0) == 0 }
 }

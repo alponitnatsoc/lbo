@@ -1,5 +1,4 @@
 //! What `setup` and an upgrade put in the user's home: the role agents, the skill links and the migrated settings.
-#![allow(dead_code)] // until the port is complete
 
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{ErrorKind, Write};

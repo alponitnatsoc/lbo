@@ -1,5 +1,4 @@
 //! Who owns running work, and whether a person is there (`owner_proc`, `owner_gone`, `is_unattended`, ... of lbo.sh).
-#![allow(dead_code)] // until the port is complete
 
 use std::fs;
 use std::io::IsTerminal;

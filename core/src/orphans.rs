@@ -1,6 +1,5 @@
 //! The `ORPHAN` lines of `recover --check`, which `status` and `dash` show: running tasks and steps whose session has
 //! ended, or that show no activity for `iteration_timeout_min`.
-#![allow(dead_code)] // until the port is complete
 
 use crate::context::{Ctx, Project};
 use crate::folders::Folders;

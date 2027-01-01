@@ -1,5 +1,4 @@
 //! Running git. A folder of `.` is the current one.
-#![allow(dead_code)] // until the port is complete
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};

@@ -3,12 +3,12 @@
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 
-use crate::context::Ctx;
+use crate::context::{Ctx, glob};
 use crate::landing::{Repo, array, branch_in, field, name_of, shown};
 use crate::out::Out;
 use crate::{Failure, as_typed, git, process};
@@ -34,14 +34,6 @@ fn to_stderr(command: &mut Command) -> &mut Command {
 fn unchanged(folder: &Path) -> bool {
     let mut status = git::command(folder, &["status", "--porcelain", "--untracked-files=no"]);
     status.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_or(true, |answer| answer.stdout.is_empty())
-}
-
-/// What `"$folder"/*` names: no hidden files, in order.
-fn entries(folder: &Path) -> Vec<PathBuf> {
-    let found = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut paths: Vec<PathBuf> = found.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".")).map(|entry| entry.path()).collect();
-    paths.sort();
-    paths
 }
 
 /// `lbo wt <task|_int>`: the worktree of a task, made when it is not there.
@@ -133,7 +125,7 @@ pub fn set_aside(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
 /// to kept/.
 pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
     let prefix = format!("build-{which}.");
-    for folder in entries(&repo.state).into_iter().filter(|folder| name_of(folder).starts_with(&prefix) && folder.is_dir()) {
+    for folder in glob(&repo.state).into_iter().filter(|folder| name_of(folder).starts_with(&prefix) && folder.is_dir()) {
         if !folder.join(".git").exists() {
             let _ = fs::remove_dir(&folder);
             continue;
@@ -194,7 +186,7 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     if !any {
         out.say("no worktree of this project to remove");
     }
-    for folder in entries(&repo.state.join("kept")).into_iter().filter(|folder| folder.is_dir()) {
+    for folder in glob(&repo.state.join("kept")).into_iter().filter(|folder| folder.is_dir()) {
         let path = folder.display();
         out.say(format!("not removed: {path} (work that is saved nowhere else; git worktree remove --force '{path}' deletes it)"));
     }

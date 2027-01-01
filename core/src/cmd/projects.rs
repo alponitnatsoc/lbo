@@ -1,11 +1,10 @@
 //! `lbo projects`: every project that lbo has state for, in a few words each.
 
-use std::fs;
 use std::process::ExitCode;
 
 use serde_json::Value;
 
-use crate::context::Ctx;
+use crate::context::{Ctx, glob};
 use crate::landing::{array, field, plain};
 use crate::out::Out;
 use crate::{Failure, model};
@@ -31,9 +30,7 @@ fn backlog_line(backlog: &Value) -> String {
 
 pub fn run(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     ctx.ensure_home()?;
-    let found = fs::read_dir(ctx.home.join("projects")).into_iter().flatten().flatten();
-    let mut folders: Vec<_> = found.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".")).map(|entry| entry.path()).collect();
-    folders.sort();
+    let folders = glob(&ctx.home.join("projects"));
     for folder in folders.iter().filter(|folder| folder.join("board.json").is_file()) {
         let root = read(&folder.join("repo.json")).map(|repo| plain(repo.get("root").unwrap_or(&Value::Null))).unwrap_or_default();
         let board = read(&folder.join("board.json")).map(|board| board_line(&board)).unwrap_or_default();

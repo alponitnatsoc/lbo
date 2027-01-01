@@ -1,6 +1,5 @@
 //! What a front-end command prints. It is written at once, so that it keeps its place among what subprocesses print,
 //! or collected when the view lays it out first. A reader that went away (`lbo status | head -1`) is not an error.
-#![allow(dead_code)] // until the port is complete
 
 use std::io::{IsTerminal, Write};
 

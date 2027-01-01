@@ -1,6 +1,5 @@
 //! The code graph: `lbo graph`, `lbo g` and `lbo graph-int`. graphify is used in code-only mode only: `graphify
 //! update` (AST, no model), its git hook (same code path), `graphify extract --code-only`, and read-only lookups.
-#![allow(dead_code)] // until the port is complete
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;

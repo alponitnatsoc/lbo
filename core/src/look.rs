@@ -1,5 +1,4 @@
 //! The terminal look: colour only on a terminal, and never with NO_COLOR. All empty otherwise.
-#![allow(dead_code)] // until the port is complete
 
 use std::io::IsTerminal;
 

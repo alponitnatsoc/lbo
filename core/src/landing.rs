@@ -1,7 +1,6 @@
 //! The checkout and its state (`$r`, `$s`, `$b`, `$fid` of lbo.sh): the clean_repo helpers, and how far git got when a
 //! landing or its undoing was stopped. The proof of what lands is in `proof.rs`, on the same `Repo`.
 //! By lbo.sh's rules: git holds the plan of a landing (the tag lbo/<id>) before the branch moves.
-#![allow(dead_code)] // until the port is complete
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -12,9 +11,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::context::{Ctx, Project};
+use crate::context::{Ctx, Project, glob};
 use crate::out::Out;
-use crate::{Failure, git, lock, model, process, sys};
+use crate::{Failure, content, git, model, process, sys};
 
 /// In any folder, but only these whole names in these capitals: an app may have `agents/`, `Claude.swift` or `docs/agents.md`.
 const AGENT_NAMES: [&str; 10] =
@@ -33,7 +32,7 @@ pub fn not_agent_files() -> Vec<String> {
 
 /// `in_paths`: does the file match one of the patterns, as in a `case` of the shell?
 pub fn in_paths(file: &str, patterns: &[String]) -> bool {
-    patterns.iter().flat_map(|pattern| pattern.split('\n')).any(|pattern| sys::matches(pattern, file))
+    patterns.iter().any(|patterns| content::in_paths(file.as_bytes(), patterns))
 }
 
 /// For tests of stopped commands: end here as `kill -9` would (`stop_at`).
@@ -256,7 +255,7 @@ impl<'a> Repo<'a> {
         all.extend(in_git("untracked", &["--others", "--exclude-standard"]));
         all.extend(in_git("ignored", &["--others", "--ignored", "--exclude-standard", "--directory"]));
         let hooks = self.text(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
-        for hook in folders_in(Path::new(&hooks)) {
+        for hook in glob(Path::new(&hooks)) {
             if fs::read(&hook).is_ok_and(|text| text.windows(8).any(|window| window == b"graphify")) {
                 all.push(format!("graphify hook {}", name_of(&hook)));
             }
@@ -510,11 +509,6 @@ impl<'a> Repo<'a> {
         }
     }
 
-    /// A living command holds the lock, so what looks unfinished may be under way.
-    pub fn busy(&self) -> bool {
-        lock::busy(&self.ctx.home)
-    }
-
     /// The integration commit that a squash landing had, from its tag.
     pub fn landed_tip(&self, id: &str) -> String {
         let body = self.text(&["for-each-ref", "--format=%(contents:body)", &format!("refs/tags/lbo/{id}")]);
@@ -535,7 +529,7 @@ impl<'a> Repo<'a> {
 
     /// The worktrees in the state folder, in the order of their names.
     pub fn worktrees(&self) -> Vec<PathBuf> {
-        folders_in(&self.state.join("wt"))
+        glob(&self.state.join("wt"))
     }
 
     /// Removes the worktrees and branches, but only what is certainly saved. Gives the integration branch when it has
@@ -616,10 +610,4 @@ pub fn name_of(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// What `"$folder"/*` names: no hidden files, in order.
-fn folders_in(folder: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut paths: Vec<PathBuf> = entries.filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".")).map(|entry| entry.path()).collect();
-    paths.sort();
-    paths
-}
+

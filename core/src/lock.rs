@@ -1,6 +1,5 @@
 //! The locks a front-end command holds until it ends (`lock` in lbo.sh, and the controller's own). The rules are in
 //! `store::take_lock`. A command that is killed leaves its link; the next one sees that its holder is gone.
-#![allow(dead_code)] // until the port is complete
 
 use std::fs;
 use std::path::{Path, PathBuf};

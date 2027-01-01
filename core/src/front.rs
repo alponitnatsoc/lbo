@@ -1,6 +1,5 @@
 //! What a person or agent calls: `lbo-core cli <path of lbo.sh> [command ...]` for lbo, and `drive <path of loop.sh>`
 //! for lbo-loop. The launchers add the first two words; core/PORTING.md has the conventions.
-#![allow(dead_code)] // until the port is complete
 
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
