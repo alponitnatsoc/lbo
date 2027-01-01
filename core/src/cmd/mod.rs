@@ -1,5 +1,6 @@
 //! The user-facing commands: one module each (or per group), one arm here.
 
+pub mod graph;
 mod path;
 
 use std::process::ExitCode;
@@ -12,6 +13,9 @@ use crate::out::Out;
 pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     match command {
         "path" => path::run(ctx, args, out),
+        "graph" => graph::run(ctx, args, out),
+        "g" => graph::lookup(ctx, args, out),
+        "graph-int" => graph::integration(ctx, args, out),
         "add" | "audit" | "resume" | "plan" | "run" => Err(Failure::new(1, format!(
             "'{command}' is for the agent, which does the work: type /lbo {command} in Claude Code, or $lbo {command} in Codex, inside this repository. In the terminal: lbo help"
         ))),
