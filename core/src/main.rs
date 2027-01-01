@@ -37,6 +37,7 @@ mod status;
 mod store;
 mod sys;
 mod time;
+mod view;
 mod work;
 
 use std::fmt::Display;
