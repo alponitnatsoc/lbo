@@ -1,7 +1,10 @@
 //! The user-facing commands: one module each (or per group), one arm here.
 
 pub mod graph;
+mod help;
 mod path;
+mod roles;
+pub mod setup;
 
 use std::process::ExitCode;
 
@@ -12,6 +15,13 @@ use crate::out::Out;
 /// `args` are the words after the command.
 pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     match command {
+        "" | "help" | "-h" | "--help" => help::help(ctx, args, out),
+        "ref" => help::reference(ctx, args, out),
+        "version" => help::version(ctx, args, out),
+        "setup" => setup::setup(ctx, args, out),
+        "check" => setup::check(ctx, args, out),
+        "_refresh-agents" => setup::refresh(ctx),
+        "roles" => roles::run(ctx, args, out),
         "path" => path::run(ctx, args, out),
         "graph" => graph::run(ctx, args, out),
         "g" => graph::lookup(ctx, args, out),

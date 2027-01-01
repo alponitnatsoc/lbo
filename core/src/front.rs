@@ -11,7 +11,7 @@ use crate::args::Args;
 use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::out::Out;
-use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner};
+use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, update};
 
 #[derive(Clone, Copy)]
 pub enum Program {
@@ -48,6 +48,18 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
     if matches!(command, "--version" | "-v") {
         out.say(format!("lbo {}", ctx.version()));
         return Ok(ExitCode::SUCCESS);
+    }
+    match command {
+        "" | "help" | "-h" | "--help" | "setup" => update::note(ctx),
+        // A person who starts work by hand gets the role files of this version first.
+        "init" | "next" | "flow" => {
+            let in_loop = std::env::var_os("LBO_LOOP_SESSION").is_some_and(|value| !value.is_empty());
+            if std::io::stdout().is_terminal() && !in_loop && owner::owner_proc().is_none()
+                && let Err(failure) = cmd::setup::refresh(ctx) {
+                let _ = complain(&failure);
+            }
+        }
+        _ => {}
     }
     // Inspection should not onboard an unrelated checkout, refresh caches, or settle a journal.
     if matches!(command, "status" | "report" | "dash") {

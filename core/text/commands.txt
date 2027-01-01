@@ -1,0 +1,101 @@
+# lbo.sh: helper for lbo (loop-budgeted orchestration).
+# All state lives in $LBO_HOME (default ~/.agent-orchestrator). Nothing is ever
+# written into the target repository's working tree.
+#
+#   lbo.sh setup [--settings] [--bin] [--config-baseline <file>]   install the skill links and role agents (safe to repeat)
+#                               --settings: state folder and status line in Claude Code's settings
+#                               --bin: the lbo and lbo-loop commands in ~/.local/bin (for a clone)
+#   lbo.sh help [command]       the commands, grouped; or one command's arguments
+#   lbo.sh version              the version you run, from where, and other copies on the PATH
+#                               --version prints only the version
+#   lbo.sh ref <name>           print one of the skill's reference files, or the draft format
+#   lbo.sh check                "ok", or what is missing or stale
+#   lbo.sh doctor [--providers]  check project and agent readiness, or only the providers
+#   lbo.sh init [--audit | --incremental] [--keep-agent-files | --review-agent-files]
+#                               prepare external state and choose how to adopt existing code
+#   lbo.sh path                 print this repo's state dir (created on first use)
+#   lbo.sh graph [status|update|hook]   the code graph: is it fresh, update it (code only), keep it fresh on commit
+#   lbo.sh g <graphify args>    look code up in the graph (def, callers, importers ...); refreshes a stale graph
+#   lbo.sh graph-int            build the integration-branch graph and report import cycles
+#   lbo.sh status               compact board and backlog summary
+#   lbo.sh dash [seconds] [--once]   live view: requirement, tasks, running checks, quota, questions waiting
+#   lbo.sh report               finished requirements side by side (quota, retries, stops)
+#   lbo.sh wt <task|_int>       create/print the external worktree for a task or the integration branch
+#   lbo.sh brief <id> [role] [--copy]   write a delegation brief, print its path
+#   lbo.sh next [id]            start the next requirement that can start, or the one named
+#   lbo.sh tasks <file|JSON|->  put task rows on the board; replaces unfinished ones
+#                               est_pct is filled in when missing
+#   lbo.sh tasks drop <id>      take an unfinished task off the board
+#   lbo.sh feature path <serial|parallel>   how the active requirement's tasks run
+#   lbo.sh feature baseline "<test>" ...    tests that failed before this requirement
+#   lbo.sh feature check "<command>"        one more check for the active requirement
+#   lbo.sh feature defer <n|check> "<why>"  let a slow check of it wait for the full run of the batch; defer none takes it back
+#   lbo.sh deferred             checks left for later that have not passed yet, and how to run them
+#   lbo.sh deferred drop <n> "<why>"        a check that can never pass again, only on the person's word
+#   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
+#   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
+#   lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]   record the task's outcome
+#   lbo.sh finish <id> <role> <status> [actual_pct]                        record a role step's outcome
+#   lbo.sh handoff <task> <file|JSON|->     store a stopped agent's handoff in its task
+#   lbo.sh loop <run|halt|done> ["note"]    set the loop's status; loop note "<text>" changes only the note
+#   lbo.sh loop wait [resume_at] [--rate-limit]   wait for the usage window; --rate-limit: a real limit came early
+#   lbo.sh loop mode <auto|interactive>; loop runtime [name]   how the board is worked, and by which runtime
+#   lbo.sh recover [--check]    put work whose session ended back on the board
+#                               PAUSED if it left commits, else READY
+#   lbo.sh stale [minutes]      running tasks and steps with no commit, file change or check past the limit
+#   lbo.sh watch                the checks running now: time so far, last output, tests passed and failed
+#   lbo.sh diffcheck <task|_int>   check that a parallel task's branch only changed its Allowed Write Paths
+#                               _int: for serial tasks and the whole requirement; an unknown branch is an error
+#   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch
+#                                       only files inside its Allowed Write Paths. --executable also does what chmod +x does
+#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed
+#                               of the last commit, a task, or all
+#   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
+#                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
+#                               called from outside the requirement's worktrees, it runs in the one in use or refuses
+#   lbo.sh flow [task]         prepare the next task or drive closing until judgment is needed
+#   lbo.sh verify              run outstanding checks in integration, stopping at the first failure
+#   lbo.sh batch               verify deferred checks once on a disposable copy of HEAD
+#   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
+#   lbo.sh close [file|JSON|-]  close the active requirement as DONE, or PARTIAL
+#                             archives its tasks and records the result; PARTIAL when an acceptance line is not proven
+#   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally, with a checkpoint to go back to
+#                             never pushes. Refuses while a task is open, a check has not passed on this content, or changed files or tests need a yes
+#   lbo.sh rollback <id> [--reset | --done]  undo a landed requirement locally
+#                             reverts its commits, or resets when nothing came after; --done only records that the person undid it
+#   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
+#   lbo.sh try --done           remove that folder
+#   lbo.sh set-aside <task>     land without the work of a DONE task; its branch is kept
+#                               under lbo-old/, so that it stops no landing
+#   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
+#   lbo.sh decide [--by who] <id> "<question>" "<decision | ASK: question>" "<why>" [limit]   log a decision and why
+#   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
+#   lbo.sh projects             every onboarded project with its loop and backlog status
+#   lbo.sh clean                remove this repo's external worktrees (branches are kept)
+#   lbo.sh roles [item]         which roles run for a requirement, and with which model on Claude Code and Codex
+#   lbo.sh map                  the project map: what it holds, and where it no longer agrees with the backlog
+#   lbo.sh map refresh          bring it in line with the backlog; no model, and the old one is kept as map.json.bak
+#   lbo.sh map-seed             start the project map from the backlog
+#   lbo.sh map-set [file]       install a confirmed map draft (default drafts/map.json)
+#   lbo.sh coverage             each top-level objective with its features and requirements
+#   lbo.sh impact <draft|--files f...>   requirements, features and rules a change touches
+#   lbo.sh accept <draft> [--confirmed-replace]   put a confirmed draft into the backlog and map
+#                               also a revised NEEDS_UPDATE item
+#   lbo.sh accept <draft> --delegated "<why>"     an agent confirms a bug, or what came up in testing, in the person's name
+#   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
+#   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
+#   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs, clean_repo, has_users)
+#   lbo.sh backlog partial <id> "<missing>" a DONE item that is not finished: what depends on it waits
+#   lbo.sh backlog requeue <id>             let a parked or rolled-back item start again
+#   lbo.sh request [text]       save a request (argument or stdin) as drafts/<next id>.request.md; prints the id
+#   lbo.sh diff                 write the active feature's diff to a file for a reviewer
+#   lbo.sh statusline           Claude Code status line command; records the quota reading
+#   lbo.sh usage codex          read Codex's measured 5-hour usage from its session log
+#                               and its context; no model call
+#   lbo.sh usage <pct> [reset] [runtime]   record the 5-hour usage read from /usage or /status; reset: when the window
+#                               ends, in seconds since 1970
+#
+# graphify is used in code-only mode: `graphify update` (AST, no model), its git
+# hook (same code path), `graphify extract --code-only`, and read-only lookups.
+# Nothing in this script runs semantic extraction, labeling, or any model call.
+set -eu
