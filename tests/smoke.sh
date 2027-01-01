@@ -359,8 +359,23 @@ rm "$P/drafts/R06.json" "$P/reqs/R06.md" "$P/drafts/R06.request.md"
 grep -q 'Impact command' "$("$L" brief R05 analyst)" || fail "analyst brief"
 jq '.objectives = [{"id":"O1","name":"Safe"},{"id":"O2","name":"Fast"}] | .features |= map(if .id == "F-R01" then .objectives = ["O1"] else . end)' "$P/map.json" > "$P/drafts/map.json"
 "$L" map-set | grep -q '2 objectives' || fail "map-set"
-"$L" coverage | grep -q 'requirements: R01=DONE' || fail "coverage"
-"$L" coverage | grep -A1 '^O2 ' | grep -q 'features: NONE' || fail "coverage gap"
+"$L" coverage > "$T/cov"; grep -A1 '^O1  Safe' "$T/cov" | grep -q '██████████  1 of 1 done' || fail "coverage: $(cat "$T/cov")"
+grep -q '^    ✓ done      R01 ' "$T/cov" || fail "coverage should name what serves an objective"
+grep -A1 '^O2  Fast' "$T/cov" | grep -q 'no feature serves this objective yet' || fail "coverage gap"
+grep -q '^Objectives  1 of 2 done, 0 with work left, 1 with no feature' "$T/cov" || fail "coverage summary"
+# In a terminal the same lines are laid out for a person (LBO_VIEW=1 does that here); in a pipe agents get them as they were.
+view() { LBO_VIEW=1 "$L" "$@" > "$T/view" 2>&1 || fail "$1 for a person (exit $?): $(cat "$T/view")"; }
+seen() { grep -qE -- "$1" "$T/view" || fail "the view should have '$1': $(cat "$T/view")"; }
+view status; seen '^Backlog   [0-9]+ pending'; seen '^  ○ waiting   R04 +Sync'; ! grep -q 'lbo\.sh\|null' "$T/view" || fail "status for a person"
+"$L" status | grep -q '^  R04  PENDING  Sync' || fail "status in a pipe should stay as it is"
+view report; seen '^Finished requirements'; seen '^  R01 .*[^ ]$'; view roles R04; seen '✓ runs +security +only with the tag security'
+view impact --files shared.txt; seen '^Requirements that change the same files'; seen '^Features in those files'
+view projects; seen '^  loop '; view doctor; seen 'ready: '; view decisions open; seen '^no decisions'
+LBO_VIEW=1 "$L" impact NOPE > "$T/view" 2>&1 && fail "the view should keep the exit code of the command"; seen 'no draft'
+printf 'a new line\nloop: odd\n' | jq -nRr --arg view status --arg id "" --argjson w 0 --slurpfile b /dev/null --arg B "" --arg D "" --arg G "" --arg Y "" --arg R "" --arg Z "" -f "$SKILL/scripts/view.jq" > "$T/view" 2>&1 || true
+seen '^a new line$'   # a line that the view does not know is shown as it is
+for c in wt brief commit try rollback park exec diffcheck impact; do "$L" $c > "$T/view" 2>&1 && fail "$c without arguments"; seen '^lbo: usage: '; done
+LBO_VIEW= "$L" help | sed -n 's/^  \([a-z][a-z-]*\)  */&/p' | grep -v '^  lbo-loop' | awk 'length($0) > 104 { print; bad = 1 } END { exit bad }' > "$T/view" || fail "help lines should be short: $(cat "$T/view")"
 (cd / && "$L" path >/dev/null 2>&1) && fail "path should fail outside a git repo"
 (cd "$T" && "$L" path 2>&1 | grep -q 'there is one in ./my repo') || fail "path should name the repo below a parent folder"
 LBO_HOME="$PWD/.state" "$L" path >/dev/null 2>&1 && fail "path should refuse a state home inside the repo"

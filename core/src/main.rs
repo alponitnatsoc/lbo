@@ -30,7 +30,7 @@ mod time;
 mod work;
 
 use std::fmt::Display;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -116,6 +116,20 @@ fn lock(pid: Option<String>) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// In a terminal a person reads it, and types `lbo`; agents call the script by its path, which stays as it is.
+fn as_typed(text: &str) -> String {
+    let mut typed = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("lbo.sh") {
+        typed.push_str(before);
+        let in_path = typed.ends_with(|c: char| c.is_alphanumeric() || "/_.-".contains(c));
+        let whole = after.is_empty() || after.starts_with([' ', '\n', ')', '`']);
+        typed.push_str(if whole && !in_path { "lbo" } else { "lbo.sh" });
+        rest = after;
+    }
+    typed + rest
+}
+
 fn main() -> ExitCode {
     let mut out = String::new();
     let result = run(std::env::args().skip(1), &mut out);
@@ -126,12 +140,28 @@ fn main() -> ExitCode {
         out.clear();
     }
     // The reader may have closed the pipe already (`lbo status | head -1`); that is not an error.
-    let _ = std::io::stdout().write_all(out.as_bytes());
+    let mut stdout = std::io::stdout();
+    let out = if stdout.is_terminal() { as_typed(&out) } else { out };
+    let _ = stdout.write_all(out.as_bytes());
     match result {
         Ok(code) => code,
         Err(failure) => {
-            eprintln!("lbo: {}", failure.message);
+            let message = if std::io::stderr().is_terminal() { as_typed(&failure.message) } else { failure.message };
+            eprintln!("lbo: {message}");
             ExitCode::from(failure.code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_typed;
+
+    #[test]
+    fn a_person_reads_the_command_they_type() {
+        assert_eq!(as_typed("run: lbo.sh next; lbo.sh gate (lbo.sh deferred)\n"), "run: lbo next; lbo gate (lbo deferred)\n");
+        assert_eq!(as_typed("lbo.sh"), "lbo");
+        assert_eq!(as_typed("/opt/skill/scripts/lbo.sh exec x y"), "/opt/skill/scripts/lbo.sh exec x y");
+        assert_eq!(as_typed("edit lbo.sh.bak, naïve"), "edit lbo.sh.bak, naïve");
     }
 }

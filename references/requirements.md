@@ -36,8 +36,8 @@ changed as a side effect.
   objectives and requirements, and rules for objectives that are constraints (privacy, scale,
   data safety). Show the person `objectives → features` in plain language; on a yes run
   `lbo.sh map-set`. The backlog is not touched by this.
-- `lbo.sh coverage` prints each objective with its features and requirement statuses, and the
-  features linked to no objective. An objective with no features is a gap to raise with the
+- `lbo.sh coverage` prints each objective with what serves it and the state of each (from the backlog; `no req`: planned,
+  and no requirement builds it), and the features linked to no objective. An objective with no features is a gap to raise with the
   person, not something to fill in yourself. Every new requirement names the objective it serves;
   one that serves none is asked about before it is accepted.
 - The map is the dependency matrix. `lbo.sh impact` reads it together with the backlog and

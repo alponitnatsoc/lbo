@@ -263,7 +263,7 @@ run_once() {   # always with `&`: that process becomes the session. With ( ) the
   LBO_OWNER_PID=$(exec sh -c 'echo "$PPID"'); LBO_OWNER_NS=$(readlink /proc/self/ns/pid 2>/dev/null); export LBO_OWNER_PID LBO_OWNER_NS LBO_LOOP_SESSION=1; clock   # a sandbox may not let the session's commands find it
   # In a process group of its own: Ctrl-C and a terminal that closes reach only the driver, which then stops the session with all it
   # started. Otherwise the session could end first, and nobody would know what it left. Signals are as in a new terminal again.
-  local own=(perl -e 'setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM); exec { $ARGV[0] } @ARGV or exit 127')
+  local own=(perl -e 'setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM PIPE); exec { $ARGV[0] } @ARGV or exit 127')
   # shellcheck disable=SC2086  # the command and its arguments
   [ -n "${LBO_CMD:-}" ] && exec "${own[@]}" $LBO_CMD "$PROMPT"
   case $RUNTIME in
@@ -314,7 +314,7 @@ watch() {  # $1 = session pid: stop it past the time limit, or when its task sho
 
 run_turn() {  # always with `&`, like run_once; keeps the project lock while this session runs, even if the driver is killed
   local pid="" wd=""
-  trap '' INT   # bash 5 would end this one before it has stopped the session
+  trap '' INT PIPE   # bash 5 would end this one before it has stopped the session; what `watch` prints may have no reader
   trap 'kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null' EXIT
   # One signal is enough: a second one, from the group and from the driver, would run this inside itself.
   trap 'trap "" TERM HUP; stop_session "$pid"; wait "$pid" 2>/dev/null; exit 143' TERM HUP
@@ -378,10 +378,13 @@ if [[ $previous =~ ^[1-9][0-9]*\| ]] && [ -n "${previous#*|}" ] && [ "$(started 
 fi
 identity="$$|$(started "$$")"
 turn='' began=0
-trap 'if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
+trap 'trap "" PIPE; if [ -n "$turn" ]; then kill -TERM "$turn" 2>/dev/null; wait "$turn" 2>/dev/null; fi; left_behind' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP   # the terminal was closed
+# The reader of the output has gone (`lbo-loop | head`). Without this, bash runs the EXIT trap in the middle of that write, and can hang there.
+# bash 3.2 also keeps the text it could not write, and gives it to the next $(...): the `echo` empties that into /dev/null.
+trap 'exec >/dev/null; echo; exit 141' PIPE
 recovered
 if is_relay; then
   if [ "$(getb '[(.tasks[]? | select(.status == "IN_PROGRESS")), .steps[]?] | length')" != 0 ]; then

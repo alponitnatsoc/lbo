@@ -7,8 +7,9 @@
 #                               --settings: state folder and status line in Claude Code's settings
 #                               --bin: the lbo and lbo-loop commands in ~/.local/bin (for a clone)
 #   lbo.sh help [command]       the commands, grouped; or one command's arguments
-#   lbo.sh version              the version you run, from where, and other copies on the PATH; --version: only the version
-#   lbo.sh ref <name>           print one of the skill's reference files (closing, unattended ...) or the draft format
+#   lbo.sh version              the version you run, from where, and other copies on the PATH
+#                               --version prints only the version
+#   lbo.sh ref <name>           print one of the skill's reference files, or the draft format
 #   lbo.sh check                "ok", or what is missing or stale
 #   lbo.sh doctor               readiness report for the current repo, with the command that fixes each problem
 #   lbo.sh init                 initialize project state without installing hooks
@@ -21,14 +22,15 @@
 #   lbo.sh report               finished requirements side by side (quota, retries, stops)
 #   lbo.sh wt <task|_int>       create/print the external worktree for a task or the integration branch
 #   lbo.sh brief <id> [role] [--copy]   write a delegation brief, print its path
-#   lbo.sh next [id]            activate the first backlog item that can start, or the one named, and put it on the board
-#   lbo.sh tasks <file|JSON|->  put task rows on the board (est_pct is filled in when missing); replaces unfinished ones
+#   lbo.sh next [id]            start the next requirement that can start, or the one named
+#   lbo.sh tasks <file|JSON|->  put task rows on the board; replaces unfinished ones
+#                               est_pct is filled in when missing
 #   lbo.sh tasks drop <id>      take an unfinished task off the board
 #   lbo.sh feature path <serial|parallel>   how the active requirement's tasks run
 #   lbo.sh feature baseline "<test>" ...    tests that failed before this requirement
 #   lbo.sh feature check "<command>"        one more check for the active requirement
 #   lbo.sh feature defer <n|check> "<why>"  let a slow check of it wait for the full run of the batch; defer none takes it back
-#   lbo.sh deferred             checks that landings left for the full run and that have not passed since, and how to run them
+#   lbo.sh deferred             checks left for later that have not passed yet, and how to run them
 #   lbo.sh deferred drop <n> "<why>"        a check that can never pass again, only on the person's word
 #   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
 #   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
@@ -38,14 +40,16 @@
 #   lbo.sh loop <run|halt|done> ["note"]    set the loop's status; loop note "<text>" changes only the note
 #   lbo.sh loop wait [resume_at] [--rate-limit]   wait for the usage window; --rate-limit: a real limit came early
 #   lbo.sh loop mode <auto|interactive>; loop runtime [name]   how the board is worked, and by which runtime
-#   lbo.sh recover [--check]    put work whose session ended (or went silent) back: PAUSED if it left commits, else READY
+#   lbo.sh recover [--check]    put work whose session ended back on the board
+#                               PAUSED if it left commits, else READY
 #   lbo.sh stale [minutes]      running tasks and steps with no commit, file change or check past the limit
-#   lbo.sh watch                one line per running check: elapsed vs usual, last output, tests passed and failed
+#   lbo.sh watch                the checks running now: time so far, last output, tests passed and failed
 #   lbo.sh diffcheck <task|_int>   check that a parallel task's branch only changed its Allowed Write Paths
 #                               _int: for serial tasks and the whole requirement; an unknown branch is an error
-#   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch: only files
-#                                       inside its Allowed Write Paths. --executable also does what chmod +x does
-#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed (last commit, a task, or all)
+#   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch
+#                                       only files inside its Allowed Write Paths. --executable also does what chmod +x does
+#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed
+#                               of the last commit, a task, or all
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #                               called from outside the requirement's worktrees, it runs in the one in use or refuses
@@ -53,15 +57,16 @@
 #   lbo.sh verify              run outstanding checks in integration, stopping at the first failure
 #   lbo.sh batch               verify deferred checks once on a disposable copy of HEAD
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
-#   lbo.sh close [file|JSON|-]  close the active requirement: archive its tasks, record the result, mark it DONE, or PARTIAL
-#                             when an acceptance line is not proven
-#   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally (never pushes); tags a checkpoint. Refuses while a
-#                             task is open, a check has not passed on this content, or changed files or tests need a yes
-#   lbo.sh rollback <id> [--reset | --done]  undo a landed requirement locally: revert its commits, or reset when nothing came
-#                             after; --done only records that the person undid it
+#   lbo.sh close [file|JSON|-]  close the active requirement as DONE, or PARTIAL
+#                             archives its tasks and records the result; PARTIAL when an acceptance line is not proven
+#   lbo.sh land [ff|squash "msg"]   merge the finished requirement locally, with a checkpoint to go back to
+#                             never pushes. Refuses while a task is open, a check has not passed on this content, or changed files or tests need a yes
+#   lbo.sh rollback <id> [--reset | --done]  undo a landed requirement locally
+#                             reverts its commits, or resets when nothing came after; --done only records that the person undid it
 #   lbo.sh try <id|commit> [--before]   open an older version in its own folder to test it; your checkout is not touched
 #   lbo.sh try --done           remove that folder
-#   lbo.sh set-aside <task>     keep the branch of a DONE task whose work is not needed under lbo-old/, so that it stops no landing
+#   lbo.sh set-aside <task>     land without the work of a DONE task; its branch is kept
+#                               under lbo-old/, so that it stops no landing
 #   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
 #   lbo.sh decide [--by who] <id> "<question>" "<decision | ASK: question>" "<why>" [limit]   log a decision and why
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
@@ -72,7 +77,8 @@
 #   lbo.sh map-set [file]       install a confirmed map draft (default drafts/map.json)
 #   lbo.sh coverage             each top-level objective with its features and requirements
 #   lbo.sh impact <draft|--files f...>   requirements, features and rules a change touches
-#   lbo.sh accept <draft> [--confirmed-replace]   commit a confirmed draft to the backlog and map (also a revised NEEDS_UPDATE item)
+#   lbo.sh accept <draft> [--confirmed-replace]   put a confirmed draft into the backlog and map
+#                               also a revised NEEDS_UPDATE item
 #   lbo.sh accept <draft> --delegated "<why>"     an agent confirms a bug, or what came up in testing, in the person's name
 #   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
 #   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
@@ -82,7 +88,8 @@
 #   lbo.sh request [text]       save a request (argument or stdin) as drafts/<next id>.request.md; prints the id
 #   lbo.sh diff                 write the active feature's diff to a file for a reviewer
 #   lbo.sh statusline           Claude Code status line command; records the quota reading
-#   lbo.sh usage codex          read Codex's measured 5-hour usage and context from its session log (no model call)
+#   lbo.sh usage codex          read Codex's measured 5-hour usage from its session log
+#                               and its context; no model call
 #   lbo.sh usage <pct> [reset] [runtime]   record the 5-hour usage read from /usage or /status; reset: when the window
 #                               ends, in seconds since 1970
 #
@@ -112,7 +119,11 @@ if [ -z "${LBO_CORE+set}" ] && [ ! -x "$CORE" ]; then
 fi
 ROLES="architect worker verifier merger analyst validator diagnostician security performance docs decider"
 
-die() { echo "lbo: $*" >&2; exit 1; }
+# In a terminal a person reads it, and types `lbo`; agents call the script by its path, so a pipe or a file keeps the name lbo.sh.
+typed() { sed -E 's#(^|[^/A-Za-z0-9_.-])lbo\.sh([ )`]|$)#\1lbo\2#g'; }
+echo() { if [ -t 1 ]; then builtin echo "$@" | typed; else builtin echo "$@"; fi; }
+columns() { { w=$(stty size <&3 2>/dev/null | cut -d' ' -f2); } 3>&1; case $w in ''|*[!0-9]*) w=0 ;; esac; }   # sets $w: how wide the terminal is, 0 = no terminal
+die() { if [ -t 2 ]; then builtin echo "lbo: $*" | typed >&2; else builtin echo "lbo: $*" >&2; fi; exit 1; }
 mtime() {   # a file's modification time; GNU first: GNU `stat -f` prints file system details instead of failing
   local t; t=$(stat -c %Y "$1" 2>/dev/null) || t=$(stat -f %m "$1" 2>/dev/null) || t=""
   case $t in ''|*[!0-9]*) date +%s ;; *) echo "$t" ;; esac   # unreadable: treat as just written, never as silent
@@ -196,7 +207,7 @@ help_text() {
     for cmd in ${g#*:}; do
       line=$(header_of "$cmd" | head -1); desc=$(printf '%s' "$line" | sed -E 's/^lbo [^ ]+( [^ ]+)*  +//')
       [ "$desc" != "$line" ] || desc=""
-      printf '  %s%-11s%s %s\n' "$G" "$cmd" "$Z" "$(printf '%s' "$desc" | cut -c1-88)"
+      printf '  %s%-11s%s %s\n' "$G" "$cmd" "$Z" "$desc"
     done
   done <<EOF
 $HELP_GROUPS
@@ -1195,6 +1206,19 @@ LBO_RELEASES=${LBO_RELEASES:-https://github.com/alponitnatsoc/lbo/releases/downl
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in --version|-v) echo "lbo $(version)"; exit 0 ;; esac
 case $cmd in ""|help|-h|--help|setup) update_note ;; esac
+# What a person looks at is laid out for a terminal (scripts/view.jq), from the same lines that a pipe gets. LBO_VIEW=1 does it in a pipe too.
+case $cmd in
+  status|report|roles|impact|projects|doctor|decisions)
+    if [ -z "${LBO_PLAIN:-}" ] && { [ -t 1 ] || [ -n "${LBO_VIEW:-}" ]; }; then
+      rc=0; out=$(LBO_PLAIN=1 "$0" "$cmd" "$@") || rc=$?
+      [ -n "$out" ] || [ "$rc" = 0 ] || exit "$rc"
+      columns
+      x=$(git rev-parse --show-toplevel 2>/dev/null) && x=$(project_path "$x")/backlog.json || x=""; [ -f "$x" ] || x=/dev/null
+      if seen=$(jq -nRr --arg view "$cmd" --arg id "${1:-}" --argjson w "$w" --slurpfile b "$x" --arg B "$B" --arg D "$D" --arg G "$G" --arg Y "$Y" --arg R "$R" --arg Z "$Z" \
+        -f "$SKILL_DIR/scripts/view.jq" <<<"$out" 2>/dev/null); then printf '%s\n' "$seen"; else printf '%s\n' "$out"; fi
+      exit "$rc"
+    fi ;;
+esac
 # Inspection should not onboard an unrelated checkout, refresh caches, or settle a journal.
 case $cmd in
   status|doctor|report)
@@ -1272,7 +1296,7 @@ EOF
 $(homes "$rt")
 EOF
     done
-    [ "$bad" -eq 0 ] && echo ok || { echo "run: $0 setup"; exit 1; }
+    [ "$bad" -eq 0 ] && echo ok || { echo "run: lbo.sh setup"; exit 1; }
     ;;
   doctor)
     block=""; warn=""; fix=""
@@ -1345,7 +1369,7 @@ EOT
     exit "$rc"
     ;;
   graph-int)
-    s=$(state); [ -d "$s/wt/_int" ] || die "no integration worktree; run: $0 wt _int"
+    s=$(state); [ -d "$s/wt/_int" ] || die "no integration worktree; run: lbo.sh wt _int"
     graphify extract "$s/wt/_int" --code-only --out "$s/graph-int" 2>&1 | grep 'graph.json' | sed "s|.*graph.json: |integration graph: |"
     graphify cycles --graph "$s/graph-int/graphify-out/graph.json"
     ;;
@@ -1402,7 +1426,7 @@ EOT
                  elif . == "BLOCKED" or . == "FAILED" or . == "HALT" then $r + . + $z else . end;
         def pad(n): . + (" " * ([n - length, 1] | max));
         "loop      \(.loop.status | col)  \(.loop.mode)\(if .loop.autonomy == "decide" then " · unattended" else "" end)  \($d)\(.loop.note)\($z)",
-        "now       \(if .feature.id == "" then "no active requirement" else "\(.feature.id)  gate \(.feature.gate)  \(.feature.path)" end)",
+        "now       \(if (.feature.id // "") == "" then "no active requirement" else "\(.feature.id)  gate \(.feature.gate)  \(.feature.path)" end)",
         (.tasks[] | "  \(.id | pad(8))\(.status | pad(12) | col) \((if .status == "IN_PROGRESS" and .started_at then "\((now - .started_at) / 60 | floor)m" else "" end) | pad(6))\(.title // "" | .[0:56])"),
         ((.steps // [])[] | "  \("\(.id)/\(.role)" | pad(20))\("IN_PROGRESS" | col) \((now - .started_at) / 60 | floor)m")' "$b"
       "$0" recover --check 2>/dev/null | grep '^ORPHAN' | sed "s/^/$R/; s/\$/$Z/" || true
@@ -1451,6 +1475,7 @@ EOT
     ;;
   request)
     # Save a request in the person's words (or work left out of a requirement) so it is not lost; `add <id>` turns it into a requirement.
+    [ $# -gt 0 ] || [ ! -t 0 ] || die "usage: lbo.sh request \"<what you want, in your words>\""
     s=$(state); r=$(root); core request -- "$@"
     ;;
   report)
@@ -1471,10 +1496,10 @@ EOT
       jq -rs '"decisions: \([.[] | select(.by != "person")] | length) taken for you, \([.[] | select(.limit != "none")] | length) stopped at a hard limit, \([group_by(.id)[] | last | select(.decision | test("^(ASK|PARK)"))] | length) waiting for you"' "$s/decisions.jsonl"
       echo "  read them: lbo.sh decisions   (open ones only: lbo.sh decisions open; one requirement: lbo.sh decisions <id>)"
     fi
-    pf=$LBO_HOME/skill-proposals.md; [ -f "$pf" ] && echo "skill proposals waiting for review: $(grep -c '^## ' "$pf")  ($pf)"
+    pf=$LBO_HOME/skill-proposals.md; [ ! -f "$pf" ] || echo "skill proposals waiting for review: $(grep -c '^## ' "$pf")  ($pf)"
     ;;
   wt)
-    id=${1:?usage: lbo.sh wt <task|_int>}; s=$(state); r=$(root)
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh wt <task|_int>"; s=$(state); r=$(root)
     fid=$(jq -r '.feature.id // empty' "$s/board.json"); [ -n "$fid" ] || die "feature.id is not set on the board"
     int=lbo/$fid/integration
     if ! git -C "$r" rev-parse -q --verify "refs/heads/$int" >/dev/null; then
@@ -1523,7 +1548,7 @@ EOT
     # What a set of files (or a draft) touches: requirements sharing files, features on them, rules in force.
     s=$(state); bl=$(backlog_file "$s")
     if [ "${1:-}" = --files ]; then shift; [ -n "$*" ] || die "usage: lbo.sh impact --files <file>..."; files=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
-    else d=$s/drafts/${1:?usage: lbo.sh impact <draft-id> | --files <file>...}.json; [ -f "$d" ] || die "no draft $d"; files=$(jq -c '.item.writes // []' "$d"); fi
+    else [ -n "${1:-}" ] || die "usage: lbo.sh impact <draft-id>  |  lbo.sh impact --files <file>..."; d=$s/drafts/$1.json; [ -f "$d" ] || die "no draft $d"; files=$(jq -c '.item.writes // []' "$d"); fi
     # Which paths overlap is decided by the Rust program, by the rule `start` uses; a path that differs shows as `theirs ~ ours`.
     # The files are not an argument of jq: Linux takes no single argument over 128 KB.
     r=$(root); hit=$(jq -c --slurpfile f <(printf '%s' "$files") '{files: $f[0], sets: [(.items // [])[] | (.writes // [])]}' "$bl" | core overlap -- -) || exit $?
@@ -1546,14 +1571,34 @@ EOT
     ;;
   coverage)
     # Each top-level objective with the features and requirements that serve it.
-    s=$(state); [ -f "$s/map.json" ] || die "no map yet; run: $0 map-seed"
-    jq -r --slurpfile b "$(backlog_file "$s")" '. as $m | ($b[0].items // []) as $items
-      | (.objectives // [])[] | . as $o
-      | [($m.features // [])[] | select((.objectives // []) | index($o.id))] as $fs
-      | ([$fs[] | (.reqs // [])[]] | unique) as $rs
-      | "\($o.id) \($o.name)\n    features: \(if ($fs | length) == 0 then "NONE" else ([$fs[] | "\(.id) (\(.status))"] | join(", ")) end)\n    requirements: \(if ($rs | length) == 0 then "none" else ([$rs[] | . as $r | "\($r)=\(([$items[] | select(.id == $r) | .status] | first) // "?")"] | join(" ")) end)"' "$s/map.json"
-    echo "features not linked to any objective:"
-    jq -r '(.features // [])[] | select(((.objectives // []) | length) == 0) | "  \(.id) \(.name) (\(.status))"' "$s/map.json"
+    s=$(state); [ -f "$s/map.json" ] || die "no map yet; run: lbo.sh map-seed"
+    columns
+    jq -r --slurpfile b "$(backlog_file "$s")" --argjson w "$w" --arg B "$B" --arg D "$D" --arg G "$G" --arg Y "$Y" --arg R "$R" --arg Z "$Z" '
+      def word: {DONE: "done", ACTIVE: "working", PENDING: "waiting", PARTIAL: "partial", PARKED: "parked", NEEDS_UPDATE: "update", ROLLED_BACK: "undone", REPLACED: "replaced", REMOVED: "removed"}[.] // ascii_downcase;
+      def pad($n): . + " " * ([$n - length, 0] | max);
+      def fit($n): if $w > 0 and length > $w - $n and $w - $n > 10 then .[:$w - $n - 1] + "…" else . end;
+      def gone: . == "replaced" or . == "removed";
+      def look: if . == "done" then [$G, "✓"] elif gone then [$D, "-"] elif . == "waiting" then ["", "○"] elif . == "working" or . == "partial" then [$Y, "◐"] else [$R, "!"] end;
+      . as $m | (reduce ($b[0].items // [])[] as $i ({}; .[$i.id] = $i)) as $items
+      | def served: (.status // "planned") as $own | [(.reqs // [])[] | . as $id | {id: $id, name: ($items[$id].title // "(not in the backlog)"),
+            state: (if $items[$id] then $items[$id].status | word elif $own == "implemented" then "done" else "missing" end)}] as $rs
+          | [$rs[].state | select(gone | not)] as $live
+          | {id, name: (.name // ""), rs: $rs, state: (if $own | gone then $own elif $live == [] then (if $own == "implemented" then "done" else "no req" end)
+              elif ($live | unique | length) == 1 then $live[0] elif any($live[]; . == "done") then "partial" else first($live[] | select(. != "waiting")) end)};
+        [($m.features // [])[] | served + {objectives: (.objectives // [])}] as $fs
+      | ([$fs[] | .id, .rs[].id | length] | max // 0) as $n
+      | def row($in): (.state | look) as [$c, $mark] | "\($in)\($c)\($mark) \(.state | pad(8))\($Z)  \(.id | pad($n + 4 - ($in | length)))  \(.name | fit($n + 18))";
+        def rows: (if (.rs | length) == 1 then .id = .rs[0].id else . end | row("    ")), (select((.rs | length) > 1) | .rs[] | row("      "));
+        def bar($d; $t): (if $t == 0 then 0 else ($d * 10 / $t | floor) end) as $k | "\($G)\("█" * $k // "")\($Z)\($D)\("░" * (10 - $k) // "")\($Z)";
+        [($m.objectives // [])[] | . as $o | [$fs[] | select(.objectives | index($o.id))] as $mine | [$mine[] | select(.state | gone | not)] as $count
+          | {id, name: (.name // ""), retired: ((.status // "active") | select(. != "active") // ""), mine: $mine, t: ($count | length), d: ([$count[] | select(.state == "done")] | length)}] as $os
+      | if $os == [] then "no objectives in the map yet; record them in the agent: /lbo map <objectives>   (Codex: $lbo map ...)" else
+          ($os[] | (.id | length + 2) as $in | "\($B)\(.id)  \(.name | fit($in))\($Z)\(if .retired == "" then "" else "  (\(.retired))" end)",
+            (if .mine == [] then "    \($R)! no feature serves this objective yet\($Z)" else "    \(bar(.d; .t))  \(.d) of \(.t) done", (.mine[] | rows) end), ""),
+          "\($B)Objectives\($Z)  \([$os[] | select(.t > 0 and .d == .t)] | length) of \($os | length) done, \([$os[] | select(.t > 0 and .d < .t)] | length) with work left, \([$os[] | select(.t == 0)] | length) with no feature" end,
+        ([$fs[] | select(.objectives == [])] | select(. != []) | "", "\($B)Features that serve no objective\($Z)", (.[] | rows)),
+        ([$fs[].state] as $all | if $all | index("no req") then "", "no req: planned, and no requirement builds it yet" else empty end),
+        ([$fs[].rs[].state] as $all | if $all | index("missing") then "missing: the map names a requirement that is not in the backlog" else empty end)' "$s/map.json"
     ;;
   map-set)
     # Install a confirmed map draft, keeping the previous one as a backup.
@@ -1566,7 +1611,7 @@ EOT
     echo "$s/findings/$fid.diff ($(wc -l < "$s/findings/$fid.diff" | tr -d ' ') lines)"
     ;;
   brief)
-    id=${1:?usage: lbo.sh brief <id> [role] [--copy]}; shift; role=""; copy=0
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh brief <id> [role] [--copy]"; shift; role=""; copy=0
     for a in "$@"; do case $a in --copy) copy=1 ;; *) role=$a ;; esac; done
     s=$(state); r=$(root); b=$s/board.json
     row=$(jq -c --arg id "$id" '(.tasks[] | select(.id == $id)) // empty' "$b")
@@ -1792,7 +1837,7 @@ EOT
     s=$(state); r=$(root); w=$(waiting_checks)
     case ${1:-} in
       "") ;;
-      drop) n=${2:?usage: lbo.sh deferred drop <n> "<why>"}; why=${3:?usage: lbo.sh deferred drop <n> "<why>"}
+      drop) n=${2:-}; [ -n "$n" ] || die "usage: lbo.sh deferred drop <n> \"<why>\""; why=${3:-}; [ -n "$why" ] || die "usage: lbo.sh deferred drop <n> \"<why>\""
         ! is_unattended || die "only the person can drop a check, and this session is unattended: it stays listed. $way_out"
         case $n in ''|0*|*[!0-9]*) c="" ;; *) c=$(jq -cs --argjson n "$n" '.[$n - 1].check // empty' <<<"$w") ;; esac   # as JSON
         [ -n "$c" ] || die "no deferred check $n; see: lbo.sh deferred"
@@ -1806,6 +1851,8 @@ EOT
     jq -rs 'to_entries[] | "  \(.key + 1)  \(.value.check)\n     landed with \(.value.reqs | join(" ")); \(if .value.state == "failed" then "FAILED on what is there now, log: \(.value.log)" elif .value.state == "away" then "passed on what is there now" else "has not run on what is there now" end)\(if .value.away != [] then "\n     its landing is not on this branch: \(.value.away | join(" "))" else "" end)"' <<<"$w"
     ! grep -q '"away":\["' <<<"$w" || echo "A landing that is not on this branch: check out the branch that has it, and run the check there. When it was taken back by hand, the person records that: lbo.sh rollback <id> --done"
     ! grep -q '"state":"not run"' <<<"$w" || echo "Run them once for all of these, when enough has piled up, when something could really be broken, or when nothing else is left to start:
+  lbo.sh batch
+or with an agent that reads the results:
   lbo.sh brief full verifier; lbo.sh start full verifier; dispatch lbo-verifier; lbo.sh finish full verifier <status>"
     ! grep -q '"state":"failed"' <<<"$w" || echo "One that FAILED is a fault to fix: lbo.sh request \"<the failing tests, and the log>\", then add <id> (a bug that came up in testing), with this check among its checks"
     ;;
@@ -1813,9 +1860,9 @@ EOT
     # Record a decision taken without the person: by the orchestrator (default), or --by person for their answer. A session
     # that is unattended cannot record one as the person's.
     # "ASK: <question>" records a question only the person can answer; it stays open until a later record has its id.
-    by=orchestrator; [ "${1:-}" = --by ] && { by=${2:?usage}; shift 2; }
+    by=orchestrator; [ "${1:-}" = --by ] && { by=${2:-}; [ -n "$by" ] || die "usage: lbo.sh decide --by <who> <id> \"<question>\" \"<decision>\" \"<why>\""; shift 2; }
     check=""
-    if [ "${1:-}" = --check ]; then check=${2:?expected a listed check}; shift 2; fi
+    if [ "${1:-}" = --check ]; then check=${2:-}; [ -n "$check" ] || die "expected a listed check"; shift 2; fi
     lock; s=$(state); r=$(root); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b")
     if [ "${1:-}" = "$fid-checks" ] && grep -Eqi '^([a-z][.):] *)?APPROVED?([[:space:][:punct:]]|$)' <<<"${3:-}"; then
       bad=$(failed_now)
@@ -1843,7 +1890,7 @@ EOT
             | ["", "\(if $r == "" then "(no requirement)" else $r end)  \($it.title // "")  \($it.status // "")\(if $it.checkpoint then "  checkpoint lbo/\($r), undo: lbo.sh rollback \($r)" else "" end)"]
               + map("  \(t)  \(if .by == "person" then "person" else "in your name, by \(.by)" end)  \(.id)\n    Q: \(.question)\n    -> \(.decision)\(if .limit != "none" then "  [limit: \(.limit)]" else "" end)\n    why: \(.why)\(if .file then "\n    detail: \(.file)" else "" end)")) | add)
         end)
-      | .[]' "$f"
+      | if . == [] then (if $want == "open" then "no decisions wait for you" elif $want == "" then "no decisions recorded" else "no decisions recorded for \($want)" end) else .[] end' "$f"
     ;;
   stale)
     # Running work is stale when it is past the limit and shows no commit or file change in that time.
@@ -1971,13 +2018,13 @@ EOF
     u="usage: lbo.sh exec [-n times] [--max min] [--quiet min] <log-name> <command>"; n=1; max=""; quiet=""
     while :; do
       case ${1:-} in
-        -n) n=${2:?$u}; shift 2 ;;
-        --max) max=${2:?$u}; shift 2 ;;
-        --quiet) quiet=${2:?$u}; shift 2 ;;
+        -n) n=${2:-}; [ -n "$n" ] || die "$u"; shift 2 ;;
+        --max) max=${2:-}; [ -n "$max" ] || die "$u"; shift 2 ;;
+        --quiet) quiet=${2:-}; [ -n "$quiet" ] || die "$u"; shift 2 ;;
         *) break ;;
       esac
     done
-    name=${1:?$u}; shift; [ $# -gt 0 ] || die "$u"
+    name=${1:-}; [ -n "$name" ] || die "$u"; shift; [ $# -gt 0 ] || die "$u"
     for x in "$n" "${max:-1}" "${quiet:-1}"; do case $x in ''|0*|??????????*|*[!0-9]*) die "$u" ;; esac; done
     s=$(state); b=$s/board.json; fid=$(jq -r '.feature.id // empty' "$b"); i=1; rc=0
     name=$(printf %s "$name" | tr -c 'A-Za-z0-9._-' '_'); [ -z "$fid" ] || name=${name#"$fid"-}
@@ -2105,7 +2152,7 @@ EOT
                 echo "      then show lbo.sh status, which lists requests waiting for add"
                 x=$(jq -r --arg id "$fid" '.items[]? | select(.id == $id) | .accept | if type == "array" then . else [] end | to_entries[] | select((.value | type) != "object" or (.value.proof // "person") == "person")
                   | "        \($id)-line-\(.key + 1): \(.value | if type == "object" then .text else . end)"' "$s/backlog.json" 2>/dev/null) || x=""
-                [ -z "$x" ] || printf '      first ask the person about these acceptance lines, which no check proves; for each yes: lbo.sh decide --by person <its id> "<question>" "APPROVE" "<why>"\n      without it %s closes PARTIAL, and what depends on it waits (unattended: close it so)\n%s\n' "$fid" "$x" ;;
+                [ -z "$x" ] || echo "$(printf '      first ask the person about these acceptance lines, which no check proves; for each yes: lbo.sh decide --by person <its id> "<question>" "APPROVE" "<why>"\n      without it %s closes PARTIAL, and what depends on it waits (unattended: close it so)\n%s' "$fid" "$x")" ;;
         *)      echo "  do: finish the tasks on the board; when all are DONE run lbo.sh gate next" ;;
       esac
     }
@@ -2143,7 +2190,7 @@ EOT
     esac
     ;;
   diffcheck)
-    id=${1:?usage: lbo.sh diffcheck <task|_int>}; s=$(state); r=$(root); b=$s/board.json
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh diffcheck <task|_int>"; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     # requirements list their own id for "the whole requirement"
     if [ "$id" = "$fid" ] && jq -e --arg id "$id" 'all(.tasks[]; .id != $id)' "$b" >/dev/null; then id=_int; fi
@@ -2176,7 +2223,7 @@ EOT
   commit)
     # Workers commit through this, not git: a headless session may refuse git in another folder, and here the
     # branch and the files are checked. Nothing outside the task's Allowed Write Paths is committed.
-    u='usage: lbo.sh commit <task> "<message>" [--executable <file>...]'; id=${1:?$u}; msg=${2:-}; s=$(state); b=$s/board.json
+    u='usage: lbo.sh commit <task> "<message>" [--executable <file>...]'; id=${1:-}; [ -n "$id" ] || die "$u"; msg=${2:-}; s=$(state); b=$s/board.json
     [ -n "$msg" ] || die "$u"
     shift 2; if [ $# -gt 0 ]; then { [ "$1" = --executable ] && [ $# -gt 1 ]; } || die "$u"; shift; fi
     row=$(jq -c --arg id "$id" '.tasks[] | select(.id == $id)' "$b"); [ -n "$row" ] || die "no task $id on the board"
@@ -2293,7 +2340,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
   try)
     # Open an older version in one reused folder, so a rollback can be tested before it is done. Switching keeps
     # untracked build output there, so the next build is incremental.
-    id=${1:?usage: lbo.sh try <id|commit> [--before]  |  lbo.sh try --done}; s=$(state); r=$(root); w=$s/try
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh try <id|commit> [--before]  |  lbo.sh try --done"; s=$(state); r=$(root); w=$s/try
     if [ "$id" = --done ]; then
       [ -d "$w" ] || die "no version is open"
       [ -z "$(git -C "$w" status --porcelain --untracked-files=no)" ] || die "$w has changes to tracked files; save or undo them first"
@@ -2318,7 +2365,7 @@ $(head -20 <<<"$found" | sed 's/^A./  new:     /; s/^[A-Z]./  changed: /')$([ "$
     # Undo a landed requirement on its branch, locally. Default: revert its commits (history kept).
     # --reset moves the branch back to the checkpoint instead, only when nothing landed after it. --done is for the person: it
     # only records an undo that lbo cannot prove, and is refused when all of the landing is still there.
-    id=${1:?usage: lbo.sh rollback <id> [--reset | --done]}; how=${2:-revert}; s=$(state); r=$(root); bl=$s/backlog.json
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh rollback <id> [--reset | --done]"; how=${2:-revert}; s=$(state); r=$(root); bl=$s/backlog.json
     cp=$(jq -c --arg id "$id" '(.items[] | select(.id == $id) | .checkpoint) // empty' "$bl" 2>/dev/null) || cp=""
     [ -n "$cp" ] || die "$id has no checkpoint: only a requirement landed with lbo.sh land (ff or squash) can be rolled back"
     case $how in revert|--reset|--done) ;; *) die "usage: lbo.sh rollback <id> [--reset | --done]" ;; esac
@@ -2378,7 +2425,7 @@ EOT
     ;;
   park)
     # Unattended: set the active requirement aside for the person, keep its branch, and free the board for the next one.
-    reason=${1:?usage: lbo.sh park "<reason>"}; s=$(state); r=$(root); b=$s/board.json
+    reason=${1:-}; [ -n "$reason" ] || die "usage: lbo.sh park \"<reason>\""; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     [ "$(jq '[.tasks[] | select(.status == "IN_PROGRESS")] + (.steps // []) | length' "$b")" = 0 ] || die "a task or step is still running; finish it first"
     core park --check yes -- "$reason"; finish_landing_first "$fid"
@@ -2408,7 +2455,7 @@ EOT
     ;;
   set-aside)
     # The way out when `land` names a task whose work is not needed: its branch stays, where neither `land` nor `wt` looks.
-    id=${1:?usage: lbo.sh set-aside <task>}; s=$(state); r=$(root); b=$s/board.json
+    id=${1:-}; [ -n "$id" ] || die "usage: lbo.sh set-aside <task>"; s=$(state); r=$(root); b=$s/board.json
     fid=$(jq -r '.feature.id // empty' "$b"); [ -n "$fid" ] || die "no active feature"
     wtn=$(wt_of "$id"); br=$(branch_of "$wtn"); n=1
     [ "$wtn" != _int ] || die "$id is a serial task: it has no branch of its own; its work is on $br"
@@ -2431,8 +2478,9 @@ EOT
     s=$(state); r=$(root)
     jq -e 'all(.tasks[]; .status != "IN_PROGRESS") and all((.steps // [])[]; .id == "full")' "$s/board.json" >/dev/null ||
       die "finish running tasks and steps before cleaning"
+    any=0
     for d in "$s"/wt/*; do
-      [ -d "$d" ] || continue
+      [ -d "$d" ] || continue; any=1
       if put_away "$d"; then echo "removed $d"
       else set_aside "$d" || die "could not preserve $d; inspect it before cleaning"; fi
     done
@@ -2443,6 +2491,7 @@ EOT
     fi
     rm -rf "$s/graph-int"
     git -C "$r" worktree prune
+    [ "$any" = 1 ] || echo "no worktree of this project to remove"
     for d in "$s"/kept/*; do [ ! -d "$d" ] || echo "not removed: $d (work that is saved nowhere else; git worktree remove --force '$d' deletes it)"; done
     ;;
   statusline)
@@ -2477,7 +2526,7 @@ EOF
       [ -n "$used" ] || die "no Codex usage in a session log from the last 10 minutes under $d; give the figure from /status: lbo.sh usage <percent> codex"
       core reading --runtime codex --used "$(jq -r .used_pct <<<"$used")" --resets "$(jq -r .resets_at <<<"$used")" --ctx "$ctx" --source codex-session --
     else
-      p=${1:?$u}; reset=""; case ${2:-} in ''|*[!0-9.]*) ;; *) reset=$2; shift ;; esac; rt=${2:-}; [ $# -le 2 ] || die "$u"
+      p=${1:-}; [ -n "$p" ] || die "$u"; reset=""; case ${2:-} in ''|*[!0-9.]*) ;; *) reset=$2; shift ;; esac; rt=${2:-}; [ $# -le 2 ] || die "$u"
       if [ -z "$rt" ]; then rt=$(core runtime --); rt=${rt%%$'\n'*}; fi
       case $p in ''|*[!0-9.]*) die "$u" ;; esac
       core reading --runtime "$rt" --used "$p" --resets "$reset" --source user -- >/dev/null

@@ -16,7 +16,7 @@
 | `... resume` | Continue from the board in a new thread |
 | `... status` | Show the board and the backlog |
 | `... report` | Compare finished requirements: quota used, retries, blocked tasks, times you had to step in |
-| `... coverage` | Each objective with the features and requirements that serve it |
+| `... coverage` | Each objective: how much of it is done, and the state of every feature and requirement that serves it |
 | `... projects` | Every onboarded project with its loop and backlog status |
 | `... gate` | Which closing step the active requirement is on, and the commands for it |
 | `... stale` | Running tasks or steps with no activity past the limit |
@@ -25,6 +25,8 @@
 
 The same commands work from a terminal inside the repo as `lbo status`, `lbo stale`, `lbo watch`,
 `lbo usage`, and so on. That is the way to check on a session while it is busy.
+In a terminal the output is laid out to be read, as wide as your window. In a pipe or a file it is the plain text that agents
+read: add `| cat` to see that. `LBO_VIEW=1` gives the layout in a pipe, and `NO_COLOR=1` leaves the colours out.
 
 ## Every helper command
 

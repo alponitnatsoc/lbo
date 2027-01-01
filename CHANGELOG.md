@@ -2,6 +2,26 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **What you read in a terminal is laid out for people.** `status`, `report`, `roles`, `impact`, `projects`, `doctor` and `decisions` show names, one state
+  for each line, colours and the width of your window. In a pipe they print the same lines as before, so agents and scripts see no difference.
+  `LBO_VIEW=1` gives the layout in a pipe, and `| cat` the plain lines in a terminal.
+- `coverage` has one line for each feature with its name and one state, taken from the backlog, and says how much of each objective is done.
+  This is new in a pipe too.
+- In a terminal, messages say `lbo`, the command you type, not `lbo.sh`.
+- `help` has short descriptions that are not cut off.
+
+### Fixed
+
+- A command without its arguments shows how to use it, not an error of the shell with a file and a line number.
+- `decisions open`, `decisions <id>` and `clean` say so when there is nothing to show or remove. `request` without a text no longer waits in silence.
+- `lbo-loop` no longer hangs, or leaves the board marked as unattended, when the reader of its output goes away, as in `lbo-loop | head`.
+- `report` ends with exit code 0 when all is well. It was 1 whenever no skill proposal waited.
+- `deferred` names `lbo batch`, the shortest way to run what waits.
+
 ## [0.10.1] - 2026-12-31
 
 Repairs from a review of 0.10.0. Update before you run `lbo-loop` again.

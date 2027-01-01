@@ -9,6 +9,9 @@ in the same session while context permits. At a real handoff, record the branch,
 remaining risk and next action. A context percentage alone is no reason to stop.
 
 Run targeted checks while building and use `tests/all.sh` once on the integrated candidate.
+Write code, messages, tests and documents in English. Text that belongs to a project, such as a requirement's title,
+is shown in the language it was written in.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for commands. Keep meaningful assertions and recovery
 coverage. Prefer deterministic code and unit tests to new agent instructions. Document user-visible
 changes alongside the implementation.

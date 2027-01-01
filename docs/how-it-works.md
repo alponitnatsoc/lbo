@@ -116,7 +116,7 @@ role per item (`lbo backlog set`), per project (`lbo backlog project`), or globa
 You describe what you want in your own words:
 
 ```
-/lbo add quiero poder deshacer la última importación
+/lbo add I want to be able to undo the last import
 ```
 
 The Analyst turns it into a technical requirement and checks it against the project map: the

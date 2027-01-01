@@ -28,8 +28,7 @@ pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
 
     let proposals = folders.home.join("skill-proposals.md");
     let Ok(content) = fs::read(&proposals) else {
-        // The shell version ends with exit code 1 when there are no proposals; kept so both behave the same.
-        return Ok(ExitCode::from(1));
+        return Ok(ExitCode::SUCCESS);
     };
     let count = content.split(|byte| *byte == b'\n').filter(|line| line.starts_with(b"## ")).count();
     let _ = writeln!(out, "skill proposals waiting for review: {count}  ({})", proposals.display());
