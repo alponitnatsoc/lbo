@@ -2,7 +2,9 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.12.0] - 2027-01-01
+
+lbo is now one Rust program, and two ways of losing files are fixed.
 
 ### Changed
 
@@ -13,7 +15,9 @@ Notable changes to this skill. Versions follow [Semantic Versioning](https://sem
 
 ### Fixed
 
-- A squash landing that is refused no longer deletes untracked files that a git hook swept into its commit.
+- A squash landing that is refused no longer deletes untracked files that a git hook swept into its commit, and neither does
+  `rollback` of a landing that committed them.
+- `lbo setup --settings` leaves a Claude `settings.json` that it cannot read as it is, instead of emptying it.
 
 ## [0.11.0] - 2026-12-31
 

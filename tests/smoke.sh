@@ -102,6 +102,9 @@ done
 grep -q '^model: opus$' "$HOME/.claude/agents/lbo-architect.md" || fail "architect tier"
 grep -q '^maxTurns: 60$' "$HOME/.claude/agents/lbo-worker.md" || fail "worker turn cap from config"
 grep -q '^model_reasoning_effort = "low"$' "$HOME/.codex/agents/lbo-verifier.toml" || fail "verifier effort"
+mkdir -p "$T/badcc"; echo '{"permissions": ' > "$T/badcc/settings.json"; cp "$T/badcc/settings.json" "$T/badcc.was"
+for _ in 1 2; do out=$(CLAUDE_CONFIG_DIR="$T/badcc" "$L" setup --settings 2>&1) || fail "setup --settings with an unreadable settings file"; done
+cmp -s "$T/badcc.was" "$T/badcc/settings.json" && grep -q 'as it is' <<<"$out" || fail "setup --settings should leave an unreadable settings file as it is"
 pass "setup and check"
 
 # A clone gets its Rust program from setup: built when cargo works, else the release's file if its checksum matches.
