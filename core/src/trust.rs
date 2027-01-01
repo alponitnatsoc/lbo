@@ -273,7 +273,8 @@ impl Repo<'_> {
             return Ok(None);
         }
         let tree = self.old_with_tests(&from, &tip)?;
-        let commands: Vec<String> = self.needed_checks().into_iter().filter_map(|check| check.cmd).collect();
+        // One that waits for the full run need not have passed on what lands.
+        let commands: Vec<String> = self.needed_checks().into_iter().filter(|check| !check.deferred).filter_map(|check| check.cmd).collect();
         let shown = self.reds(&tree).iter().any(|red| field(red, "result") == "red" && commands.iter().any(|command| command == field(red, "cmd")));
         Ok((!shown).then_some((tree, tip)))
     }

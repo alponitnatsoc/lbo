@@ -2176,6 +2176,10 @@ t_trust_findings() {   # what the review of these rules found: each was a way ar
   kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh 'setup 1' weaker; ok decide R01-testdiff q APPROVE w; no_alone "grep -q new src/a.x" testdiff all; ok testdiff all
   # the folder is clean for each of the two runs, ignored files too
   kinded behavior 'test -e .stamp || { : > .stamp; exit 1; }'; echo .stamp >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; put "$I" src/a.x new work; : > "$I/.stamp"; no "it fails in a fresh checkout of the new code as well" verify
+  # a check that failed without the change, and then waits for the full run, was not seen to pass on what lands
+  kinded behavior 'sh tests/b_test.sh'; ok backlog set R01 '{"data_risk": "none"}'; ok feature check 'test -s src/a.x'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; ok feature defer 1 "slow"
+  put "$I" src/a.x wrong later; ok exec check-2 'test -s src/a.x'; at_land; no "without this change" land ff; no "it passes on the old code" verify; no "no listed check fails" land ff
+  ok feature defer none; put "$I" src/a.x new again; ok verify; ok land ff
   # leaving a shell test early is listed, with a number too, and not when it says that the test failed
   for answer in 'return 0' 'return  0 # later' '[ -x x ] || return 0' 'exit  0'; do
     kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh "$(printf 'setup 1\n%s\ngrep -q new src/a.x' "$answer")" off; no "added: $answer" testdiff all
