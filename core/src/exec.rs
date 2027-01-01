@@ -24,7 +24,7 @@ use crate::out::Out;
 use crate::rules::in_session;
 use crate::secrets::{has_one, hide_in};
 use crate::time::Seconds;
-use crate::{Failure, content, git, process, sys, unset};
+use crate::{Failure, check_sandbox, content, git, process, sys, unset};
 
 pub struct Request<'a> {
     /// Where the caller stands. The check runs here, or in the worktree that has the requirement's change.
@@ -187,9 +187,16 @@ fn bash() -> std::process::Command {
 /// The names the command expands that nothing sets (`unset_in`).
 fn unset_names(command: &str, folder: &Path) -> Vec<String> {
     let mut names = unset::expanded(command);
+    let shell = || {
+        let mut shell = bash();
+        if let Some(desk) = check_sandbox::on() {
+            check_sandbox::environment(&mut shell, &desk);
+        }
+        shell
+    };
     names.retain(|name| {
         !unset::set_by_the_shell(name)
-            && !bash().args(["-c", "[ -n \"${!1+x}\" ]", "_", name]).current_dir(folder).status().is_ok_and(|s| s.success())
+            && !shell().args(["-c", "[ -n \"${!1+x}\" ]", "_", name]).current_dir(folder).status().is_ok_and(|s| s.success())
     });
     names
 }
@@ -402,7 +409,14 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
 
         let opened = File::create(&log).and_then(|out| Ok((out.try_clone()?, out)));
         let (errors, output) = opened.map_err(|e| write_failure(&log, &e))?;
-        let mut shell = bash();
+        let boxed = match check_sandbox::on() {
+            Some(desk) => Some((check_sandbox::Temp::new(&desk)?, desk)),
+            None => None,
+        };
+        let mut shell = match &boxed {
+            Some((temp, desk)) => check_sandbox::bash(desk, &folder, &temp.0)?,
+            None => bash(),
+        };
         shell.args(["-e", "-o", "pipefail", "-c", command]).current_dir(&folder);
         shell.stdin(Stdio::null()).stdout(output).stderr(errors).process_group(0);
         if moved {
@@ -440,6 +454,12 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             }
         };
         let secs = now() - start;
+        if let Some((temp, _)) = &boxed {
+            // its name is another one in each run, and what two runs say is compared
+            let text = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).replace(&*temp.0.to_string_lossy(), "$TMPDIR");
+            fs::write(&log, text).map_err(|e| write_failure(&log, &e))?;
+        }
+        drop(boxed);
         hide_in(&log);
         note_left(state, &here_path);
         why = None;

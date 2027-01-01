@@ -47,10 +47,23 @@ impl Drop for Quiet {
     }
 }
 
+/// The driver's own folder, and the clone in it: in there, and nowhere else, git uses that clone.
+static OWN: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+pub fn guard_own(folder: &Path, common: &Path) {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let _ = OWN.set((real(folder), real(common)));
+}
+
+fn own_clone(folder: &Path) -> Option<PathBuf> {
+    let (own, common) = OWN.get()?;
+    fs::canonicalize(folder).is_ok_and(|folder| folder.starts_with(own)).then(|| common.clone())
+}
+
 /// `git -C <folder> <args>`, to set up further.
 pub fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = process::command("git");
-    let pinned = pinned();
+    let pinned = own_clone(folder).or_else(pinned);
     if pinned.as_ref().is_some_and(|common| git_folder(folder).is_none_or(|(_, its)| its != *common)) {
         // Somebody made this folder lead to another repository: git says that it is none.
         command.arg("--git-dir=/dev/null").args(args);
@@ -140,6 +153,7 @@ fn silence(folder: &Path, command: &mut Command) {
         ("core.editor", "false"), ("sequence.editor", "false"), ("core.alternateRefsCommand", "false"), ("commit.gpgSign", "false"), ("tag.gpgSign", "false"), ("log.showSignature", "false"),
         // maintenance that git starts by itself can run gc.recentObjectsHook
         ("gc.auto", "0"), ("maintenance.auto", "false"), ("gc.recentObjectsHook", "false"),
+        ("advice.graftFileDeprecated", "false"), // it is /dev/null, below
     ].map(|(name, value)| (name.to_string(), value)).to_vec();
     let mut names = own_settings(folder);
     nested_settings(folder, 0, &mut names);
@@ -160,6 +174,8 @@ fn silence(folder: &Path, command: &mut Command) {
     command.env("GIT_CONFIG_COUNT", (had + set.len()).to_string());
     // No transport, so none that is a command; and a missing object is missing.
     command.env("GIT_ALLOW_PROTOCOL", "none").env("GIT_NO_LAZY_FETCH", "1").env("GIT_TERMINAL_PROMPT", "0");
+    // Nor does an object stand in for another one, or a commit have other parents than it says.
+    command.env("GIT_NO_REPLACE_OBJECTS", "1").env("GIT_GRAFT_FILE", "/dev/null");
 }
 
 /// Standard output, without the line ends after it; None when git fails. Its messages are not shown.
