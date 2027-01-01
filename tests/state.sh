@@ -1869,6 +1869,15 @@ t_danger_command() {   # a check that deploys runs only with the person's yes to
   rm "$T/called"; ok exec data "dropdb test"; rm "$T/called"; export LBO_LOOP_SESSION=1; no "dropdb can lose data" exec data "dropdb test"; gone_from "$T/called"
   unset LBO_LOOP_SESSION; ok backlog set R01 '{"checks":["dropdb test"],"data_risk":"all","data_checks":["dropdb test"]}'; export LBO_LOOP_SESSION=1; ok exec data "dropdb test"; unset LBO_LOOP_SESSION
 }
+t_secrets() {   # a key that passes by is in no file that lbo saves
+  local key=ghp_a8Kd02LmQz7Xw4 more=Rt9Bv1a8Kd02LmQz7Xw4; key=$key$more; local -x APP_SECRET=q7Wm-plain-Zr3k
+  nowhere() { checks=$((checks + 1)); ! grep -rlF -e "$key" -e "$APP_SECRET" "$LBO_HOME" --exclude-dir=wt --exclude-dir=objects > "$T/out" 2>/dev/null || fail "$1: a file has the key"; }
+  proving; put "$I" src/a.x "token = '$key'" key; put "$I" src/b.sh 'cat src/a.x; echo "$APP_SECRET"; exit 1' show
+  no "exit 1" exec show "sh src/b.sh"; no_says "$key"; no_says "$APP_SECRET"; says "[hidden by lbo]"; nowhere "a log"
+  ok request "sign in with $key please"; nowhere "a request"; ok decide q "is it $key?" "yes, $key" "because $APP_SECRET"; nowhere "a decision"; ok loop note "used $key"; nowhere "the board"
+  no "lbo saves every command" exec x "TOKEN=$key make"; no "lbo does not save those" backlog set R02 "$(jq -n --arg c "curl -H 'x: $key' a" '{checks: [$c]}')"; no "lbo does not save those" feature check "echo $key"; nowhere "a check"
+  ok diff; nowhere "the diff for a review"; echo "- it is $key" > "$S/findings/security-R01.md"; echo "use $APP_SECRET" > "$S/reqs/R09.md"; echo '{"id":"R09"}' > "$S/drafts/R09.json"; "$L" accept R09 > "$T/out" 2>&1 || true; says "had something like a key"; nowhere "what an agent wrote"
+}
 t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
   local x
   for x in "diffcheck R01: only \`touch $T/ran\`; touch $T/ran" "$L diffcheck R01: \$(touch $T/ran) & nothing else" "diffcheck: a | touch $T/ran"; do

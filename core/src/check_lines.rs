@@ -293,7 +293,7 @@ fn quoted(inside: &str, home: &str) -> Option<String> {
 mod tests {
     use serde_json::json;
 
-    use super::check_lines;
+    use super::{Diffcheck, check_lines, diffcheck};
 
     fn line(check: &str) -> Option<(String, Option<String>, u64)> {
         let board = json!({"feature": {"checks": [check]}});

@@ -54,6 +54,7 @@ mod requirement;
 mod roles;
 mod rules;
 mod runtime;
+mod secrets;
 mod stale;
 mod status;
 mod store;

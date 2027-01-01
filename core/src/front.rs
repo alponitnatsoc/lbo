@@ -12,7 +12,7 @@ use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::out::Out;
 use crate::view::{self, Colours};
-use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, rules, update};
+use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, rules, secrets, update};
 
 #[derive(Clone, Copy)]
 pub enum Program {
@@ -81,10 +81,23 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
             return Err(Failure::new(1, "unfinished state write: run lbo recover first"));
         }
     }
+    // Agents write these files themselves; `diff` writes what the change has.
+    let sweep = || {
+        if let Ok(root) = ctx.root() {
+            secrets::sweep(&ctx.project_path(&root));
+        }
+    };
+    if matches!(command, "accept" | "start" | "finish" | "close" | "land" | "park" | "backlog") {
+        sweep();
+    }
     if takes_the_lock(command, args) {
         lock::state(&ctx.home)?;
     }
-    cmd::run(ctx, command, args, out)
+    let result = cmd::run(ctx, command, args, out);
+    if command == "diff" {
+        sweep();
+    }
+    result
 }
 
 /// The commands that hold the state lock from their start to their end.

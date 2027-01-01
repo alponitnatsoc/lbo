@@ -15,6 +15,7 @@ use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
 use crate::paths::names_checkout;
 use crate::requirement::ACCEPT_FORM;
+use crate::secrets::has_one;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
 use crate::trust::{KINDS, RUNNERS, kind_of, settle_kind, unsaid_kind};
@@ -27,6 +28,12 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
 /// Asked of checks that enter the backlog; those already in it are left as they are.
 pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Failure> {
     for (at, check) in checks.iter().enumerate() {
+        if has_one(check) {
+            return refuse(format!(
+                "check {} of {of} has something like a key, a token or a password in it, and lbo does not save those. Put it into the environment before the run, and name only the variable in the check ($NAME); nothing was saved",
+                at + 1
+            ));
+        }
         if let Some(named) = names_checkout(check, &folders.root) {
             return refuse(format!(
                 "check {} of {of} names the main checkout ({named}), which does not have the change, so it would test the old code: {check}\n  \

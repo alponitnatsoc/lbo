@@ -43,6 +43,9 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   subscription. `--allow-alternative-auth` passes it on.
 - lbo finds by itself what a change or a check can do that cannot be taken back. Dropping or migrating data needs a passing data check or your own yes;
   deploying, publishing or pushing needs your own yes. Before, this depended on what the draft said.
+- Keys, tokens, passwords and private keys are taken out of what lbo saves: check logs, requests, drafts, decisions, findings and review diffs. It knows
+  common kinds of keys, values behind such names, and the values of variables named like a secret. A check with one in its text is refused: name a
+  variable instead. While a check runs, its log is not cleaned yet.
 
 ## [0.12.0] - 2027-01-01
 

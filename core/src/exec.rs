@@ -21,6 +21,7 @@ use crate::landing::Repo;
 use crate::model::{self, text};
 use crate::out::Out;
 use crate::rules::in_session;
+use crate::secrets::{has_one, hide_in};
 use crate::time::Seconds;
 use crate::{Failure, content, git, process, sys, unset};
 
@@ -279,6 +280,9 @@ fn append(file: &Path, bytes: &[u8]) -> Result<(), Failure> {
 /// Runs the check `request.times` times and returns the exit code of the last run: 0 when all passed, 124 past a limit,
 /// 143 when lbo was told to stop. What `lbo exec` prints goes to `out`. Refusals come back as a `Failure`.
 pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
+    if has_one(request.command) {
+        return Err(Failure::new(1, "no check was run: the command has something like a key, a token or a password in it, and lbo saves every command. Put it into the environment, and name only the variable in the command ($NAME)".to_string()));
+    }
     if diffcheck(request.command) == Some(Diffcheck::Unclear) {
         return Err(Failure::new(1, format!(
             "no check was run: this describes a diffcheck, and a shell would act on characters in it: {}. Landing compares the changed files itself, so such a line is \
@@ -432,6 +436,7 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             }
         };
         let secs = now() - start;
+        hide_in(&log);
         why = None;
         rc = match end {
             End::Exited(code) => code,
