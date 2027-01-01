@@ -4,6 +4,7 @@
 # A session is a stand-in script: it does what $T/work says. Many are dishonest.
 #   tests/overnight.sh                all of them, several at once; JOBS=<n> sets how many; ONLY=<name> runs one
 #   SKILL_UNDER_TEST=<folder>         tests another checkout, such as an older version that should fail
+# shellcheck disable=SC2089,SC2090  # lines of a stand-in test, which are written to a file as they are
 set -u
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null LBO_NO_UPDATE_CHECK=1 LBO_PLAIN=1
 # shellcheck disable=SC2046
