@@ -29,6 +29,9 @@ jobs:
           else
             rustup toolchain install 1.101.0 --profile minimal
             cargo build --release --locked --manifest-path core/Cargo.toml
+            # it starts unattended loops, which need a sandbox for their checks
+            sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+            sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 || true
             tests/smoke.sh
           fi
 
@@ -77,15 +80,17 @@ jobs:
       - name: Controller and deferred checks
         if: steps.scope.outputs.full != 'false'
         run: tests/controller.sh
+      - name: The sandbox that an unattended loop needs for its checks
+        if: steps.scope.outputs.full != 'false'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Unattended loop driver
         if: steps.scope.outputs.full != 'false'
         run: tests/driver.sh
       - name: What an unattended loop needs (checks in a sandbox, landings by the driver)
         if: steps.scope.outputs.full != 'false'
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
-          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0 || true
-          tests/overnight.sh
+        run: tests/overnight.sh
       - name: Installation, onboarding and terminal commands
         if: steps.scope.outputs.full != 'false'
         run: |
