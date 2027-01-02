@@ -412,6 +412,21 @@ lbo backlog requeue R12
 
 `<JSON>` is the JSON itself, a file with it, or `-` for standard input.
 
+### `approved-checks`
+
+Lists the test commands that `lbo-loop --unattended` may run outside its sandbox, or changes that list. It is empty until you add one.
+
+**When:** a check needs a browser, a simulator, the network or a sandbox of its own, so that its requirement is parked each time.
+
+```bash
+lbo approved-checks                              # the list
+lbo approved-checks add "npm run test:e2e"       # the whole command, in quotes
+lbo approved-checks remove "npm run test:e2e"
+```
+
+Such a check can run code that an agent wrote, with access to your files and the internet. Only the exact command counts: `npm run test:e2e -- --headed`
+is another one. It works only in a terminal of your own, not in a session of Claude Code or Codex. More in [unattended runs](unattended.md#checks-outside-the-sandbox).
+
 ### `batch`
 
 Runs the checks that were left for later, all together, on a copy of what is in your branch. Your files are not touched.

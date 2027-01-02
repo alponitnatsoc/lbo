@@ -14,6 +14,9 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 - **Checks in a sandbox.** Those checks run without network, credentials or env files, and write to nothing but their own checkout and a temporary
   folder. Each run has a checkout of its own, so no check can help the next one. Without a sandbox that works, `--unattended` refuses to start and
   says why. Linux needs bubblewrap. On macOS a check can still read the environment variables of your other programs (docs/unattended.md).
+- **Checks that you approve may run outside that sandbox.** `lbo approved-checks add "<command>"`, in a terminal of your own, for tests that need a
+  browser, a simulator or a sandbox of their own. Only the exact command counts, and the list is empty until you add one. The loop lists them at its
+  start, names the landings that relied on one, and stops when its records, the lbo that runs or your branch changed during such a check.
 - **What a session changes in the plan is put back.** After each session of an unattended loop, requirements, settings, goals and requests are as you
   confirmed them, and a requirement that a session added by itself is parked. What you do in a terminal of your own while the loop runs counts at once.
 - **A request that already works is not built.** In an unattended loop the acceptance examples become tests first, and `lbo examples` runs them on the

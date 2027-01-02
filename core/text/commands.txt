@@ -74,6 +74,8 @@
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
 #   lbo.sh review              what was decided in your name, the riskiest first: keep it, or give another answer
 #   lbo.sh review keep <id>|all | change <id> "<your answer>" | check     check: fails while a critical one is not confirmed
+#   lbo.sh approved-checks [add "<command>" | remove "<command>"]   the checks that lbo-loop may run outside its sandbox
+#                             only the person changes it, in a terminal of their own; the whole command has to be the same
 #   lbo.sh projects             every onboarded project with its loop and backlog status
 #   lbo.sh clean                remove this repo's external worktrees (branches are kept)
 #   lbo.sh roles [item]         which roles run for a requirement, and with which model on Claude Code and Codex

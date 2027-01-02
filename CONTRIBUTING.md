@@ -88,6 +88,7 @@ It also checks internal links. Update affected documentation with the change. No
 | `core/src/front.rs`, `view.rs` | What surrounds every command (lock, notes, refresh), and what a person sees in a terminal for the plain lines that agents get |
 | `core/src/context.rs`, `git.rs`, `config.rs`, `owner.rs`, `sys.rs` | Folders and the project; git; settings and role-file locks; which session owns work; the only `unsafe` code |
 | `core/src/exec.rs`, `proof.rs`, `landing.rs`, `content.rs`, `check_lines.rs` | Running checks, what has passed on which content, and landing |
+| `core/src/check_sandbox.rs`, `outside.rs` | The sandbox for the checks of an unattended loop, and the checks that the person approved to run outside it |
 | `core/src/roles.rs`, `install.rs`, `survey.rs`, `runtime.rs` | Role agents and their files, `setup`, what `init` and `doctor` find, provider sign-in |
 | `core/src/main.rs`, `args.rs` | The list of commands; the options and JSON they are given |
 | `core/src/folders.rs`, `model.rs`, `locate.rs` | Every path to a state file; one type per state file, unknown fields kept; the field a JSON error is about |

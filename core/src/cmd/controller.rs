@@ -17,7 +17,7 @@ use crate::exec::{self, Request};
 use crate::out::Out;
 use crate::proof::Run;
 use crate::trust::{Kind, Red};
-use crate::{Failure, desk, examples, front, git, lock, one_worktree, owner};
+use crate::{Failure, desk, examples, front, git, lock, one_worktree, outside, owner};
 
 /// Why a command ends before its last line: `die`, or a command that it called has said why and gave this code.
 enum Stop {
@@ -94,7 +94,10 @@ fn run_check(repo: &Repo, check: &Check, folder: &Path, label: &str, out: &mut O
     }
     let name = if check.wrapped && !check.name.is_empty() { &check.name } else { label };
     args.extend([name.to_string(), command.to_string()]);
-    let code = super::exec::run_in(repo.ctx, folder, &args, out).unwrap_or_else(|failure| front::complain(&failure));
+    let code = match super::exec::run_in(repo.ctx, folder, &args, out) {
+        Err(failure) if failure.code == outside::CHANGED => return Err(Stop::Failure(failure)), // nothing more is run or compared
+        ran => ran.unwrap_or_else(|failure| front::complain(&failure)),
+    };
     Ok(match succeeded(code) {
         Ok(()) => Ok(()),
         Err(_) => Err(code),
@@ -198,6 +201,10 @@ fn verify_plan(repo: &Repo, out: &mut Out) -> Result<(), Stop> {
     let plan = repo.needed_checks();
     check_checkout(repo, &folder, &tip, &branch)?;
     for (index, check) in plan.iter().enumerate().map(|(at, check)| (at + 1, check)) {
+        if check.cmd.as_deref().is_some_and(|command| outside::left_to_driver(&repo.state, command)) {
+            out.say(format!("check {index}: lbo-loop runs it itself at the landing, outside the sandbox, as the person approved"));
+            continue;
+        }
         let passed = repo.passed(check, &tree, None);
         if passed.ok {
             out.say(format!("check {index}: recorded pass"));

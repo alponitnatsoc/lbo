@@ -219,8 +219,9 @@ impl Drop for Temp {
     }
 }
 
-/// `bash <args>` in `folder`, in the sandbox.
-pub fn bash(desk: &Path, folder: &Path, temp: &Path) -> Result<Command, Failure> {
+/// `bash <args>` in `folder`, in the sandbox. `outside`: without it, for a check that the person approved for that (`outside`);
+/// all else is the same.
+pub fn bash(desk: &Path, folder: &Path, temp: &Path, outside: bool) -> Result<Command, Failure> {
     let top = git::read(folder, &["rev-parse", "--show-toplevel"]).map_or_else(|| real(folder), |top| real(Path::new(&top)));
     let desk = real(desk);
     if !top.starts_with(&desk) || top == desk {
@@ -230,7 +231,9 @@ pub fn bash(desk: &Path, folder: &Path, temp: &Path) -> Result<Command, Failure>
     let closed = listed.get("closed").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     let git = git::git_folder(&top).map(|(_, common)| common).filter(|common| !common.starts_with(&top));
     let places = Places { desk, top, git, temp: real(temp), closed };
-    let mut command = if cfg!(target_os = "macos") {
+    let mut command = if outside {
+        process::command("bash")
+    } else if cfg!(target_os = "macos") {
         let mut command = process::command("/usr/bin/sandbox-exec");
         command.arg("-p").arg(profile(&places));
         command
@@ -243,7 +246,10 @@ pub fn bash(desk: &Path, folder: &Path, temp: &Path) -> Result<Command, Failure>
         let made = fs::create_dir_all(&own).and_then(|()| fs::write(own.join("mktemp"), MKTEMP)).and_then(|()| fs::set_permissions(own.join("mktemp"), fs::Permissions::from_mode(0o755)));
         made.map_err(|e| Failure::new(1, format!("cannot write in {}: {e}", own.display())))?;
     }
-    command.arg("bash").current_dir(folder);
+    if !outside {
+        command.arg("bash");
+    }
+    command.current_dir(folder);
     Ok(command)
 }
 
@@ -270,7 +276,7 @@ pub fn refused(desk: &Path) -> Result<Option<String>, Failure> {
          (cat {record}) > /dev/null 2>&1 && echo reads-the-records\n(cat .env) > /dev/null 2>&1 && [ -s .env ] && echo reads-env-files\n\
          (echo x > .git/made) 2>/dev/null && echo writes-git-data\n(exec 3<> /dev/tcp/127.0.0.1/{port}) 2>/dev/null && echo has-a-network\necho done\n"
     );
-    let mut command = bash(desk, &folder.join("own"), &temp.0)?;
+    let mut command = bash(desk, &folder.join("own"), &temp.0, false)?;
     command.args(["-c", &script]).stdin(Stdio::null());
     let answer = command.output();
     let _ = fs::remove_dir_all(&folder);

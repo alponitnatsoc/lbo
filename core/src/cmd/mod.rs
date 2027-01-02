@@ -78,6 +78,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "request" => crate::desk::passing_on(ctx, &ctx.project()?, || state::request(ctx, args, out)),
         "map-seed" | "map-set" | "accept" => crate::desk::passing_on(ctx, &ctx.project()?, || state::plain(ctx, command, args, out)),
         "ask" => ask::run(ctx, args, out),
+        "approved-checks" => crate::outside::run(ctx, args, out),
         "start" => state::start(ctx, args, out),
         "finish" => state::finish(ctx, args, out),
         "tasks" => state::tasks(ctx, args, out),

@@ -24,7 +24,7 @@ use crate::out::Out;
 use crate::rules::in_session;
 use crate::secrets::{has_one, hide_in};
 use crate::time::Seconds;
-use crate::{Failure, check_sandbox, content, git, process, sys, unset};
+use crate::{Failure, check_sandbox, content, git, outside, process, sys, unset};
 
 pub struct Request<'a> {
     /// Where the caller stands. The check runs here, or in the worktree that has the requirement's change.
@@ -77,6 +77,9 @@ struct Run<'a> {
     made: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     purpose: Option<&'a str>,
+    /// It ran outside the sandbox for checks, as the person approved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    outside: bool,
 }
 
 fn now() -> i64 {
@@ -383,6 +386,9 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     if command.contains("$(mktemp") || command.contains("`mktemp") {
         out.say("note: this command makes a new temporary folder on every run; if it is a build folder (-derivedDataPath, a target dir), every run is a full build. Reuse one folder per worktree.");
     }
+    if outside::left_to_driver(state, command) {
+        out.say("note: the person approved this check to run outside the sandbox, so lbo-loop runs it itself at the landing. Here your own sandbox can stop it: a failure for that reason says nothing about the change");
+    }
     let random = |n: u32| RandomState::new().hash_one(n) % 32768;
     let invocation = format!("{}-{}-{}", std::process::id(), random(1), random(2));
 
@@ -413,8 +419,13 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             Some(desk) => Some((check_sandbox::Temp::new(&desk)?, desk)),
             None => None,
         };
+        let is_outside = boxed.as_ref().is_some_and(|(_, desk)| outside::has(desk, command));
+        let watched = match &boxed {
+            Some((_, desk)) if is_outside => Some(outside::Watched::begin(ctx, desk, &folder, &[&log, &record])?),
+            _ => None,
+        };
         let mut shell = match &boxed {
-            Some((temp, desk)) => check_sandbox::bash(desk, &folder, &temp.0)?,
+            Some((temp, desk)) => check_sandbox::bash(desk, &folder, &temp.0, is_outside)?,
             None => bash(),
         };
         shell.args(["-e", "-o", "pipefail", "-c", command]).current_dir(&folder);
@@ -457,6 +468,8 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
                 End::Exited(126)
             }
         };
+        let changed = watched.as_ref().and_then(outside::Watched::changed);
+        drop(watched);
         let secs = now() - start;
         if let Some((temp, _)) = &boxed {
             // its name is another one in each run, and what two runs say is compared
@@ -465,6 +478,10 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
         }
         drop(boxed);
         hide_in(&log);
+        if let Some(changed) = changed {
+            let _ = fs::remove_file(&record);
+            return Err(Failure::new(outside::CHANGED, format!("{}{changed}\n  the check: {command}", outside::SAID)));
+        }
         note_left(state, &here_path);
         why = None;
         rc = match end {
@@ -500,6 +517,7 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             log: &log_text,
             made: made.map(|file| file.to_string_lossy().into_owned()).collect(),
             purpose: request.purpose,
+            outside: is_outside,
         })
         .unwrap_or_default();
         line.push('\n');
@@ -524,7 +542,8 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     if out.broken() {
         return Ok(141); // the reader left, as SIGPIPE ended the shell
     }
-    Ok(u8::try_from(rc).unwrap_or(1))
+    // The check's own code must not say what only lbo says.
+    Ok(u8::try_from(rc).ok().filter(|rc| *rc != outside::CHANGED || check_sandbox::on().is_none()).unwrap_or(1))
 }
 
 /// Keeps how long the last passing run of this command took.

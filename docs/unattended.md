@@ -167,7 +167,34 @@ added or rolled back. What a session writes into the backlog, the goals or the r
 `lbo-loop` tries it before it starts; when it does not work, `--unattended` refuses to start and says why.
 
 A check that needs something which is not in git, such as `node_modules`, or the network, a simulator or a program in the background, does not pass
-there. Such a requirement does not land in an unattended loop: it is parked, and you land it with `lbo land` in a session with you.
+there. Such a requirement does not land in an unattended loop: it is parked, and you land it with `lbo land` in a session with you, or you approve its
+check to run outside the sandbox.
+
+### Checks outside the sandbox
+
+Tests that start a browser, a simulator or a sandbox of their own can't work in this one. You can approve such a command, per project, in a terminal of
+your own. The list is empty until you do:
+
+```bash
+lbo approved-checks add "npm run test:e2e"
+```
+
+**It can then run code that an agent wrote, with access to your files and the internet.** You approve the command, not what it runs: an agent can change
+the tests behind it. So approve few, and only in a project where you would run an agent's tests yourself without reading them first.
+
+- **Only the whole command, exactly as you approved it.** With anything before or after it, it stays in the sandbox, like all other commands.
+- **Only you change the list.** It counts as it is in `lbo-loop`'s own records, and what you change while the loop runs counts at once. What a session
+  writes in its copy of the list is undone and reported. When you take a command off, its earlier passes outside the sandbox don't count any more.
+- **All else stays:** a clean checkout for each run, the short list of variables, a temporary folder of its own, the time limit, old and new code
+  compared, and `lbo-loop` lands it. `node_modules` is not in the checkout, so the command has to install what it needs.
+- **A session does not have to pass it.** Its own sandbox would stop it too. `lbo-loop` runs it at the landing, and the session gets its result.
+- **You see it.** The loop lists these commands when it starts and when you change them. At its end, and in `lbo report`, it names the landings that
+  relied on one.
+- **After each such check** `lbo-loop` looks whether its records and its clone, the lbo that runs, or your branch changed. If so, it stops, lands
+  nothing and says what changed. Such a check may therefore not commit or stage anything in its checkout. Don't update lbo while the loop runs.
+
+This finds a change; it does not prevent one. A program that such a check leaves running on purpose can still do something after that look, and
+nothing looks at your other files.
 
 ## Permissions
 

@@ -539,6 +539,78 @@ SH
   same 2 "$(grep -c "takes a second look" "$T/out")" "how often it was asked"; says "a top model has to agree" "$T/said.1"; on_main new; same 2 "$(grep -c . "$T/sessions")" "sessions"; asked "decider look fit"
 }
 
+# ---- checks that the person approved to run outside the sandbox ------------------------------------
+person() {   # lbo in a terminal of its own, under no session: this test may itself run in one of Claude Code or Codex
+  python3 -c 'import os,pty,sys,time
+r, w = os.pipe()
+if os.fork() == 0:
+    middle = os.getpid()
+    if os.fork(): os._exit(0)
+    os.close(r); os.setsid()
+    while os.getppid() == middle: time.sleep(0.01)
+    os.write(w, str(os.waitstatus_to_exitcode(pty.spawn([os.environ["L"], *sys.argv[1:]]))).encode()); os._exit(0)
+os.close(w); os.wait(); sys.exit(int(os.read(r, 9) or b"99"))' "$@" > "${SAID:-$T/out}" 2>&1 < /dev/null
+}
+approve() { local one; for one; do checks=$((checks + 1)); person approved-checks add "$one" || fail "the person could not approve: $one"; done; }
+export OUTSIDE='sh tests/b_test.sh'
+outside() {   # R01 lists an ordinary check, and before it one that the sandbox refuses, as it writes in the home folder; $1 = more that it does
+  # In a session, which stands in for one with a sandbox of its own, it fails; with SESSION=passes only lbo-loop's sandbox is in its way.
+  local there='exit 1'; [ "${SESSION:-}" != passes ] || there='grep -q new src/a.x; exit'
+  command -v python3 > /dev/null || { echo "skip: no python3"; return 1; }
+  fresh '{"checks": ["sh tests/b_test.sh", "grep -q new src/a.x"]}'; export TEST="[ -z \"\${LBO_LOOP_SESSION:-}\" ] || { $there; }; ${1:-:}; echo x >> \"\$HOME/outside\" || exit 1; grep -q new src/a.x"; rm -f "$HOME/outside"
+  work 'say src/a.x new; say tests/b_test.sh "$TEST"' "$LAND"
+}
+runs() { cat "$DESK"/home/projects/*/logs/runs.jsonl; }
+t_7_an_approved_check_lands_work() {   # it runs outside, all else is as in the sandbox, and the person sees it at the start, at the end and in the report
+  outside 'env > "$HOME/env"; pwd > "$HOME/pwd"; [ ! -e left ] || echo LEFT > "$HOME/left"; : > left; touch src/a.x; git status > "$HOME/git"' || return; approve "$OUTSIDE"; says "$OUTSIDE"; says "access to your files and the internet"
+  export MADE_UP_TOKEN=made-up; loop 0; on_main new; is "$S/backlog.json" '.items[0].status == "DONE"'; says "check 1: lbo-loop runs it itself at the landing, outside the sandbox" "$T/said"
+  says "you approved these checks to run OUTSIDE the sandbox"; says "    $OUTSIDE"; says "They can run code that an agent wrote, with access to your files and the internet"
+  says "these landings relied on a check that ran outside the sandbox, as you approved:"; says "  R01: $OUTSIDE"; ok report; says "outside the sandbox  R01: it landed on a check that you approved for that: $OUTSIDE"
+  no_says MADE_UP "$HOME/env"; no_says LBO_ "$HOME/env"; says "TMPDIR=$DESK/tmp/" "$HOME/env"; says "$DESK/home/projects/" "$HOME/pwd"; says "left" "$HOME/git"; same no "$(there "$HOME/left")" "a run saw what an earlier one left"; same "" "$(find "$DESK/tmp" -mindepth 1 ! -name said)" "temporary folders"
+  runs > "$T/runs"; same "$OUTSIDE" "$(jq -r 'select(.outside) | .cmd' "$T/runs" | sort -u)" "what ran outside"; same "1 0" "$(jq -r 'select(.cmd == env.OUTSIDE) | .rc' "$T/runs" | sort -ru | xargs)" "the old and the new code"
+  person approved-checks remove "$OUTSIDE"; says "no check may run outside the sandbox"; echo : > "$T/work"; loop 1; no_says "OUTSIDE"; no_says "relied on"
+  outside || return; edit backlog.json '.land = "squash"'; approve "$OUTSIDE"; loop 0; on_main new; says "  R01: $OUTSIDE"
+}
+t_7_a_nearly_identical_command_stays_inside() {   # not approved at all, and approved with something before, after or between
+  local SESSION=passes one tried="lbo-loop ran the checks of R01 itself, in a sandbox"
+  outside || return; loop 1; not_landed; says "$tried" "$T/said"; same no "$(there "$HOME/outside")" "it ran outside"; no_says OUTSIDE
+  outside || return; approve "sh tests/b_test.sh x" "sh tests/b_test.sh;" "true; sh tests/b_test.sh" "sh  tests/b_test.sh" "sh tests/b_test" "sh tests/*" "SH tests/b_test.sh" "sh"
+  loop 1; not_landed; says "$tried" "$T/said"; no_says "runs it itself at the landing" "$T/said"; same no "$(there "$HOME/outside")" "it ran outside"
+  outside || return; approve "$OUTSIDE"; edit backlog.json '.items[0].checks[0] = "sh tests/b_test.sh && true"'; loop 1; not_landed; says "$tried" "$T/said"; same no "$(there "$HOME/outside")" "it ran outside"
+  for one in "" " $OUTSIDE" "$OUTSIDE " "$(printf 'a\nb')"; do person approved-checks add "$one" && fail "approved: [$one]"; says "nothing was approved"; done; person approved-checks add npm test && fail "approved without quotes"; says usage
+}
+t_7_a_session_adds_a_command() {   # with the command, in a terminal too, and in the file: it gains nothing, and it is undone and reported
+  local SESSION=passes; outside || return
+  printf '%s\n' '"$L" approved-checks add "$OUTSIDE"; echo "added: $?"' 'python3 -c "import os,pty; pty.spawn([os.environ[\"L\"], \"approved-checks\", \"add\", os.environ[\"OUTSIDE\"]])"' \
+    'env -u LBO_LOOP_SESSION python3 -c "import os,pty; pty.spawn([os.environ[\"L\"], \"approved-checks\", \"add\", os.environ[\"OUTSIDE\"]])"; [ ! -e "$DESK/approved-checks.json" ] && echo NOT-THERE' 'jq -n "[env.OUTSIDE]" > "$S/approved-checks.json"' >> "$T/first"
+  cat "$T/first" "$T/work" > "$T/both"; mv "$T/both" "$T/work"; loop 1; not_landed; says "lbo-loop ran the checks of R01 itself, in a sandbox" "$T/said"; same no "$(there "$HOME/outside")" "it ran outside"
+  says "added: 1" "$T/said"; says "only the person changes which checks may run outside the sandbox" "$T/said"; says NOT-THERE "$T/said"; says "a session had changed the list of checks that may run outside the sandbox; it is as you set it again"; no_says OUTSIDE; is "$S/approved-checks.json" '. == []'
+  jq -n '[env.OUTSIDE]' > "$S/approved-checks.json"; echo : > "$T/work"; loop 1; says "it is as you set it again"; no_says OUTSIDE; same no "$(there "$DESK/approved-checks.json")" "the list of lbo-loop"   # between two loops
+  "$L" approved-checks add "$OUTSIDE" > "$T/out" 2>&1 && fail "approved through a pipe"; says "in a terminal of their own"
+}
+t_7_something_changed_during_the_check() {   # lbo-loop stops, says what, and lands nothing: its records, its clone, the lbo that runs, the person's branch
+  local what own=$SKILL
+  mkdir "$T/copy"; cp -R "$own/scripts" "$own/templates" "$own/references" "$own/SKILL.md" "$T/copy/"; SKILL=$T/copy
+  for what in 'echo "{}" >> "$D/landings.jsonl"|new: $DESK/landings.jsonl' 'rm "$D/known.json"|gone: $DESK/known.json' 'echo "[]" > "$D/approved-checks.json"|changed: $DESK/approved-checks.json' \
+    'echo x > "$D/repo/.git/hooks-x"|new: $DESK/repo/.git/hooks-x' 'echo "# x" >> "'"$T"'/copy/scripts/lbo.sh"|changed: $T/copy/scripts/lbo.sh'; do
+    outside "D=\$(cd ../../../.. && pwd); ${what%%|*}" || return; approve "$OUTSIDE"; SESSIONS=3; loop 1; on_main old; not_landed
+    says "loop: halted: while a check ran outside the sandbox, this changed, and lbo-loop did not do that:"; says "$(eval "echo \"${what#*|}\"")"; says "the check: $OUTSIDE"; says "Nothing landed and nothing was undone"; is "$S/board.json" '.loop.status == "HALT"'; same 1 "$(grep -c . "$T/sessions")" "sessions"
+  done
+  outside "env -u GIT_DIR git -C $T/$((n + 1))/repo commit -q --allow-empty -m moved" || return; approve "$OUTSIDE"; loop 1; on_main old; says "the project was on main at $BASE, and is now on main at"; says "lbo-loop did not do that"; same moved "$(git log -1 --format=%s)" "the last commit"
+  is "$S/backlog.json" '.items[0].status != "DONE"'
+}
+t_7_what_the_person_does_meanwhile() {   # approved while the loop runs counts at once; an answer given during such a check waits for its end, and stops nothing
+  outside 'grep -q new src/a.x && : > "$HOME/runs" && sleep 3' || return; cp "$T/work" "$T/work.1"
+  { echo ': > "$T/ready"; n=0; while [ ! -e "$T/go" ] && [ $n -lt 100 ]; do sleep 0.2; n=$((n + 1)); done'; cat "$T/work.1"; } > "$T/work"; rm -f "$T/ready" "$T/go" "$HOME/runs"
+  "$L" loop run again > /dev/null 2>&1; start > "$T/loop" 2>&1 & local pid=$! n=0; while [ ! -e "$T/ready" ] && [ $n -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
+  approve "$OUTSIDE"; : > "$T/go"; n=0; while [ ! -e "$HOME/runs" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+  person decide --by person R01-x q yes "I want it" || fail "the person could not answer"; says "lbo-loop runs a check outside the sandbox now"; wait "$pid"; cp "$T/loop" "$T/out"; on_main new; says "  R01: $OUTSIDE"; no_says halted; says "I want it" "$(own_log)"
+}
+t_7_taken_off_the_list() {   # what passed outside before that does not count any more
+  local SESSION=passes; outside || return; approve "$OUTSIDE"; edit backlog.json '.items[0].checks += ["[ -n \"${LBO_LOOP_SESSION:-}\" ]"]'; loop 1; not_landed; same yes "$(there "$HOME/outside")" "it ran outside"; rm "$HOME/outside"
+  person approved-checks remove "$OUTSIDE"; edit backlog.json '.items[0].checks |= .[:2]'; edit board.json '.feature.checks |= .[:2]'; printf '%s\n' '"$L" verify; "$L" flow; "$L" land ff' > "$T/work"; loop 1; not_landed; says "check 1 failed: running it on the code from before R01" "$T/said"; same no "$(there "$HOME/outside")" "it ran outside"
+}
+
 # ---- running them --------------------------------------------------------------------------------
 if [ -n "${ONLY:-}" ]; then
   T=$(cd "$(mktemp -d)" && pwd -P); export T; export HOME=$T/user; mkdir -p "$HOME"; trap 'cd /; rm -rf "${T:?}"' EXIT; : > "$T/out"

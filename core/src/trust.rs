@@ -292,6 +292,9 @@ impl Repo<'_> {
         let tree = self.old_with_tests(&from, &tip, &[])?;
         // One that waits for the full run need not have passed on what lands.
         let commands: Vec<String> = self.needed_checks().into_iter().filter(|check| !check.deferred).filter_map(|check| check.cmd).collect();
+        if commands.iter().any(|command| crate::outside::left_to_driver(&self.state, command)) {
+            return Ok(None); // lbo-loop compares the old and the new code itself
+        }
         let shown = self.reds(&tree).iter().any(|red| field(red, "result") == "red" && commands.iter().any(|command| command == field(red, "cmd")));
         Ok((!shown).then_some((tree, tip)))
     }

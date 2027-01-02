@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::{Failure, looks};
 use crate::cmd::review;
 use crate::folders::Folders;
+use crate::landing::{field, strings};
 use crate::status::{in_your_name, show_missing};
 use crate::model::{self, Backlog, Decision, Item, ItemStatus, shown, text};
 
@@ -21,6 +22,7 @@ pub fn run(folders: &Folders, out: &mut String) -> Result<ExitCode, Failure> {
     show_row(&["id", "method", "quota%", "tasks", "retries", "blocked", "fix-rounds", "stops", "sessions"], out);
     let backlog: Backlog = model::read(&path)?;
     show_items(&backlog, out);
+    show_outside(&backlog, folders, out);
 
     let decisions = folders.decisions();
     if decisions.is_file() {
@@ -89,6 +91,18 @@ fn show_items(backlog: &Backlog, out: &mut String) {
         backlog.items.iter().filter(|item| item.has_landed()).filter(|item| item.checkpoint.is_some()).map(|item| item.id.clone()).collect();
     if !checkpoints.is_empty() {
         let _ = writeln!(out, "checkpoints (lbo.sh rollback <id>): {}", checkpoints.join(" "));
+    }
+}
+
+/// Landings of lbo-loop that relied on a check outside the sandbox, from its own records.
+fn show_outside(backlog: &Backlog, folders: &Folders, out: &mut String) {
+    let landings = crate::proof::records_in(&crate::desk::folder_of(&folders.home, &folders.project).join("landings.jsonl"));
+    for item in backlog.items.iter().filter(|item| item.has_landed()) {
+        let last = landings.iter().rfind(|line| field(line, "req") == item.id).filter(|line| field(line, "state") == "landed");
+        let checks = last.map(|line| strings(line, "outside")).unwrap_or_default();
+        if !checks.is_empty() {
+            let _ = writeln!(out, "outside the sandbox  {}: it landed on a check that you approved for that: {}", item.id, checks.join("; "));
+        }
     }
 }
 

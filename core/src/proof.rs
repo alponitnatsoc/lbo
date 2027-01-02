@@ -17,7 +17,7 @@ use crate::context::Ctx;
 use crate::landing::{LandingState, Repo, array, fed, field, in_paths, plain, stdout_of, strings};
 use crate::out::Out;
 use crate::trust::Kind;
-use crate::{Failure, cmd, content, front, git};
+use crate::{Failure, check_sandbox, cmd, content, front, git, outside};
 
 /// Runs of the same check, in the record of `exec`.
 #[derive(Clone)]
@@ -338,6 +338,8 @@ impl Repo<'_> {
     /// complete invocation can prove -n, on the same commit and content throughout.
     pub fn evidence(&self, check: &Check) -> Vec<Run> {
         let Some(command) = &check.cmd else { return Vec::new() };
+        // Taken off the list: what it did outside the sandbox does not count any more.
+        let is_revoked = check_sandbox::on().is_some_and(|desk| !outside::has(&desk, command));
         let root = self.root.to_string_lossy();
         let state = self.state.to_string_lossy();
         let (full, worktrees) = (format!("{state}/full"), format!("{state}/wt/"));
@@ -357,6 +359,9 @@ impl Repo<'_> {
                 i: number("i"),
                 repeat: number("repeat"),
             };
+            if is_revoked && truthy(r.get("outside")) {
+                continue;
+            }
             if field(&r, "cmd") != command || record.tree.is_empty() || record.commit.is_empty() || record.log.is_empty() {
                 continue;
             }
@@ -415,9 +420,20 @@ impl Repo<'_> {
         found
     }
 
+    /// The needed checks whose last run was outside the sandbox.
+    pub fn ran_outside(&self) -> Vec<String> {
+        let runs = records_in(&self.state.join("logs/runs.jsonl"));
+        let commands: BTreeSet<String> = self.needed_checks().into_iter().filter_map(|check| check.cmd).collect();
+        commands.into_iter().filter(|command| runs.iter().rfind(|run| field(run, "cmd") == command).is_some_and(|run| truthy(run.get("outside")))).collect()
+    }
+
     /// Has the check passed on this tree? With `exact`, the commit and tree must be those, unless its second part says
     /// that the tree is enough.
     pub fn passed(&self, check: &Check, tree: &str, exact: Option<(&str, bool)>) -> Passed {
+        // Not missing in a session: lbo-loop lands nothing without running it. The full run of a batch does need it.
+        if exact.is_none() && check.cmd.as_deref().is_some_and(|command| outside::left_to_driver(&self.state, command)) {
+            return Passed { ok: true, why: String::new(), failed: false, run: None };
+        }
         let mut why = "it never ran on this content".to_string();
         let mut since = false;
         for run in self.evidence(check).iter().rev() {

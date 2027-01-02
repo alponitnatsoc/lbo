@@ -62,6 +62,10 @@ without network, credentials or env files, on the exact commit that would land. 
 the checks: wait for it. Never write an answer, a verdict or a check record by hand, and never merge into, commit to or reset the
 person's branch: the loop stops when that branch moves without it.
 
+**Checks outside the sandbox.** The person can approve exact commands that `lbo-loop` runs outside the sandbox (`lbo.sh approved-checks` lists them; only
+they change it). Do not park a requirement because such a check fails in your own sandbox: `verify` leaves it to `lbo-loop`, which runs it at `land` and
+gives you its result. List the command exactly as approved. It may not commit or stage anything in its checkout.
+
 | Decision point | What the Decider may approve |
 |---|---|
 | `add`: the draft of a bug, or of something that came up in testing | Accepting it with its placement (`lbo.sh accept <id> --delegated "<why>"`), when cause and effect are clear, both risks are `none` and every effect is `none`, `reverify`, or an `update` that leaves the other item's acceptance criteria unchanged; answers to the questions |

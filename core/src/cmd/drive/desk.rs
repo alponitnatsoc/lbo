@@ -23,7 +23,7 @@ use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Item, ItemStatus, Parked};
 use crate::proof::{append, records_in};
 use crate::store::{Change, Store};
-use crate::{Failure, check_sandbox, git, lock, looks, one_worktree, process, sys};
+use crate::{Failure, check_sandbox, git, lock, looks, one_worktree, outside, process, sys};
 
 /// The requests that sessions saved, by file name.
 const PROPOSED: &str = "proposed";
@@ -46,6 +46,9 @@ pub struct Desk {
     /// The person's branch, and where the driver knows it to be.
     pub on: String,
     pub at: String,
+    /// The checks outside the sandbox, as they were said last, and how many landings there were before this loop.
+    told: Vec<String>,
+    landings: usize,
     /// Of this session.
     seen: BTreeSet<String>,
     calls: usize,
@@ -293,7 +296,7 @@ impl Driver<'_> {
             return fail(1, format!("loop: the last loop was cut off, and since then {moved}, and lbo-loop did not do that. Nothing was undone and nothing was started. Look at it (git log, git reflog); when it is as you want it, start lbo-loop again"));
         }
         self.snapshot().or_else(|why| fail(2, format!("loop: cannot copy the backlog to the driver's own records: {why}")))?;
-        Ok(())
+        self.approved_checks()
     }
 
     fn made_desk(&self, folder: PathBuf, root: &Path, on: String, at: String) -> Result<Desk, String> {
@@ -318,7 +321,8 @@ impl Driver<'_> {
             }
         }
         git::guard_own(&folder, &repo.join(".git"));
-        let mut desk = Desk { folder, home, repo, state: PathBuf::new(), on, at, seen: BTreeSet::new(), calls: 0 };
+        let mut desk = Desk { folder, home, repo, state: PathBuf::new(), on, at, told: Vec::new(), landings: 0, seen: BTreeSet::new(), calls: 0 };
+        desk.landings = desk.records("landings.jsonl").len();
         for name in ["user.name", "user.email"] {
             if let Some(value) = git::read(root, &["config", name]).filter(|value| !value.is_empty()) {
                 desk.run(&desk.repo, &["config", name, &value])?;
@@ -503,7 +507,57 @@ impl Driver<'_> {
         for line in told {
             self.say(format!("loop: {line}"))?;
         }
-        done.or_else(|failure| fail(1, format!("loop: cannot compare the backlog with the driver's own: {}", failure.message)))
+        done.or_else(|failure| fail(1, format!("loop: cannot compare the backlog with the driver's own: {}", failure.message)))?;
+        self.approved_checks()
+    }
+
+    /// Only the person's own list of checks outside the sandbox counts. Says it at the start, and again when they changed it.
+    fn approved_checks(&mut self) -> Step {
+        let Some(desk) = &mut self.desk else { return Ok(()) };
+        let held = lock::count(); // the person's command writes the list and its copy under it
+        let changed = lock::state(&self.ctx.home).is_ok() && outside::put_back(&desk.folder, &self.setup.state);
+        lock::release_since(held);
+        let now = outside::list(&desk.folder);
+        let before = std::mem::replace(&mut desk.told, now.clone());
+        if changed {
+            self.say("loop: a session had changed the list of checks that may run outside the sandbox; it is as you set it again")?;
+        }
+        match (now == before, now.is_empty()) {
+            (true, _) => Ok(()),
+            (_, true) => self.say("loop: no check may run outside the sandbox any more"),
+            _ => self.say(format!("loop: {}", outside::warning(&now))),
+        }
+    }
+
+    /// Runs lbo on the driver's own records, for a command that runs checks. One that ran outside the sandbox could reach
+    /// more than its checkout: when something changed that only lbo-loop changes, the loop stops, and undoes nothing.
+    fn own_checks(&mut self, args: &[&str]) -> Step<(i32, String)> {
+        let (code, said) = self.own(args)?;
+        if code == i32::from(outside::CHANGED) {
+            self.stop_turns();
+            let why = said.rfind(outside::SAID).and_then(|at| said.get(at..)).unwrap_or(outside::SAID).trim_end().to_string();
+            self.setl_status(&["halt", "something changed while a check ran outside the sandbox, and lbo-loop did not do that"], true);
+            let records = self.desk.as_ref().map(|desk| desk.folder.display().to_string()).unwrap_or_default();
+            return fail(1, format!("loop: halted: {why}\n  Nothing landed and nothing was undone. Look at it before you start lbo-loop again. What lbo-loop goes by is in {records}"));
+        }
+        self.main_is_ours()?;
+        Ok((code, said))
+    }
+
+    /// The approved checks outside the sandbox that the landing on the driver's board relies on.
+    fn relies_on(&self) -> Vec<String> {
+        let Some(desk) = &self.desk else { return Vec::new() };
+        let ctx = Ctx { home: desk.home.clone(), skill_dir: self.ctx.skill_dir.clone(), source_dir: self.ctx.source_dir.clone(), script: self.ctx.script.clone() };
+        let project = Project { root: desk.repo.clone(), state: desk.state.clone() };
+        Repo::new(&ctx, &project).map(|repo| repo.ran_outside()).unwrap_or_default()
+    }
+
+    /// For the end of the loop: its landings that relied on a check outside the sandbox.
+    pub(super) fn landed_outside(&self) -> Option<String> {
+        let desk = self.desk.as_ref()?;
+        let landings = desk.records("landings.jsonl").into_iter().skip(desk.landings).filter(|line| field(line, "state") == "landed");
+        let lines: String = landings.map(|line| (strings(&line, "outside").join("; "), line)).filter(|(checks, _)| !checks.is_empty()).map(|(checks, line)| format!("\n  {}: {checks}", field(&line, "req"))).collect();
+        (!lines.is_empty()).then(|| format!("these landings relied on a check that ran outside the sandbox, as you approved:{lines}"))
     }
 
     // ---- requests of the session ---------------------------------------------------------------------
@@ -712,10 +766,11 @@ impl Driver<'_> {
                 return self.not_landed(id, &said);
             }
         }
-        let (code, said) = self.own(&["verify"])?;
+        let (code, said) = self.own_checks(&["verify"])?;
         if code != 0 {
             return self.not_landed(id, &said);
         }
+        let outside = self.relies_on();
         if let Some(reply) = self.looks_at_landing(id)? {
             self.say(format!("loop: {id} did not land"))?;
             return Ok(reply);
@@ -734,7 +789,7 @@ impl Driver<'_> {
             self.say(format!("loop: {id} did not land"))?;
             return Ok(reply);
         }
-        match self.move_main(id, &tip, &landing)? {
+        match self.move_main(id, &tip, &landing, &outside)? {
             Ok(()) => {}
             Err(why) => return self.not_landed(id, &why),
         }
@@ -751,7 +806,7 @@ impl Driver<'_> {
         if let Err(why) = self.stand(id, field(about, "tip"), None)? {
             return Ok(Reply::no(why));
         }
-        let (code, said) = self.own(&["examples", &commands])?;
+        let (code, said) = self.own_checks(&["examples", &commands])?;
         let Some(desk) = &self.desk else { return Ok(Reply::no("")) };
         let said = said.replace(&desk.state.display().to_string(), "<the driver's records>");
         if code != 0 {
@@ -800,11 +855,12 @@ impl Driver<'_> {
         let why = why.replace(&self.desk.as_ref().map(|desk| desk.state.display().to_string()).unwrap_or_default(), "<the driver's records>");
         let lines: Vec<&str> = why.trim().lines().collect();
         let last = lines.get(lines.len().saturating_sub(60)..).unwrap_or_default().join("\n");
-        Ok(Reply::no(format!("lbo-loop ran the checks of {id} itself, in a sandbox without network, and did not land it:\n{last}")))
+        let but = if self.desk.as_ref().is_some_and(|desk| !desk.told.is_empty()) { " (those that the person approved for that outside it)" } else { "" };
+        Ok(Reply::no(format!("lbo-loop ran the checks of {id} itself, in a sandbox without network{but}, and did not land it:\n{last}")))
     }
 
     /// Moves the person's branch to a commit that is proven. What is begun is written down first.
-    fn move_main(&mut self, id: &str, tip: &str, landing: &str) -> Step<Result<(), String>> {
+    fn move_main(&mut self, id: &str, tip: &str, landing: &str, outside: &[String]) -> Step<Result<(), String>> {
         self.main_is_ours()?;
         let root = self.root();
         let Some(desk) = &self.desk else { return Ok(Err(String::new())) };
@@ -815,7 +871,7 @@ impl Driver<'_> {
             Ok(dirty) if dirty.is_empty() => {}
             _ => return Ok(Err("the checkout has uncommitted changes, so nothing lands there. lbo.sh park \"the checkout has uncommitted changes\"".to_string())),
         }
-        let line = |state: &str| json!({"req": id, "state": state, "on": on, "before": before, "tip": tip, "commit": landing});
+        let line = |state: &str| json!({"req": id, "state": state, "on": on, "before": before, "tip": tip, "commit": landing, "outside": outside});
         let done = (|| -> Result<(), String> {
             if landing != tip {
                 // The driver's own commit; its files are in the project already.

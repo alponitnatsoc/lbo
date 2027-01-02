@@ -51,6 +51,7 @@ mod onboarding;
 mod one_worktree;
 mod orphans;
 mod out;
+mod outside;
 mod owner;
 mod paths;
 mod process;

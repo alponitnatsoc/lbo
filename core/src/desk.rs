@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::context::{Ctx, Project, cksum};
 use crate::folders::Folders;
 use crate::store::{Change, Store};
-use crate::{Failure, lock, looks, owner, process};
+use crate::{Failure, lock, looks, outside, owner, process};
 
 /// In the environment of a session: the folder with the driver's answers.
 pub const MARK: &str = "LBO_DESK";
@@ -174,6 +174,7 @@ pub fn passing_on<T>(ctx: &Ctx, project: &Project, run: impl FnOnce() -> T) -> T
 
 fn pass(folder: &Path, theirs: &Path, project: &Project, before: &Seen, after: &Seen) -> Result<(), Failure> {
     let folders = Folders { home: folder.join("home"), ..looks::folders_of(theirs, &project.root) };
+    let _calm = lock::while_released(|| outside::calm(folder))?;
     let store = Store::open(&folders)?;
     let mut change = Change::default();
     if let Some(new) = after.log.strip_prefix(before.log.as_slice()).filter(|new| !new.is_empty()) {

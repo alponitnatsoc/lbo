@@ -1406,6 +1406,9 @@ impl<'a> Driver<'a> {
             }
             lock::release_since(held);
         }
+        if let Some(said) = self.landed_outside().filter(|_| !self.quiet) {
+            self.out.raw(format!("loop: {said}\n"));
+        }
         for (args, nothing) in [(&["deferred"][..], "nothing is deferred"), (&["decisions", "open"][..], "no decisions")] {
             let said = self.lbo_says(args);
             if !said.is_empty() && !said.starts_with(nothing) && !self.quiet {
