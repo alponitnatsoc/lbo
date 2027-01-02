@@ -11,9 +11,10 @@ use serde_json::Value;
 
 use crate::context::{Ctx, Project};
 use crate::folders::Folders;
+use crate::landing::Repo;
 use crate::model::{self, Decision, text};
 use crate::out::Out;
-use crate::{Failure, content, decisions, git, process};
+use crate::{Failure, content, decisions, git, looks, process};
 
 /// jq's `//`.
 fn given(value: Option<&Value>) -> Option<&Value> {
@@ -82,9 +83,19 @@ impl Work {
         Ok(decisions::all(&folders)?.into_iter().rev().find(|decision| decision.id.as_deref() == Some(&id)))
     }
 
-    /// The tip of the integration branch when the last decision `<feature>-<what>` said APPROVE; empty otherwise.
-    pub fn approved(&self, what: &str) -> Result<String, Failure> {
-        Ok(self.last_decision(what)?.filter(Decision::is_yes).and_then(|decision| decision.tip).unwrap_or_default())
+    /// The tip of the integration branch when the last decision `<feature>-<what>` said APPROVE; empty otherwise. Changed
+    /// tests are approved by the person, or by a Decider or second model that ran. The orchestrator never approves them in
+    /// the person's name, whether they are there or not.
+    ///
+    /// With nobody there, how much is at stake is worked out again on the work as it is now (`Repo::look_missing`).
+    pub fn approved(&self, ctx: &Ctx, what: &str) -> Result<String, Failure> {
+        let counts = |yes: &Decision| yes.is_yes() && (what != "testdiff" || decisions::is_separate(yes));
+        let counts = |yes: &Decision| counts(yes) && !looks::waits_for_look(yes) && (yes.is_by_person() || looks::reserved(&self.project.state, &self.id, what).is_none());
+        let Some(yes) = self.last_decision(what)?.filter(counts) else { return Ok(String::new()) };
+        if Repo::new(ctx, &self.project)?.look_missing(&yes)?.is_some() {
+            return Ok(String::new());
+        }
+        Ok(yes.tip.unwrap_or_default())
     }
 
     /// Who said that yes, for a message (`yes_by`).
@@ -134,8 +145,43 @@ pub fn diff(ctx: &Ctx, out: &mut Out) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The files outside that were there at a yes, and have not changed after it: what changed then has none.
+struct Outside {
+    approved: Vec<u8>,
+    since: Vec<u8>,
+}
+
+impl Outside {
+    fn of(root: &Path, from: &str, yes: &str, to: &str) -> Outside {
+        if yes.is_empty() {
+            return Outside { approved: Vec::new(), since: Vec::new() };
+        }
+        let since = printed(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", yes, to, "--"]);
+        Outside { approved: names_between(root, from, yes, false).unwrap_or_default(), since }
+    }
+
+    fn was_there(&self, file: &[u8]) -> bool {
+        lines(&self.approved).any(|known| known == file)
+    }
+
+    fn covers(&self, file: &[u8]) -> bool {
+        self.was_there(file) && !lines(&self.since).any(|changed| changed == file)
+    }
+}
+
+/// Did the requirement change files outside its paths, and is the yes that was given at this commit to all of them?
+pub fn rests_on(work: &Work, yes: &str) -> bool {
+    let to = work.integration();
+    let from = work.start_of(&to);
+    let patterns = content::patterns(&work.project);
+    let changed = names_between(&work.project.root, &from, &to, false).unwrap_or_default();
+    let outside: Vec<&[u8]> = lines(&changed).filter(|file| !content::in_paths(file, &patterns)).collect();
+    let known = Outside::of(&work.project.root, &from, yes, &to);
+    !outside.is_empty() && outside.iter().all(|file| known.covers(file))
+}
+
 pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
-    let given_id = args.first().filter(|id| !id.is_empty()).ok_or_else(|| Failure::new(1, "usage: lbo.sh diffcheck <task|_int>"))?;
+    let given_id = args.first().filter(|id| !id.is_empty()).ok_or_else(|| Failure::new(1, "usage: lbo.sh diffcheck <task|_int>   The whole requirement, and serial tasks: lbo.sh diffcheck _int"))?;
     let work = Work::read(ctx.project()?)?;
     if work.id.is_empty() {
         return Err(Failure::new(1, "no active feature"));
@@ -180,9 +226,8 @@ pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
     let changed = names_between(&root, &from, &to, true)
         .ok_or_else(|| Failure::new(1, format!("git could not compare {from} with {to}; nothing was checked")))?;
     // The files outside that were there when the person or the Decider said APPROVE.
-    let mut yes = if id == "_int" { work.approved("files")? } else { String::new() };
-    let approved = if yes.is_empty() { Vec::new() } else { names_between(&root, &from, &yes, false).unwrap_or_default() };
-    yes.clear();
+    let yes = if id == "_int" { work.approved(ctx, "files")? } else { String::new() };
+    let known = Outside::of(&root, &from, &yes, &to);
     let (mut bad, mut count) = (false, 0);
     for file in lines(&changed) {
         count += 1;
@@ -190,10 +235,10 @@ pub fn diffcheck(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
             continue;
         }
         let name = String::from_utf8_lossy(file);
-        if lines(&approved).any(|known| known == file) {
+        if known.covers(file) {
             out.say(format!("approved in {fid}-files: {name}   ({})", work.yes_by("files")?));
         } else {
-            out.say(format!("OUTSIDE: {name}"));
+            out.say(format!("OUTSIDE: {name}{}", if known.was_there(file) { "   (changed after the yes to it)" } else { "" }));
             bad = true;
         }
     }

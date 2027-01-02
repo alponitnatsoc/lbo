@@ -19,6 +19,8 @@ In place of a goal the argument may be:
 - `map <objectives or document>`: record the product's top-level objectives and existing features.
 - `next [id]`: start the next backlog item, or the one named. `resume`: continue the active one.
 - `run <role> [item]`: run one role as a single step (for example `run validator`, `run security R07`).
+- `review`: what was decided in the user's name. Print `lbo.sh review`, ask about one decision at a time, and record their answer with
+  `lbo.sh review keep <id>` or `change <id> "<their words>"`. Never answer for them.
 - `status`, `report`, `projects`, `coverage`, `roles [item]`, `gate`, `deferred`, `stale`, `watch`, `usage codex`,
   `usage <pct>`, `version`: run that `lbo.sh` command, print it, stop. `dash` and `help` are for the user's
   terminal (`lbo dash`, `lbo help`): point them there instead of running them.
@@ -33,12 +35,12 @@ work using `lbo.sh flow`. Keep one session through related changes and checks. P
 user's checkout, use isolated worktrees and budget each model dispatch with `start`.
 Use targeted search directly. Graphify is an optional local aid. An empty graph lookup proves nothing.
 
-Call `scripts/lbo.sh` from the project using its absolute path. Give long structured inputs
+Call `scripts/lbo.sh` from the project using its absolute path, one plain command per call: never through a variable or inside another command, which permission checks refuse. Give long structured inputs
 as JSON files. Never edit the state files directly. Run checks only for trusted projects
 and approved commands. A command string can execute arbitrary code.
 
-Each reference file belongs to one moment; print it
-then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
+Each reference file belongs to one moment. In a session that `loop.sh` started, lbo gives you each one when its moment
+comes. Otherwise print it then with `lbo.sh ref <name>` (`lbo.sh ref closing`):
 
 | Read | When |
 |---|---|

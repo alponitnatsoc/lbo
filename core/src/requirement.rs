@@ -12,11 +12,12 @@ use crate::args::{self, Args};
 use crate::decisions;
 use crate::folders::Folders;
 use crate::git::read as git;
-use crate::intake::{check_checks, is_diffcheck};
+use crate::intake::{check_checks, is_diffcheck, same_suite};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Feature, Gate, Item, ItemStatus, LoopStatus, Missing, Parked, amount, name, number, shown};
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
+use crate::trust::{kind_of, settle_kind, unsaid_kind};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -91,12 +92,22 @@ pub fn next(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fail
     board.run.status = Some(LoopStatus::Run);
     board.run.wait_until = None;
     board.run.note = Some(String::new());
+    let mut kind = String::new();
     if let Some(item) = backlog.item_mut(&item.id) {
         item.status = Some(ItemStatus::Active);
+        if args.option("unattended").is_some() {
+            settle_kind(item);
+        }
+        if kind_of(item).is_empty() {
+            kind = unsaid_kind(&[&item.id]);
+        }
     }
     let _ = writeln!(out, "ACTIVE {}: {}", item.id, shown(&item.title));
     let size = item.other.get("size").map_or("M".to_string(), model::text);
     let _ = writeln!(out, "  size {size}  land {land}  base {}  checks {}", base.get(..9).unwrap_or(&base), board.feature.checks.len());
+    if !kind.is_empty() {
+        let _ = writeln!(out, "{kind}");
+    }
     let unproven = item.accept_lines().iter().filter(|line| line.proof.is_none()).count();
     if unproven > 0 {
         let _ = writeln!(out, "  {unproven} acceptance lines name no proof, so it would close PARTIAL. Name one for each now, with its text unchanged: lbo.sh backlog set {} '{{\"accept\": [{ACCEPT_FORM}]}}'", item.id);
@@ -198,6 +209,10 @@ pub fn feature(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
                 change = change.json(folders.backlog(), &backlog)?;
             }
             let _ = writeln!(said, "  check {}: {check}", board.feature.checks.len());
+            let twins: Vec<String> = board.feature.checks.iter().filter(|known| *known == check || same_suite(&[known.to_string(), check.to_string()]).is_some()).cloned().collect();
+            if let Some(twice) = same_suite(&twins) {
+                let _ = writeln!(said, "{}", twice.replace("<id>", &id));
+            }
         }
         ["path", path @ ("serial" | "parallel")] => board.feature.path = Some(path.to_string()),
         ["baseline", failing @ ..] if !failing.is_empty() => {
@@ -228,7 +243,7 @@ fn defer(folders: &Folders, args: &Args, board: &mut Board, id: &str, wanted: &s
     if failed.contains(&check) {
         return refuse(format!(
             "this check has FAILED on the content that is there now, so it cannot wait: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails \
-             in it failed before {id} too: ask the person (unattended: the Decider, with the id {id}-checks), then: lbo.sh decide --by person {id}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
+             in it failed before {id} too: ask the person, whose own yes is the only one that counts (unattended: lbo.sh park), then: lbo.sh decide --by person {id}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\""
         ));
     }
     if is_diffcheck(&check) {
@@ -336,6 +351,8 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     // One that was rolled back or replaced meanwhile keeps that status: closing it only frees the board.
     let mut outcome = "item DONE".to_string();
     let mut left = String::new();
+    // The checks that landed failing as they did before the change, with the person's yes.
+    let failing: Vec<String> = args.option("already-failing").map_or(Ok(Vec::new()), |list| model::parse(list.as_bytes(), "--already-failing"))?;
     match backlog.item_mut(&id) {
         Some(item) if is_active => {
             let mut missing = missing_lines(folders, args, &board, item)?;
@@ -357,9 +374,17 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
             }
             item.missing = missing;
             item.result = Some(result);
+            if !failing.is_empty() {
+                item.other.insert("already_failing".to_string(), json!(failing));
+                outcome.push_str(&format!(", finished, with a test that was already failing: {}", failing.join("; ")));
+            }
         }
         Some(item) => outcome = format!("item stays {}", shown(&item.status.as_ref().map(name))),
         None => {}
+    }
+    let mut added = String::new();
+    if is_active {
+        add_fixes(&mut backlog, &id, &failing, &mut added);
     }
     if !left.is_empty() {
         let _ = writeln!(left, "  It has landed, but does not count as finished: what depends on {id} waits. When the person sees that a line holds: \
@@ -390,6 +415,7 @@ pub fn close(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     }
     let _ = writeln!(out, "closed {id}: {count} tasks archived, {outcome}, loop {}", name(&status));
     out.push_str(&left);
+    out.push_str(&added);
     if is_active && board.feature.land.as_deref().unwrap_or("manual") == "manual" {
         let _ = writeln!(out, "  after the person has merged lbo/{id}/integration: lbo.sh clean");
     }
@@ -429,6 +455,23 @@ fn missing_lines(folders: &Folders, args: &Args, board: &Board, item: &Item) -> 
         missing.push(Missing { id, text: line.text, why: Some(why), deferred: None });
     }
     Ok(missing)
+}
+
+/// One backlog item to fix each failed check that landed, unless one that is not finished is there already.
+fn add_fixes(backlog: &mut Backlog, id: &str, failing: &[String], out: &mut String) {
+    for check in failing {
+        let known = backlog.items.iter().any(|item| !item.is_done() && item.other.get("fixes_check").and_then(Value::as_str) == Some(check.as_str()));
+        if known {
+            continue;
+        }
+        let number = (1..).find(|n| backlog.item(&format!("{id}-fix{n}")).is_none()).unwrap_or(1);
+        let new = json!({"id": format!("{id}-fix{number}"), "title": format!("Fix the check that was already failing: {check}"), "status": "PENDING",
+            "kind": "behavior", "checks": [check], "fixes_check": check, "found_in": id});
+        if let Ok(item) = serde_json::from_value::<Item>(new) {
+            let _ = writeln!(out, "  added {}: {}", item.id, shown(&item.title));
+            backlog.items.push(item);
+        }
+    }
 }
 
 /// Whether an item becomes PARKED when it is set aside. One that was replaced, removed, rolled back or needs an update

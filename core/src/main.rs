@@ -18,16 +18,22 @@
 //! - The loop driver is found in the process table as `lbo-core drive ...` (`owner.rs`): keep that command line.
 
 mod args;
+mod before;
 mod calibration;
 mod check_lines;
+mod check_sandbox;
 mod checks;
 mod cmd;
 mod config;
 mod context;
 mod content;
+mod danger;
 mod decisions;
+mod desk;
 mod driver;
+mod examples;
 mod exec;
+mod fit;
 mod folders;
 mod front;
 mod git;
@@ -38,11 +44,14 @@ mod landing;
 mod ledger;
 mod locate;
 mod lock;
+mod looks;
 mod look;
 mod model;
 mod onboarding;
+mod one_worktree;
 mod orphans;
 mod out;
+mod outside;
 mod owner;
 mod paths;
 mod process;
@@ -51,13 +60,16 @@ mod quota;
 mod report;
 mod requirement;
 mod roles;
+mod rules;
 mod runtime;
+mod secrets;
 mod stale;
 mod status;
 mod store;
 mod survey;
 mod sys;
 mod time;
+mod trust;
 mod view;
 mod update;
 mod unset;
@@ -104,11 +116,15 @@ fn run(mut given: impl Iterator<Item = String>, out: &mut String) -> Result<Exit
         store::settle(&PathBuf::from(home))?;
         return Ok(ExitCode::SUCCESS);
     }
-    let args = Args::parse(given)?;
+    let mut args = Args::parse(given)?;
     if command == "overlap" {
         return overlap(&args, out);
     }
     let folders = &args.folders()?;
+    // The same rule as for lbo.sh: a loop session that calls this program itself is no person either.
+    if let Some(way_out) = owner::unattended(&folders.project) {
+        args.set("unattended", way_out);
+    }
     let orphans = if command == "status" { args::read_stdin().map_err(|e| Failure::new(1, format!("cannot read the orphaned work: {}", e.message)))? } else { String::new() };
     state_command(&command, folders, &args, &orphans, out)
 }

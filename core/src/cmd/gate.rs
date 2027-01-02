@@ -10,7 +10,7 @@ use crate::context::{Ctx, Project};
 use crate::landing::{LandingState, Repo, array, branch_in, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{given, raw};
-use crate::{Failure, cmd, front, git, lock, model, owner};
+use crate::{Failure, cmd, front, git, lock, model, owner, trust};
 
 const STEPS: [&str; 6] = ["TESTS", "VERIFY", "REVIEW", "DOCS", "LAND", "CLOSED"];
 
@@ -52,7 +52,10 @@ impl Gate<'_> {
                 }
                 out.say("      a failing check: Diagnostician first, then a fix task (\"fix\": n) whose check is the command that failed (references/closing.md)");
             }
-            "REVIEW" => out.text(with_id(&include_str!("../text/gate/review.txt").replace("{reviewers}", &self.reviewers.join(" ")))),
+            "REVIEW" => {
+                let steps = if crate::desk::served().is_some() { include_str!("../text/gate/review-ask.txt") } else { include_str!("../text/gate/review.txt") };
+                out.text(with_id(&steps.replace("{reviewers}", &self.reviewers.join(" "))));
+            }
             "DOCS" => out.say("  do: one Docs task in the _int worktree, limited to the project's doc paths (references/closing.md)"),
             "LAND" => {
                 out.text(with_id(&include_str!("../text/gate/land.txt").replace("{land}", &self.land_mode())));
@@ -119,13 +122,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     };
     let skipped: Vec<String> = feature.map_or_else(Vec::new, |f| strings(f, "skipped"));
     let skip = |step: &str| skipped.iter().any(|s| s == step);
-    let mut reviewers: Vec<&'static str> = ["security", "performance"].into_iter().filter(|role| on(role)).collect();
-    let backlog = repo.backlog().unwrap_or(Value::Null);
-    let item = array(&backlog, "items").iter().find(|item| field(item, "id") == fid);
-    let reviewed = item.and_then(|item| given(item.get("review"))).is_some_and(|review| raw(review) == "true");
-    if on("architect") || reviewed {
-        reviewers.push("conformance");
-    }
+    let reviewers = trust::reviewers(&repo)?;
     let mut steps = Vec::new();
     if on("validator") && !skip("TESTS") {
         steps.push("TESTS");
@@ -166,6 +163,13 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                 return die("the requirement is already CLOSED");
             }
             let mut at = String::new();
+            gate.repo.trace_built()?;
+            if current == "REVIEW" {
+                let tip = gate.repo.rev(&format!("refs/heads/{}^{{commit}}", gate.repo.integration())).unwrap_or_else(|| "HEAD".to_string());
+                if let Some(missing) = gate.repo.reviews_missing(&tip)? {
+                    return die(format!("{fid} cannot leave REVIEW yet. Missing:\n{missing}"));
+                }
+            }
             if current == "LAND" {
                 let repo = &gate.repo;
                 repo.finish_landing_first(fid, out)?;
@@ -176,10 +180,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                     if gate.land_mode() != "manual" && repo.rev(&format!("refs/heads/{integration}^{{commit}}")).is_some() {
                         let landing = repo.landing(fid);
                         if landing.state == LandingState::CannotTell {
-                            // something was committed since that landing was interrupted: has it anything of this one?
-                            let before = format!("{}^", landing.after);
-                            if !repo.traces(&before, &integration, &before, "HEAD") {
-                                return die(format!("{fid} has not landed: nothing of {integration} is in {}. Merge it by hand, then: lbo.sh land", branch_in(&repo.root)));
+                            // something was committed since that landing was interrupted: has it all of this one?
+                            if !repo.landed_by_halves(&integration, "HEAD") {
+                                return die(format!("{fid} has not landed: not all of {integration} is in {}. Merge it by hand, then: lbo.sh land", branch_in(&repo.root)));
                             }
                         } else if at != git::run(&repo.root, &["rev-parse", "HEAD"])? && !repo.brought_in(&integration, "HEAD") {
                             let mode = plain(gate.board.get("feature").and_then(|f| f.get("land")).unwrap_or(&Value::Null));
@@ -188,6 +191,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
                                 branch_in(&repo.root)
                             ));
                         }
+                    }
+                    if let Some(waits) = repo.not_merged().filter(|_| gate.land_mode() == "manual") {
+                        return die(waits);
                     }
                     repo.record_deferred(&at)?;
                     if repo.rev(&format!("refs/heads/{integration}")).is_some() {
@@ -226,6 +232,9 @@ pub fn close(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let repo = Repo::new(ctx, &project)?;
     let fid = repo.fid.clone();
     repo.finish_landing_first(&fid, out)?;
+    if let Some(waits) = repo.not_merged().filter(|_| repo.must_prove()) {
+        return die(waits);
+    }
     let backlog = repo.backlog().unwrap_or(Value::Null);
     let item = array(&backlog, "items").iter().find(|item| field(item, "id") == fid);
     let mut at = given(item.and_then(|item| item.get("checkpoint")).and_then(|c| c.get("after"))).map_or(String::new(), raw);
@@ -243,7 +252,17 @@ pub fn close(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Fail
     let waiting = repo.left_checks();
     let met = repo.met_lines(&at);
     let deferred = serde_json::to_string(&repo.deferred_at(&fid, &at)).unwrap_or_default();
-    let mut options = vec![("met", met.as_str()), ("deferred", deferred.as_str()), ("landing", at.as_str())];
+    let tree = repo.tree_of(&at);
+    let failing: Vec<String> = repo
+        .needed_checks()
+        .into_iter()
+        .filter_map(|check| {
+            let passed = repo.passed(&check, &tree, None);
+            (!passed.ok && repo.baseline_approved(&check, &at, &passed)).then(|| check.check.clone())
+        })
+        .collect();
+    let failing = serde_json::to_string(&failing).unwrap_or_default();
+    let mut options = vec![("met", met.as_str()), ("deferred", deferred.as_str()), ("landing", at.as_str()), ("already-failing", failing.as_str())];
     if let Some((not_passed, not_run)) = &waiting {
         options.extend([("not-passed", not_passed.as_str()), ("not-run", not_run.as_str())]);
     }

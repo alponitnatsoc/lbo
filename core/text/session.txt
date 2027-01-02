@@ -1,0 +1,6 @@
+You are in a session that lbo-loop started. Nobody can approve a command, so a command in another form than the allowed one is refused.
+Call lbo only like this, with the full path, one call per command: {lbo} status
+Not through a variable, not inside another command, no cd before it, nothing piped or joined to it. Where the skill says lbo.sh, type that path.
+The rules for this moment are below. Those of later steps come with lbo's own output when a step begins, so you need not ask for them.
+Your own commands: one plain command per call, programs by their plain name (grep, not /usr/bin/grep), files by their full path. No heredoc (<<) and no > into a file: save text with your file tool, and give lbo that file.
+Where a text names references/<name>.md, this prints it: {lbo} ref <name>

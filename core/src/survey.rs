@@ -176,7 +176,7 @@ pub fn provider_report(out: &mut Out) -> Result<bool, Failure> {
     // Held around both probes: each catches these too, and the one that ends first must not put back the defaults.
     let _catch = sys::catch(&[sys::SIGINT, sys::SIGTERM, sys::SIGHUP]);
     let answers = thread::scope(|scope| {
-        let probes = RUNTIMES.map(|name| scope.spawn(move || runtime::status(name)));
+        let probes = RUNTIMES.map(|name| scope.spawn(move || runtime::status(name, &[])));
         probes.map(|probe| probe.join().unwrap_or(runtime::Auth::ProbeFailed))
     });
     if let Some(signal) = sys::caught() {

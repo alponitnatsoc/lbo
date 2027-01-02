@@ -57,6 +57,9 @@ having run. Inspect imports with search or optional `lbo.sh g importers <file>`.
   `max_parallel` is above 1. Run `lbo.sh feature path parallel` (`next` sets `serial`) and follow
   `references/team.md` for worktrees, locks, and the Merger.
 
+For `kind: behavior`, tests first: one task that writes only the acceptance examples as tests, then `lbo.sh examples` (`lbo.sh help examples`), which
+runs them on the code from before. When all pass, it already works: build nothing, show the person that, and park it. Unattended this order is enforced.
+
 When `next` says that acceptance lines name no proof, name one for each now, before the first task: afterwards it can only close
 `PARTIAL`. A line that only a person can see has the proof `person`.
 

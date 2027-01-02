@@ -21,19 +21,33 @@ pub enum Auth {
     ProbeFailed,
 }
 
+/// Variables that make a CLI work on something other than the subscription it is signed in to, whatever it says of itself:
+/// `claude -p` always uses a key that is set, and `codex exec` takes CODEX_API_KEY.
+pub const OTHER_ACCOUNTS: [&str; 7] = [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+];
+
+/// Those of them that are set here.
+pub fn other_accounts() -> Vec<&'static str> {
+    OTHER_ACCOUNTS.into_iter().filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())).collect()
+}
+
 /// Runs a provider CLI with a deadline, in a process group of its own (`runtime_probe`, `runtime_within`). The CLI, and
 /// any daemon it starts, must not retain the loop or refresh lock, which the shell holds on descriptors 8 and 9.
-pub fn probe(program: impl AsRef<OsStr>, args: &[&str], limit: Duration, with_errors: bool) -> Within {
+pub fn probe(program: impl AsRef<OsStr>, args: &[&str], without: &[&str], limit: Duration, with_errors: bool) -> Within {
     for descriptor in [8, 9] {
         let _ = sys::close_on_exec(descriptor); // an error means that it is not open
     }
     let mut command = process::command(program);
     command.args(args).env("LC_ALL", "C");
+    for name in without {
+        command.env_remove(name);
+    }
     process::output_within(&mut command, limit, with_errors)
 }
 
-/// `runtime_status`. The CLI's output can contain account identifiers and partial keys: it is never shown.
-pub fn status(runtime: &str) -> Auth {
+/// `runtime_status`, as a CLI says it without these variables. The CLI's output can contain account identifiers and partial keys: it is never shown.
+pub fn status(runtime: &str, without: &[&str]) -> Auth {
     if !matches!(runtime, "claude" | "codex") {
         return Auth::ProbeFailed;
     }
@@ -42,11 +56,11 @@ pub fn status(runtime: &str) -> Auth {
     }
     let limit = Duration::from_secs(8);
     if runtime == "claude" {
-        let answer = probe("claude", &["auth", "status"], limit, false);
+        let answer = probe("claude", &["auth", "status"], without, limit, false);
         return claude(&String::from_utf8_lossy(&answer.output), answer.code);
     }
     // `codex login status` prints to stderr in current releases.
-    let answer = probe("codex", &["login", "status"], limit, true);
+    let answer = probe("codex", &["login", "status"], without, limit, true);
     codex(&String::from_utf8_lossy(&answer.output), answer.code)
 }
 

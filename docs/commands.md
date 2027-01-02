@@ -54,6 +54,7 @@ Both must be used inside the project's repository. You can use the terminal whil
 | See what is done and what is left | terminal: `lbo status`, `lbo coverage` |
 | Know whether something waits for you | terminal: `lbo decisions open` |
 | Answer it | terminal: `lbo decide --by person ...`, or tell the agent |
+| See what was decided in your name, and keep or change it | terminal: `lbo review`, or agent: `/lbo review` |
 | Undo something that landed | terminal: `lbo rollback <id>` |
 | Try the version from before it | terminal: `lbo try <id> --before` |
 | Let it work alone | terminal: `lbo-loop claude --unattended` |
@@ -89,6 +90,7 @@ In Claude Code type `/lbo`, in Codex `$lbo`. The examples use `/lbo`.
 | `/lbo plan <file or list>` | Brings an existing list of requirements into the backlog, without starting any |
 | `/lbo map <objectives or file>` | Records what the product is for and what it already does. Later requests are checked against that |
 | `/lbo run <role> [id]` | Runs one role as a single step, for example `/lbo run security R07` |
+| `/lbo review` | Asks you about what an unattended run decided in your name, one at a time |
 | `/lbo status`, `report`, `coverage`, `roles`, `gate`, `deferred`, `stale`, `watch`, `usage` | Prints what the command of the same name says in the terminal |
 
 Example, from a wish to finished code:
@@ -283,6 +285,29 @@ lbo decisions open     # only what waits for you
 lbo decisions R19      # one requirement
 ```
 
+### `review`
+
+What an unattended run decided in your name and you have not confirmed, in plain words: what was chosen, why, and what comes of it if it was
+wrong. The critical ones come first, one at a time; those of low risk are one list. In a terminal it asks: Enter keeps the decision, `s` leaves it
+for later, and anything else you type is another answer.
+
+- **Keep** records it as yours, for exactly what was approved. You are not asked again.
+- **Another answer** becomes a request like any other, which the next work checks and may ask you about. Nothing is undone at once. The request
+  names what was built on the old choice since, to test again. For a risk to data or security, lbo also prints the command that takes it back now.
+- **Later** changes nothing. While a critical decision is not confirmed, lbo runs no command that deploys, publishes or pushes.
+
+`lbo-loop` asks the same in its terminal before it starts work, and goes on after 60 seconds without an answer. No session of a loop can
+confirm for you. `review check` ends with 1 while a critical decision is not confirmed, for a release script of yours.
+
+**When:** after an unattended run, and before you publish what it built.
+
+```bash
+lbo review                                   # asks, in a terminal
+lbo review keep all                          # the ones of low risk
+lbo review keep R19-testdiff
+lbo review change R19-testdiff "Keep that test, and number the invoices per year"
+```
+
 ### `deferred`
 
 Checks that were left for a later full run and have not passed yet, with the commands that run them. `deferred drop <n> "<why>"` takes one
@@ -372,10 +397,11 @@ Changes the list of requirements.
 
 | Form | What it does |
 |---|---|
-| `backlog set <id> <JSON>` | Settings of one requirement: size, tags, roles, checks and so on. `null` removes one. Status and results are not set this way |
-| `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users` ([what they mean](setup.md#settings)) |
+| `backlog set <id> <JSON>` | Settings of one requirement: size, tags, roles, checks, `kind` and so on. `kind` is `behavior` (a check must fail without the change), `refactor` or `docs` (the checks that were there are enough). `null` removes one. Status and results are not set this way |
+| `backlog project <JSON>` | Settings of the whole project: `land`, `roles`, `docs`, `clean_repo`, `has_users`, `stage` ([what they mean](setup.md#settings)) |
 | `backlog requeue <id>` | Lets a parked or undone requirement start again. Its earlier work is used again |
 | `backlog partial <id> "<missing>"` | Marks a finished requirement as not finished after all |
+| `backlog show <id>` | Prints one requirement: what was asked, its checks and acceptance lines, and why it is set aside |
 | `backlog import <JSON>` | Adds a list of requirements. Saves nothing when one of them is wrong |
 
 ```bash
@@ -385,6 +411,21 @@ lbo backlog requeue R12
 ```
 
 `<JSON>` is the JSON itself, a file with it, or `-` for standard input.
+
+### `approved-checks`
+
+Lists the test commands that `lbo-loop --unattended` may run outside its sandbox, or changes that list. It is empty until you add one.
+
+**When:** a check needs a browser, a simulator, the network or a sandbox of its own, so that its requirement is parked each time.
+
+```bash
+lbo approved-checks                              # the list
+lbo approved-checks add "npm run test:e2e"       # the whole command, in quotes
+lbo approved-checks remove "npm run test:e2e"
+```
+
+Such a check can run code that an agent wrote, with access to your files and the internet. Only the exact command counts: `npm run test:e2e -- --headed`
+is another one. It works only in a terminal of your own, not in a session of Claude Code or Codex. More in [unattended runs](unattended.md#checks-outside-the-sandbox).
 
 ### `batch`
 
@@ -544,9 +585,23 @@ lbo flow
 
 Marks a task or a role as running, so that no second agent takes it. Refuses what does not fit your quota now (exit code 75).
 
+### `ask`
+
+For a session of `lbo-loop --unattended`. lbo-loop itself starts the Decider, or the security, performance or architect review, and records
+the answer where no session can write. The command waits for it and prints it; after a time limit of the tool, the same command waits on.
+
+```bash
+lbo ask R07-testdiff
+lbo ask R07 security
+```
+
+**If it refuses:** the question is missing (`findings/ask-<id>.md`), the model gave no answer, or you are not in an unattended loop. There,
+use `brief`, `start` and `finish`.
+
 ### `finish`
 
-Records how a task or a role ended: `DONE`, `PAUSED`, `BLOCKED`, `FAILED` or `READY`. Refuses `DONE` while its check still runs.
+Records how a task or a role ended: `DONE`, `PAUSED`, `BLOCKED`, `FAILED` or `READY`. Refuses `DONE` while its check still runs. For a review it reads
+the `Verdict:` line of what the reviewer wrote; a review without one does not count as passed.
 
 ### `handoff`
 
@@ -567,7 +622,9 @@ Writes the instructions for one agent and prints where they are.
 
 ### `ref`
 
-Prints one of the skill's own instruction files, so that agents need no access to its folder.
+Prints one of the skill's own instruction files, so that agents need no access to its folder. A session of `lbo-loop` need not ask: it begins with the
+rules for where the work is, and a command that begins another step prints the rules of that step, once in a session. There, lbo also prints every
+command with its full path, since permission rules compare the text of a command.
 
 ### `path`
 
@@ -592,15 +649,33 @@ Checks that only allowed files were changed: `diffcheck <task>` for a parallel t
 
 ### `testdiff`
 
-Lists existing tests and assertions that were changed or removed, for your yes. Waits and setup are listed apart and need none.
+Lists existing tests and assertions that were changed or removed, and early exits or skips added to a test file that was there (`exit 0`, `@skip`,
+`|| true`), for your yes. Waits and setup are listed apart and need none. In an unattended run only the Decider's own answer counts as a yes, never
+one that the session gives itself.
 
 ### `diff`
 
 Writes all changes of the requirement to a file, for a reviewer.
 
+### `examples`
+
+Runs each acceptance example on the code from before the change, with the new tests. When all pass, the requirement already works: in an
+unattended loop it is parked with the proof, and nothing is built. When some pass, `report` names them. Lines that only you can judge are left out.
+
+```bash
+lbo examples '{"1": "python3 -m unittest tests.test_search.Capitals.test_carrot"}'
+```
+
+The number is that of the acceptance line, the command runs only its test. A line whose check no other line shares needs no command.
+
+**If it refuses:** lines share a check, so it can't tell them apart; or a command did not run to its end.
+
 ### `verify`
 
 Runs the checks that are still open and stops at the first that fails. Uses results that are already there for the same content.
+
+For a requirement of the kind `behavior` it then shows that a check can tell the difference: it puts the new tests on the old code, in a folder of its
+own, and runs the listed checks there until one fails. That one must pass on the new code in the same folder, which is emptied in between. When none fails, the requirement does not land.
 
 ### `gate`
 
@@ -627,7 +702,8 @@ Lands without the work of one finished task, when you say it is not needed. Its 
 
 ### `close`
 
-Ends the requirement: `DONE`, or `PARTIAL` when a line of its acceptance list is not proven ([what then](usage.md#partial)).
+Ends the requirement: `DONE`, or `PARTIAL` when a line of its acceptance list is not proven ([what then](usage.md#partial)). With `manual` landing it
+is ready to land until you have merged its branch, and `DONE` only then.
 
 ### `statusline`
 

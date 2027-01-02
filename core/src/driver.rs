@@ -9,12 +9,13 @@ use crate::calibration;
 use crate::decisions;
 use crate::folders::Folders;
 use crate::ledger::{Config, Ledger, RATE_LIMIT, RETRY, Reading, Runtime, is_within_window};
-use crate::model::{self, Backlog, Board, LoopStatus, number};
+use crate::model::{self, Backlog, Board, ItemStatus, LoopStatus, number};
 use crate::quota::{self, Quota, Used};
 use crate::requirement::is_startable;
 use crate::status::requests_to_add;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
+use crate::trust::settle_kind;
 
 const USAGE: &str = "usage: lbo.sh loop <run | halt | done> [\"note\"]  |  wait [resume_at] [--rate-limit]  |  note \"<text>\"  |  mode <auto | interactive>  |  runtime <name>";
 const HALTED_BY_DRIVER: &str = "wrapper halt";
@@ -76,7 +77,14 @@ pub fn run(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failu
             return wait(folders, &store, board, moment, limited, out);
         }
         // The next three are for loop.sh.
-        ["begin", runtime, autonomy @ ("halt" | "decide")] => begin(folders, args, &mut board, runtime, autonomy, out)?,
+        ["begin", runtime, autonomy @ ("halt" | "decide")] => {
+            begin(folders, args, &mut board, runtime, autonomy, out)?;
+            // What a person started without saying what it changes goes on without them.
+            let mut backlog = Backlog::read(folders)?.filter(|_| *autonomy == "decide").unwrap_or_default();
+            if board.active().and_then(|id| backlog.item_mut(id)).filter(|item| item.status == Some(ItemStatus::Active)).is_some_and(settle_kind) {
+                return store.save(Change::default().json(folders.board(), &board)?.json(folders.backlog(), &backlog)?);
+            }
+        }
         ["wake"] => return wake(folders, &store, board, out),
         ["relay", order @ ..] if !order.is_empty() => return relay(folders, &store, board, order, out),
         _ => return Err(usage()),

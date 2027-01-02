@@ -1,7 +1,7 @@
 //! `lbo doctor [--providers]`: is this project, and are the providers, ready for agent work?
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -111,6 +111,18 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     if !providers {
         found.warns("agent-work-needs-a-signed-in-provider");
     }
+    let unread = unread_by_claude(ctx, root);
+    if !unread.is_empty() {
+        found.blocks("claude-cannot-read-the-skill");
+        let list: Vec<String> = unread.iter().map(|folder| Value::from(folder.as_str()).to_string()).collect();
+        found.add_fix(&format!("Claude Code's settings block reads outside the working directories. In {}/settings.json add to permissions.additionalDirectories:", claude_home().display()));
+        found.add_fix(&format!("  {}", list.join(", ")));
+        let program: Vec<String> = unread.iter().filter(|folder| !ctx.home.starts_with(folder)).map(|folder| format!("\"Edit(/{folder}/**)\"")).collect();
+        if !program.is_empty() {
+            found.add_fix("and, so that no session changes the skill, to permissions.deny:");
+            found.add_fix(&format!("  {}", program.join(", ")));
+        }
+    }
     survey::show_setup(ctx, root, state, &info, out)?;
     let graph = graph::graph_state(root, &graph::graph_dir(&project));
     if graph == GraphState::Stale {
@@ -159,6 +171,52 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     }
     out.say("ready: yes");
     Ok(ExitCode::SUCCESS)
+}
+
+fn claude_home() -> PathBuf {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    set("CLAUDE_CONFIG_DIR").unwrap_or_else(|| set("HOME").unwrap_or_default().join(".claude"))
+}
+
+/// A folder of a Homebrew installation without its version, so that it stays right after `brew upgrade`.
+fn without_version(folder: &Path) -> PathBuf {
+    let text = folder.to_string_lossy();
+    for part in ["/Cellar/lbo/", "/opt/lbo/"] {
+        if let Some((before, _)) = text.split_once(part) {
+            return PathBuf::from(format!("{before}{}", part.trim_end_matches('/')));
+        }
+    }
+    folder.to_path_buf()
+}
+
+/// The folders of the skill and its state that Claude Code's file tools may not read: its settings can block reads
+/// outside the working directories. A block in any settings file counts; added folders count only from the person's
+/// own or managed settings. Both the links and what they lead to have to be allowed.
+fn unread_by_claude(ctx: &Ctx, root: &Path) -> Vec<String> {
+    let home = claude_home();
+    let link = home.join("skills/lbo");
+    let Ok(real) = link.canonicalize() else { return Vec::new() }; // Claude Code does not use the skill
+    let read = |file: PathBuf| fs::read(file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).unwrap_or(Value::Null);
+    let managed = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" };
+    let mut own = vec![read(home.join("settings.json")), read(Path::new(managed).join("managed-settings.json"))];
+    own.extend(glob(&Path::new(managed).join("managed-settings.d")).into_iter().filter(|file| file.extension().is_some_and(|end| end == "json")).map(read));
+    let of_project = [read(root.join(".claude/settings.json")), read(root.join(".claude/settings.local.json"))];
+    let blocks = |settings: &Value| settings.pointer("/permissions/blockReadsOutsideWorkingDirectories") == Some(&Value::Bool(true));
+    if !own.iter().chain(&of_project).any(blocks) {
+        return Vec::new();
+    }
+    let person = std::env::var("HOME").unwrap_or_default();
+    let added = own.iter().filter_map(|settings| settings.pointer("/permissions/additionalDirectories")?.as_array()).flatten().filter_map(Value::as_str);
+    let mut allowed: Vec<PathBuf> = added.map(|folder| folder.strip_prefix("~/").map_or_else(|| PathBuf::from(folder), |rest| Path::new(&person).join(rest))).collect();
+    allowed.push(root.to_path_buf());
+    let mut missing: Vec<String> = Vec::new();
+    for folder in [real, ctx.skill_dir.clone(), link, ctx.home.clone()] {
+        let name = without_version(&folder).display().to_string();
+        if !allowed.iter().any(|open| folder.starts_with(open)) && !missing.contains(&name) {
+            missing.push(name);
+        }
+    }
+    missing
 }
 
 fn kept_worktrees(state: &Path, out: &mut Out) {

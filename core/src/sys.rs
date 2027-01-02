@@ -195,6 +195,14 @@ pub fn read_key(limit: Duration) -> Option<u8> {
     read.then_some(key)
 }
 
+/// Is there something to read from standard input within this time?
+pub fn input_within(limit: Duration) -> bool {
+    let mut ready = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    let millis = libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: one live pollfd is passed.
+    unsafe { libc::poll(&mut ready, 1, millis) > 0 }
+}
+
 /// A moment as a clock and calendar show it.
 pub struct Calendar {
     pub year: i32,

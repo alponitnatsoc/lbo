@@ -74,6 +74,10 @@ changed as a side effect.
 6. On a clear yes, run `lbo.sh accept <id>`. It adds the item as `PENDING`, updates the map, and
    applies the effects. Print its summary. Without a yes, leave the draft and stop.
 
+When the person keeps a yes for themselves ("show me the changed tests first", "ask me before you land it"), list what it is about in
+`item.reserved`: `testdiff` (changed tests), `files` (files outside the paths), `review` (a finding that stays), or `true` for all of them.
+Then no model can give that yes: an unattended run asks the person and goes on with other work.
+
 `accept` refuses an acceptance line that names no proof (`proof`: one of the item's `checks`, or `person`) or no `control`, and an
 item with a `data_risk` whose `data_checks` name no check. Send the refusal to the Analyst; do not fill in a proof yourself.
 

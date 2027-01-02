@@ -96,6 +96,7 @@ flowchart LR
 | `lbo status`, `lbo dash` | What is being built and what comes next; the same, live |
 | `lbo coverage`, `lbo map` | How far each objective is; what lbo knows about the product |
 | `lbo decisions open`, `lbo decide` | What waits for you; your answer |
+| `lbo review` | What was decided in your name: keep it, or give another answer |
 | `lbo report` | What was finished, and what an unattended run left for you |
 | `lbo try <id> --before`, `lbo rollback <id>` | Look at the version without it; undo it |
 | `lbo doctor` | What is wrong, and the command that fixes it |

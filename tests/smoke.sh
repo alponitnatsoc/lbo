@@ -437,7 +437,7 @@ cp "$P/board.json" "$T/board.keep"
 jq --arg b "$(git -C "$I" rev-parse HEAD)" '.feature.base = $b' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 (cd "$I" && printf 'assert d\nassert a\n' > src/a/tests/t.txt && git commit -qam drop-c)
 "$L" decide f1-testdiff "ok?" "b. PARK" "why" >/dev/null; "$L" testdiff all >/dev/null && fail "a PARK must not approve test lines"
-"$L" decide f1-testdiff "ok?" "a. APPROVE the lines" "why" >/dev/null
+"$L" decide --by person f1-testdiff "ok?" "a. APPROVE the lines" "why" >/dev/null
 "$L" testdiff all | grep -q '^none new' || fail "testdiff all should not ask again about approved lines"
 "$L" testdiff | grep -q '^none new' || fail "testdiff should not ask again about an approved commit"
 (cd "$I" && printf 'assert a\n' > src/a/tests/t.txt && git commit -qam drop-d)
@@ -508,7 +508,7 @@ fi
 echo dirty >> shared.txt
 "$L" land ff >/dev/null 2>&1 && fail "land should refuse a dirty checkout"
 git checkout -q shared.txt
-jq '.items = ((.items // []) | map(select(.id != "f1"))) + [{"id":"f1","title":"f","status":"ACTIVE","deps":[]}]' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
+jq '.items = ((.items // []) | map(select(.id != "f1"))) + [{"id":"f1","title":"f","kind":"refactor","status":"ACTIVE","deps":[]}]' "$P/backlog.json" > "$T/bl" && mv "$T/bl" "$P/backlog.json"
 "$L" land ff | grep -q '^landed f1' || fail "land"
 [ "$(git log -1 --format=%s)" = serial ] || fail "land did not fast-forward"
 [ "$(git for-each-ref --format='%(refname:short)' refs/heads/lbo)" = lbo/f1/T1 ] || fail "land should keep only the task branch that was never merged"
@@ -555,7 +555,7 @@ printf 'Decision: accept\nLimit: none\nreasons\n' > "$P/findings/decision-D1.md"
 "$L" decide f1-scope "Free or paid exports?" "ASK: Should exporting be free or paid?" "a business choice" >/dev/null
 "$L" decisions open | grep -q 'Should exporting be free or paid' || fail "decisions should list a question waiting for the person"
 "$L" decide --by person f1-scope "Free or paid exports?" "free" "simpler" >/dev/null
-"$L" decisions open | grep -q 'WAITING FOR YOU' && fail "an answered question should no longer wait"
+"$L" decisions open | grep -q 'Should exporting be free or paid' && fail "an answered question should no longer wait"
 "$L" decisions | grep -q 'person  f1-scope' || fail "decisions should show who decided"
 jq '.feature.id = "f3" | .feature.base = "'"$landed"'" | .tasks = [{"id":"R1","title":"r","role":"worker","status":"READY","deps":[],"wt":"_int","writes":["src/a/**"],"test":"true","done_when":"","est_pct":1}]' "$P/board.json" > "$T/b" && mv "$T/b" "$P/board.json"
 I3=$("$L" wt _int)

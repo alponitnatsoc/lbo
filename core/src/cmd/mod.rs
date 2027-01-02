@@ -1,5 +1,6 @@
 //! The user-facing commands: one module each (or per group), one arm here.
 
+pub mod ask;
 pub mod graph;
 mod dash;
 mod help;
@@ -13,17 +14,18 @@ mod exec;
 mod watch;
 mod usage;
 mod land;
-mod park;
+pub mod park;
 mod rollback;
 mod next;
-mod worktrees;
+pub mod worktrees;
 mod projects;
 mod deferred;
-mod changes;
+pub mod changes;
 mod recover;
+pub mod review;
 mod show;
 mod state;
-mod testdiff;
+pub mod testdiff;
 mod controller;
 mod brief;
 mod gate;
@@ -31,11 +33,14 @@ mod gate;
 use std::process::ExitCode;
 
 /// lbo-loop (scripts/loop.sh).
+pub use drive::guard::{CREDENTIALS, expand, is_env_file};
 pub use drive::run as drive;
+pub use state::LOW_RISK;
 
 use crate::Failure;
 use crate::context::Ctx;
 use crate::out::Out;
+use crate::rules::for_session;
 
 /// `args` are the words after the command.
 pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
@@ -59,8 +64,8 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "exec" => exec::run(ctx, args, out),
         "watch" => watch::run(ctx, args, out),
         "land" => land::run(ctx, args, out),
-        "park" => park::run(ctx, args, out),
-        "rollback" => rollback::run(ctx, args, out),
+        "park" => crate::desk::passing_on(ctx, &ctx.project()?, || park::run(ctx, args, out)),
+        "rollback" => crate::desk::passing_on(ctx, &ctx.project()?, || rollback::run(ctx, args, out)),
         "next" => next::run(ctx, args, out),
         "wt" => worktrees::wt(ctx, args, out),
         "set-aside" => worktrees::set_aside(ctx, args, out),
@@ -70,17 +75,21 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "deferred" => deferred::run(ctx, args, out),
         "status" => state::status(ctx, out),
         "report" => state::report(ctx, out),
-        "request" => state::request(ctx, args, out),
-        "map-seed" | "map-set" | "accept" => state::plain(ctx, command, args, out),
+        "request" => crate::desk::passing_on(ctx, &ctx.project()?, || state::request(ctx, args, out)),
+        "map-seed" | "map-set" | "accept" => crate::desk::passing_on(ctx, &ctx.project()?, || state::plain(ctx, command, args, out)),
+        "ask" => ask::run(ctx, args, out),
+        "approved-checks" => crate::outside::run(ctx, args, out),
         "start" => state::start(ctx, args, out),
         "finish" => state::finish(ctx, args, out),
         "tasks" => state::tasks(ctx, args, out),
-        "handoff" | "feature" | "backlog" => state::change(ctx, command, args, out),
+        "handoff" | "feature" => state::change(ctx, command, args, out),
+        "backlog" => crate::desk::passing_on(ctx, &ctx.project()?, || state::change(ctx, command, args, out)),
         "loop" => state::run_loop(ctx, args, out),
         "stale" => state::stale(ctx, args, out),
-        "decide" => state::decide(ctx, args, out),
+        "decide" => crate::desk::passing_on(ctx, &ctx.project()?, || state::decide(ctx, args, out)),
         "recover" => recover::run(ctx, args, out),
         "decisions" => show::decisions(ctx, args, out),
+        "review" => crate::desk::passing_on(ctx, &ctx.project()?, || review::run(ctx, args, out)),
         "impact" => show::impact(ctx, args, out),
         "map" => show::map(ctx, args, out),
         "coverage" => show::coverage(ctx, out),
@@ -88,7 +97,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         "diffcheck" => changes::diffcheck(ctx, args, out),
         "commit" => changes::commit(ctx, args, out),
         "testdiff" => testdiff::run(ctx, args, out),
-        "flow" | "verify" | "batch" => controller::run(ctx, command, args, out),
+        "flow" | "verify" | "batch" | "examples" => controller::run(ctx, command, args, out),
         "gate" => gate::run(ctx, args, out),
         "close" => gate::close(ctx, args, out),
         "brief" => brief::run(ctx, args, out),
@@ -97,7 +106,7 @@ pub fn run(ctx: &Ctx, command: &str, args: &[String], out: &mut Out) -> Result<E
         ))),
         _ => {
             eprintln!("lbo: unknown command '{command}'");
-            eprintln!("run lbo help for the list, or lbo help <command> for one");
+            eprintln!("{}", for_session("run lbo help for the list, or lbo help <command> for one"));
             Ok(ExitCode::from(2))
         }
     }

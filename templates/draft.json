@@ -1,6 +1,7 @@
 {
   "item": {
     "id": "R17", "title": "short technical title", "type": "functional",
+    "kind": "behavior | refactor | docs (behavior: a check must fail without the change; the others change nothing that works)",
     "origin": "person | idea | bug | testing",
     "plain": "what the person asked for, in their words, in one or two sentences",
     "size": "M", "tags": [], "feature": "F-R17", "deps": [], "before": null, "completes": null,
@@ -9,7 +10,8 @@
                 "proof": "command that validates it (exactly as in checks) | person",
                 "control": "the button, menu or command where a user starts it | none"}],
     "data_risk": "none | what data that cannot be recovered could be lost", "data_checks": [],
-    "other_risk": "none | what could be damaged in production, privacy or for users", "effort": "medium"
+    "other_risk": "none | what could be damaged in production, privacy or for users", "effort": "medium",
+    "reserved": []
   },
   "map": {
     "features": [{"id": "F-R17", "name": "", "status": "planned", "modules": [], "objectives": ["O3"]}],

@@ -62,6 +62,17 @@ pub fn count() -> usize {
     held().len()
 }
 
+/// Runs something slow without the locks held, and takes them again.
+pub fn while_released<T>(run: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    let were: Vec<(PathBuf, bool)> = held().iter().map(|lock| (lock.home.clone(), lock.shared)).collect();
+    release_all();
+    let result = run();
+    for (home, shared) in were {
+        take(&home, shared)?;
+    }
+    result
+}
+
 /// Called by the front end as the command ends.
 pub fn release_all() {
     release_since(0);

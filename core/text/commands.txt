@@ -34,6 +34,7 @@
 #   lbo.sh deferred drop <n> "<why>"        a check that can never pass again, only on the person's word
 #   lbo.sh start <task>         mark a task running before dispatch; refuses a second agent on its task or files
 #   lbo.sh start <id> <role>    the same for a role step that is not a task (gate verifier, validator, analyst, architect...)
+#   lbo.sh ask <id> [role]      unattended: lbo-loop asks the Decider, or the reviewer named, and records it
 #   lbo.sh finish <task> <DONE|PAUSED|BLOCKED|FAILED|READY> [actual_pct]   record the task's outcome
 #   lbo.sh finish <id> <role> <status> [actual_pct]                        record a role step's outcome
 #   lbo.sh handoff <task> <file|JSON|->     store a stopped agent's handoff in its task
@@ -48,12 +49,13 @@
 #                               _int: for serial tasks and the whole requirement; an unknown branch is an error
 #   lbo.sh commit <task> "<message>" [--executable <file>...]   commit a running task's work on its branch
 #                                       only files inside its Allowed Write Paths. --executable also does what chmod +x does
-#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed or removed
+#   lbo.sh testdiff [task|all]  existing assertions and tests that were changed, removed or switched off
 #                               of the last commit, a task, or all
 #   lbo.sh exec [-n N] [--max M] [--quiet M] <name> <command>   run a check with a kill switch; real exit code
 #                               saves the log; stops it after M minutes in all or M minutes with no output (exit 124)
 #                               called from outside the requirement's worktrees, it runs in the one in use or refuses
 #   lbo.sh flow [task]         prepare the next task or drive closing until judgment is needed
+#   lbo.sh examples ['{"<line>": "<command>"}']   try each acceptance example on the code from before; all pass: it already works
 #   lbo.sh verify              run outstanding checks in integration, stopping at the first failure
 #   lbo.sh batch               verify deferred checks once on a disposable copy of HEAD
 #   lbo.sh gate [next|skip <STEP>]        the closing steps that are on for the active requirement, in order
@@ -70,6 +72,10 @@
 #   lbo.sh park "<reason>"      set the active requirement aside for the person and free the board
 #   lbo.sh decide [--by who] <id> "<question>" "<decision | ASK: question>" "<why>" [limit]   log a decision and why
 #   lbo.sh decisions [open|<id>]   the decision log: questions waiting for you first, then per requirement
+#   lbo.sh review              what was decided in your name, the riskiest first: keep it, or give another answer
+#   lbo.sh review keep <id>|all | change <id> "<your answer>" | check     check: fails while a critical one is not confirmed
+#   lbo.sh approved-checks [add "<command>" | remove "<command>"]   the checks that lbo-loop may run outside its sandbox
+#                             only the person changes it, in a terminal of their own; the whole command has to be the same
 #   lbo.sh projects             every onboarded project with its loop and backlog status
 #   lbo.sh clean                remove this repo's external worktrees (branches are kept)
 #   lbo.sh roles [item]         which roles run for a requirement, and with which model on Claude Code and Codex
@@ -84,6 +90,7 @@
 #   lbo.sh accept <draft> --delegated "<why>"     an agent confirms a bug, or what came up in testing, in the person's name
 #   lbo.sh backlog import <file|JSON|->     add a list of requirements to the backlog
 #   lbo.sh backlog set <id> <fields>        change an item's settings (size, tags, roles, checks ...)
+#   lbo.sh backlog show <id>                one requirement: its text, checks, acceptance lines and why it waits
 #   lbo.sh backlog project <fields>         change the project's settings (land, roles, docs, clean_repo, has_users)
 #   lbo.sh backlog partial <id> "<missing>" a DONE item that is not finished: what depends on it waits
 #   lbo.sh backlog requeue <id>             let a parked or rolled-back item start again

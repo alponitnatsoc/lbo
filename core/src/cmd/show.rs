@@ -42,14 +42,15 @@ const DECISIONS_NONE: &str = "no decisions recorded";
 pub fn decisions(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let project = ctx.project()?;
     let file = project.state.join("decisions.jsonl");
-    if !file.metadata().is_ok_and(|about| about.len() > 0) {
+    let want = args.first().map_or("", String::as_str);
+    let backlog = project.state.join("backlog.json");
+    let backlog: Value = if backlog.exists() { model::read(&backlog)? } else { json!({ "items": [] }) };
+    let has_decisions = file.metadata().is_ok_and(|about| about.len() > 0);
+    if !has_decisions && !rows(&backlog, "items").iter().any(|item| field(item, "status") == "PARKED") {
         out.say(DECISIONS_NONE);
         return Ok(ExitCode::SUCCESS);
     }
-    let want = args.first().map_or("", String::as_str);
-    let all: Vec<Value> = model::read_lines(&file)?;
-    let backlog = project.state.join("backlog.json");
-    let backlog: Value = if backlog.exists() { model::read(&backlog)? } else { json!({ "items": [] }) };
+    let all: Vec<Value> = if has_decisions { model::read_lines(&file)? } else { Vec::new() };
     for line in decision_lines(&all, rows(&backlog, "items"), want) {
         out.raw(format!("{line}\n"));
     }
@@ -80,8 +81,12 @@ fn decision_lines(all: &[Value], items: &[Value], want: &str) -> Vec<String> {
     let waits = |d: &&Value| ["ASK", "PARK"].iter().any(|start| field(d, "decision").starts_with(start));
     let open: Vec<&Value> = grouped(all.iter(), "id").iter().filter_map(|group| group.last().copied()).filter(waits).collect();
     let mut lines = Vec::new();
-    if !open.is_empty() && (want.is_empty() || want == "open") {
+    let parked: Vec<&Value> = items.iter().filter(|item| field(item, "status") == "PARKED").collect();
+    let is_shown = want.is_empty() || want == "open";
+    if is_shown && !(open.is_empty() && parked.is_empty()) {
         lines.push("WAITING FOR YOU".to_string());
+    }
+    if is_shown && !open.is_empty() {
         for d in &open {
             lines.push(format!(
                 "  {}  ({})  {}\n    {}\n    -> {}{}\n    why: {}{}",
@@ -89,6 +94,15 @@ fn decision_lines(all: &[Value], items: &[Value], want: &str) -> Vec<String> {
             ));
         }
         lines.push("  answer one with: lbo.sh decide --by person <id> \"<question>\" \"<answer>\" \"<why>\"".to_string());
+    }
+    if is_shown && !parked.is_empty() {
+        // Also one for which the session recorded no question: nothing that waits for the person is missing here.
+        for item in &parked {
+            let (id, reason) = (field(item, "id"), item.pointer("/parked/reason").map_or_else(String::new, text));
+            let reason = if reason.trim().is_empty() { "no reason was recorded".to_string() } else { reason };
+            lines.push(format!("  {id}  (parked)  {}\n    why: {}", or_empty(item, "title"), reason.replace('\n', "\n    ")));
+        }
+        lines.push("  take one up again, once what it waited for is there: lbo.sh backlog requeue <id>".to_string());
     }
     if want != "open" {
         let wanted = all.iter().filter(|d| want.is_empty() || d.get("req").and_then(Value::as_str) == Some(want));
@@ -107,7 +121,10 @@ fn decision_lines(all: &[Value], items: &[Value], want: &str) -> Vec<String> {
             lines.push(format!("{shown}  {title}  {status}{checkpoint}"));
             for d in group {
                 let by = field(d, "by");
-                let who = if by == "person" { "person".to_string() } else { format!("in your name, by {by}") };
+                let mut who = if by == "person" { "person".to_string() } else { format!("in your name, by {by}") };
+                if let Some(judge) = given(d, "judge").filter(|_| by == "judge") {
+                    who = format!("{who} ({})", text(judge));
+                }
                 lines.push(format!(
                     "  {}  {who}  {}\n    Q: {}\n    -> {}{}\n    why: {}{}",
                     when(d), field(d, "id"), field(d, "question"), field(d, "decision"), limit(d), field(d, "why"), detail(d)

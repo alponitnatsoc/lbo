@@ -9,13 +9,16 @@ use serde_json::{Map, Value, json};
 
 use crate::Failure;
 use crate::args::{self, Args};
-use crate::decisions;
+use crate::check_lines::{self, Diffcheck};
+use crate::{decisions, looks};
 use crate::folders::{Folders, is_plain_name};
 use crate::model::{self, Backlog, Board, Decision, DeferredProof, Delegated, Gate, Item, ItemStatus, MapFeature, Missing, ProjectMap, Rule, amount, name, number, or_default, shown};
 use crate::paths::names_checkout;
 use crate::requirement::ACCEPT_FORM;
+use crate::secrets::has_one;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
+use crate::trust::{KINDS, RUNNERS, kind_of, settle_kind, unsaid_kind};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::new(1, why.into()))
@@ -25,6 +28,12 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Failure> {
 /// Asked of checks that enter the backlog; those already in it are left as they are.
 pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<(), Failure> {
     for (at, check) in checks.iter().enumerate() {
+        if has_one(check) {
+            return refuse(format!(
+                "check {} of {of} has something like a key, a token or a password in it, and lbo does not save those. Put it into the environment before the run, and name only the variable in the check ($NAME); nothing was saved",
+                at + 1
+            ));
+        }
         if let Some(named) = names_checkout(check, &folders.root) {
             return refuse(format!(
                 "check {} of {of} names the main checkout ({named}), which does not have the change, so it would test the old code: {check}\n  \
@@ -37,14 +46,48 @@ pub fn check_checks(folders: &Folders, of: &str, checks: &[String]) -> Result<()
     Ok(())
 }
 
+/// The words of a simple command, without their quotes.
+fn shell_words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    let mut letters = command.chars();
+    while let Some(c) = letters.next() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None | Some('"'), '\\') => word.get_or_insert_default().extend(letters.next()),
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// A suite that is listed under two command strings (`Tests/run.sh`, `bash Tests/run.sh`) runs twice, since a check counts by
+/// its exact command.
+pub fn same_suite(checks: &[String]) -> Option<String> {
+    let what = |check: &str| {
+        let mut words = shell_words(check);
+        let runs = words.first().is_some_and(|word| RUNNERS.contains(&word.rsplit('/').next().unwrap_or(word)));
+        if runs && words.get(1).is_some_and(|word| !word.starts_with('-')) {
+            words.remove(0);
+        }
+        if let Some(first) = words.first_mut() {
+            *first = first.strip_prefix("./").unwrap_or(first).to_string();
+        }
+        words
+    };
+    let twin = checks.iter().enumerate().find_map(|(at, check)| Some((checks.iter().take(at).find(|other| *other != check && what(other) == what(check))?, check)));
+    twin.map(|(one, other)| format!("  warning: two checks run the same file, so it runs twice: {one}   and   {other}   Keep one of them: lbo.sh backlog set <id> '{{\"checks\": [...]}}'"))
+}
+
 /// A listed `diffcheck` is no check of its own: landing always looks at the changed files itself. Some lists describe it in
 /// words (`diffcheck R01: only src`). With another command behind it, such as `&& make test`, it is a check to run.
-/// `check_lines.rs` has the same rule.
 pub fn is_diffcheck(check: &str) -> bool {
-    let mut words = check.split([' ', '\t']).filter(|word| !word.is_empty());
-    let first = words.next().unwrap_or_default();
-    let word = if first.ends_with("lbo.sh") { words.next().unwrap_or_default() } else { first };
-    word == "diffcheck" && !check.contains([';', '&', '|', '<', '>', '`', '\n']) && !check.contains("$(")
+    check_lines::diffcheck(check) == Some(Diffcheck::Listed)
 }
 
 /// Each acceptance line names what proves it: one of the item's checks, or the person.
@@ -73,6 +116,15 @@ fn check_risk(id: &str, item: &Item) -> Result<(), Failure> {
             "{id} could lose data ({risk}), but no check shows on fake data that it does not. Name that one in \"checks\" and in \"data_checks\"; nothing was saved"
         )),
         _ => Ok(()),
+    }
+}
+
+/// What the change is decides what has to show that it works (`trust::Kind`).
+fn check_kind(id: &str, item: &Item) -> Result<(), Failure> {
+    match item.other.get("kind") {
+        None => Ok(()),
+        Some(kind) if kind.as_str().is_some_and(|kind| KINDS.contains(&kind)) => Ok(()),
+        Some(kind) => refuse(format!("the kind of {id} is {kind}; it is one of: {}. Nothing was saved", KINDS.join(", "))),
     }
 }
 
@@ -170,7 +222,10 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     if !path.is_file() {
         return refuse(format!("draft {} is missing", path.display()));
     }
-    let draft: Draft = model::read(&path)?;
+    let mut draft: Draft = model::read(&path)?;
+    if args.option("unattended").is_some() {
+        settle_kind(&mut draft.item);
+    }
     if draft.item.id != id || draft.item.title.is_none() || !is_plain_name(&id) {
         return refuse(format!("draft {} must have item.id {id} and a title", path.display()));
     }
@@ -193,6 +248,7 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     check_checks(folders, &format!("draft {}", path.display()), &draft.item.checks)?;
     check_accept(&id, &draft.item)?;
     check_risk(&id, &draft.item)?;
+    check_kind(&id, &draft.item)?;
     if let Some(completes) = &draft.item.completes {
         let status = backlog.item(completes).map_or("not in the backlog".to_string(), |item| shown(&item.status.as_ref().map(name)));
         if status != "PARTIAL" {
@@ -253,6 +309,12 @@ pub fn accept(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     add_to_map(&mut map, &draft);
     store.save(change.json(folders.backlog(), &backlog)?.json(folders.map(), &map)?)?;
     let _ = writeln!(out, "accepted {id}: {}", shown(&draft.item.title));
+    if let Some(twice) = same_suite(&draft.item.checks) {
+        let _ = writeln!(out, "{twice}");
+    }
+    if kind_of(&draft.item).is_empty() {
+        let _ = writeln!(out, "{}", unsaid_kind(&[&id]));
+    }
     if delegated.is_some() {
         let _ = writeln!(out, "  approved in the person's name, and recorded as that: status, report and decisions show it with the reason");
     }
@@ -279,6 +341,9 @@ fn refuse_to_delegate(id: &str, draft: &Draft, old: Option<&Item>, decided: &[De
             Some(risk) => return refuse(format!("{id} could {what} ({risk}), {wait}")),
             None => return refuse(format!("the draft does not say in {field} whether {id} could {what} (\"none\", or what), {wait}")),
         }
+    }
+    if !["", "behavior"].contains(&kind_of(&draft.item)) {
+        return refuse(format!("the draft says that {id} changes no behavior (kind {}), and then no check has to fail without it, {wait}", kind_of(&draft.item)));
     }
     if draft.effects.iter().any(|effect| effect.action.ends_a_requirement()) {
         return refuse(format!("{id} replaces or removes a requirement, {wait}"));
@@ -324,6 +389,8 @@ fn add_to_backlog(backlog: &mut Backlog, draft: &Draft, old: Option<Item>, befor
     item.delegated = yes;   // never from the draft, which an agent wrote
     item.missing.clear();
     item.completed_by = None;
+    // Nor can a draft say what only happens later.
+    (item.checkpoint, item.result, item.parked, item.rolled_back_at, item.by) = (None, None, None, None, None);
     item.status = Some(ItemStatus::Pending);
     item.method = Some("skill".to_string());
     item.reverify = draft.effects.iter().filter(|effect| effect.action == Action::Reverify).map(|effect| effect.id.clone()).collect();
@@ -392,7 +459,7 @@ fn sort_unique(list: &mut Vec<String>) {
 
 // ---- backlog -------------------------------------------------------------------------------------
 
-const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  partial <id> \"<what is missing>\"  |  requeue <id>";
+const BACKLOG_USAGE: &str = "usage: lbo.sh backlog import <file | JSON | ->  |  set <id> <fields>  |  project <fields>  |  partial <id> \"<what is missing>\"  |  requeue <id>  |  show <id>";
 
 pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -401,13 +468,62 @@ pub fn backlog(folders: &Folders, args: &Args, out: &mut String) -> Result<(), F
         }
         ["import", given] => import(folders, args::json_input(given)?, out),
         ["set", id, given] => set_item(folders, id, args::json_input(given)?, args, out),
-        ["project", given] => set_project(folders, args::json_input(given)?, out),
+        ["set", id] => refuse(format!("lbo.sh backlog set {id} needs the fields to change, as JSON or a file with it: lbo.sh backlog set {id} '{{\"size\": \"S\"}}'. To read the requirement: lbo.sh backlog show {id}")),
+        ["show", id] => show(folders, id, out),
+        ["project", given] => {
+            let fields: Map<String, Value> = args::json_input(given)?;
+            // What makes an approval critical is the person's to lower, not a session's that wants one to count.
+            if args.option("unattended").is_some() && let Some(name) = ["stage", "has_users"].into_iter().find(|name| fields.contains_key(*name)) {
+                return refuse(format!("{name} says how much an approval puts at stake, so only the person sets it; an unattended session goes on with other work"));
+            }
+            set_project(folders, fields, out)
+        }
         ["partial", id, missing] if !missing.trim().is_empty() => partial(folders, id, missing, out),
         ["record-batch", given] => record_batch(folders, args::json_input(given)?, out),
         ["release-check", check] => release_check(folders, check, out),
         ["requeue", id] => requeue(folders, id, args, out),
         _ => refuse(BACKLOG_USAGE),
     }
+}
+
+/// One requirement as it is in the backlog, for a person or an agent to read.
+fn show(folders: &Folders, id: &str, out: &mut String) -> Result<(), Failure> {
+    let backlog = Backlog::read(folders)?.unwrap_or_default();
+    let Some(item) = backlog.item(id) else {
+        let known: Vec<&str> = backlog.items.iter().map(|item| item.id.as_str()).collect();
+        return refuse(format!("{id} is not in the backlog. It has: {}", if known.is_empty() { "nothing yet".to_string() } else { known.join(" ") }));
+    };
+    let _ = writeln!(out, "{id}  {}  {}", item.status.as_ref().map(name).unwrap_or_default(), item.title.as_deref().unwrap_or_default());
+    let mut line = |label: &str, text: &str| {
+        if !text.trim().is_empty() {
+            let _ = writeln!(out, "  {label}: {}", text.replace('\n', "\n    "));
+        }
+    };
+    line("asked", item.plain.as_deref().unwrap_or_default());
+    line("set aside", item.parked.as_ref().and_then(|parked| parked.reason.as_deref()).unwrap_or_default());
+    line("waits for", &item.deps.join(" "));
+    line("may change", &item.writes.join("  "));
+    for check in &item.checks {
+        line("check", check);
+    }
+    for (at, accept) in item.accept_lines().iter().enumerate() {
+        line(&format!("acceptance line {}", at + 1), &format!("{}   [shown by: {}]", accept.text, accept.proof.as_deref().unwrap_or("nothing yet")));
+    }
+    for missing in &item.missing {
+        line("not shown yet", &format!("{} ({})", missing.text, missing.id));
+    }
+    for field in ["kind", "size", "data_risk", "other_risk", "tags", "already_worked"] {
+        let value = item.other.get(field).map(|value| match value {
+            Value::Array(list) => list.iter().map(model::text).collect::<Vec<_>>().join("; "),
+            value => model::text(value),
+        });
+        line(&field.replace('_', " "), &value.unwrap_or_default());
+    }
+    let text = folders.requirement(id);
+    if text.is_file() {
+        line("text", &text.display().to_string());
+    }
+    Ok(())
 }
 
 /// Adds a list of items, or `{"land": ..., "items": [...]}`, to the backlog.
@@ -436,6 +552,7 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
             other => return refuse(format!("{id} is {}: an imported item is PENDING or DONE; nothing was saved", name(other))),
         }
         check_checks(folders, &id, &item.checks)?;
+        check_kind(&id, &item)?;
         item.method.get_or_insert("skill".to_string());
         backlog.items.push(item);
     }
@@ -448,6 +565,13 @@ fn import(folders: &Folders, given: Value, out: &mut String) -> Result<(), Failu
         if !folders.requirement(&item.id).is_file() {
             let _ = writeln!(out, "  warning: no requirement text yet: {}", folders.requirement(&item.id).display());
         }
+        if let Some(twice) = same_suite(&item.checks) {
+            let _ = writeln!(out, "{}", twice.replace("<id>", &item.id));
+        }
+    }
+    let unsaid: Vec<&str> = backlog.items.iter().filter(|item| !item.is_done() && kind_of(item).is_empty()).map(|item| item.id.as_str()).collect();
+    if !unsaid.is_empty() {
+        let _ = writeln!(out, "{}", unsaid_kind(&unsaid));
     }
     store.save(Change::default().json(folders.backlog(), &backlog)?)
 }
@@ -464,7 +588,12 @@ fn check_land(land: &str) -> Result<(), Failure> {
 /// Anything but true and false would read as off without a word.
 fn check_switches(backlog: &Backlog) -> Result<(), Failure> {
     let wrong = ["clean_repo", "has_users"].into_iter().find(|name| !backlog.other.get(*name).is_none_or(Value::is_boolean));
-    wrong.map_or(Ok(()), |name| refuse(format!("{name} is true or false")))
+    wrong.map_or(Ok(()), |name| refuse(format!("{name} is true or false")))?;
+    let stage = backlog.other.get("stage");
+    if stage.is_some_and(|stage| !stage.as_str().is_some_and(|stage| crate::looks::STAGES.contains(&stage))) {
+        return refuse(format!("stage is one of: {}", crate::looks::STAGES.join(", ")));
+    }
+    Ok(())
 }
 
 /// Changes fields of an item; `null` removes one. What lbo itself records is not among them.
@@ -498,6 +627,10 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
     if new_risk || new_checks {
         check_risk(id, &new)?;
     }
+    check_kind(id, &new)?;
+    if kind_of(&new).is_empty() && !kind_of(item).is_empty() {
+        return refuse(format!("{id} is of the kind {}; it can change to another one, not to none. Nothing was saved", kind_of(item)));
+    }
     if args.option("unattended").is_some() && let Some(what) = loosened(item, &new) {
         return refuse(format!("{what}: that needs the person's yes, and an unattended session cannot give it{}", args.way_out()));
     }
@@ -520,11 +653,16 @@ fn set_item(folders: &Folders, id: &str, fields: Map<String, Value>, args: &Args
             change = change.json(folders.board(), &board)?;
         }
     }
+    // what the board lists counts too, with what was found while building
+    let twice = new_checks.then(|| same_suite(&new.checks).or_else(|| if added.is_empty() { None } else { same_suite(&board.feature.checks) })).flatten();
     let changed_deps = item.deps != new.deps;
     *item = new;
     if changed_deps { check_dependencies(&backlog)?; }
     store.save(change.json(folders.backlog(), &backlog)?)?;
     let _ = writeln!(out, "{id}: set {changed}");
+    if let Some(twice) = twice {
+        let _ = writeln!(out, "{twice}");
+    }
     for check in added {
         let _ = writeln!(out, "  also a check of the work that is going on: {check}");
     }
@@ -540,12 +678,18 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
             return Some(format!("the person was to confirm \"{}\"", line.text));
         }
     }
+    if matches!(kind_of(old), "" | "behavior") && matches!(kind_of(new), "refactor" | "docs") {
+        return Some(format!("no check would have to fail without {}", old.id));
+    }
     let is_softer = |field: &str| old.risk(field).is_some_and(|risk| !risk.is_empty()) && new.risk(field).is_none_or(|risk| risk.is_empty());
     if let Some(field) = ["data_risk", "other_risk"].into_iter().find(|field| is_softer(field)) {
         return Some(format!("{field} would be taken back"));
     }
     if let Some(dep) = old.deps.iter().find(|dep| !new.deps.contains(dep)) {
         return Some(format!("{} would no longer wait for {dep}", old.id));
+    }
+    if looks::gives_up(old, new) {
+        return Some("an approval that the person keeps for themselves would be given up".to_string());
     }
     let kept = new.data_checks();
     if let Some(check) = old.data_checks().iter().find(|check| !kept.contains(check)) {
@@ -554,7 +698,7 @@ fn loosened(old: &Item, new: &Item) -> Option<String> {
     old.checks.iter().find(|check| !new.checks.contains(check)).map(|check| format!("the check {check} would be gone"))
 }
 
-/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users.
+/// Changes the settings at the top of the backlog: land, roles, docs, clean_repo, has_users, stage.
 fn set_project(folders: &Folders, fields: Map<String, Value>, out: &mut String) -> Result<(), Failure> {
     if fields.contains_key("items") {
         return refuse("items are added with lbo.sh accept or lbo.sh backlog import");

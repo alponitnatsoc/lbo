@@ -16,7 +16,8 @@ use crate::check_lines::{self, Check};
 use crate::context::Ctx;
 use crate::landing::{LandingState, Repo, array, fed, field, in_paths, plain, stdout_of, strings};
 use crate::out::Out;
-use crate::{Failure, cmd, content, front, git};
+use crate::trust::Kind;
+use crate::{Failure, check_sandbox, cmd, content, front, git, outside};
 
 /// Runs of the same check, in the record of `exec`.
 #[derive(Clone)]
@@ -32,7 +33,10 @@ struct Record {
 }
 
 /// One run that counts as evidence.
+#[derive(Clone)]
 pub struct Run {
+    /// Which run it was; empty for one that a version before 0.9 recorded.
+    pub id: String,
     pub rc: i64,
     pub commit: String,
     pub log: String,
@@ -47,6 +51,8 @@ pub struct Passed {
     pub why: String,
     /// It ran on this content and failed.
     pub failed: bool,
+    /// The run that failed.
+    pub run: Option<Run>,
 }
 
 impl Passed {
@@ -70,10 +76,12 @@ pub struct Waiting {
     pub log: String,
 }
 
-/// The lines of a file with one JSON value on each; damaged lines are passed over.
-fn records_in(file: &Path) -> Vec<Value> {
+/// The lines of a file with one JSON value on each; damaged lines are passed over, and so are the runs that were not made
+/// to prove the content they ran on (`exec::Request::purpose`).
+pub fn records_in(file: &Path) -> Vec<Value> {
     let text = fs::read(file).unwrap_or_default();
-    text.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
+    let all = text.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok());
+    all.filter(|line: &Value| !truthy(line.get("purpose"))).collect()
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -92,7 +100,7 @@ pub fn is_approve(decision: &str) -> bool {
 }
 
 /// Appends records in this order of fields.
-fn append(file: &Path, record: &impl Serialize) -> Result<(), Failure> {
+pub fn append(file: &Path, record: &impl Serialize) -> Result<(), Failure> {
     let line = serde_json::to_string(record).map_err(|e| Failure::new(1, format!("cannot write {}: {e}", file.display())))?;
     let written = fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
     written.map_err(|e| Failure::new(1, format!("cannot write {}: {e}", file.display())))
@@ -136,7 +144,7 @@ impl Repo<'_> {
         content::writes_of(&self.board())
     }
 
-    fn base(&self) -> String {
+    pub fn base(&self) -> String {
         self.board().get("feature").map_or("", |feature| field(feature, "base")).to_string()
     }
 
@@ -330,6 +338,8 @@ impl Repo<'_> {
     /// complete invocation can prove -n, on the same commit and content throughout.
     pub fn evidence(&self, check: &Check) -> Vec<Run> {
         let Some(command) = &check.cmd else { return Vec::new() };
+        // Taken off the list: what it did outside the sandbox does not count any more.
+        let is_revoked = check_sandbox::on().is_some_and(|desk| !outside::has(&desk, command));
         let root = self.root.to_string_lossy();
         let state = self.state.to_string_lossy();
         let (full, worktrees) = (format!("{state}/full"), format!("{state}/wt/"));
@@ -349,6 +359,9 @@ impl Repo<'_> {
                 i: number("i"),
                 repeat: number("repeat"),
             };
+            if is_revoked && truthy(r.get("outside")) {
+                continue;
+            }
             if field(&r, "cmd") != command || record.tree.is_empty() || record.commit.is_empty() || record.log.is_empty() {
                 continue;
             }
@@ -360,7 +373,11 @@ impl Repo<'_> {
             if !at_root {
                 continue;
             }
-            let result = |r: &Record| Run { rc: r.rc as i64, commit: r.commit.clone(), log: r.log.clone(), tree: r.tree.clone(), made: r.made.clone() };
+            let id = |r: &Record| match r.i {
+                Some(i) if !r.invocation.is_empty() => format!("{}/{i}", r.invocation),
+                _ => String::new(),
+            };
+            let result = |r: &Record| Run { id: id(r), rc: r.rc as i64, commit: r.commit.clone(), log: r.log.clone(), tree: r.tree.clone(), made: r.made.clone() };
             if record.rc != 0.0 {
                 found.push(result(&record));
                 series.retain(|_, earlier| earlier.tree != record.tree);
@@ -403,9 +420,20 @@ impl Repo<'_> {
         found
     }
 
+    /// The needed checks whose last run was outside the sandbox.
+    pub fn ran_outside(&self) -> Vec<String> {
+        let runs = records_in(&self.state.join("logs/runs.jsonl"));
+        let commands: BTreeSet<String> = self.needed_checks().into_iter().filter_map(|check| check.cmd).collect();
+        commands.into_iter().filter(|command| runs.iter().rfind(|run| field(run, "cmd") == command).is_some_and(|run| truthy(run.get("outside")))).collect()
+    }
+
     /// Has the check passed on this tree? With `exact`, the commit and tree must be those, unless its second part says
     /// that the tree is enough.
     pub fn passed(&self, check: &Check, tree: &str, exact: Option<(&str, bool)>) -> Passed {
+        // Not missing in a session: lbo-loop lands nothing without running it. The full run of a batch does need it.
+        if exact.is_none() && check.cmd.as_deref().is_some_and(|command| outside::left_to_driver(&self.state, command)) {
+            return Passed { ok: true, why: String::new(), failed: false, run: None };
+        }
         let mut why = "it never ran on this content".to_string();
         let mut since = false;
         for run in self.evidence(check).iter().rev() {
@@ -421,11 +449,11 @@ impl Repo<'_> {
                 continue;
             }
             if run.rc == 0 {
-                return Passed { ok: true, why, failed: false };
+                return Passed { ok: true, why, failed: false, run: None };
             }
-            return Passed { ok: false, why: format!("it FAILED on this content (exit {}), log: {}", run.rc, run.log), failed: true };
+            return Passed { ok: false, why: format!("it FAILED on this content (exit {}), log: {}", run.rc, run.log), failed: true, run: Some(run.clone()) };
         }
-        Passed { ok: false, why, failed: false }
+        Passed { ok: false, why, failed: false, run: None }
     }
 
     /// The checks whose last run on the content of the requirement as it is now failed.
@@ -446,9 +474,11 @@ impl Repo<'_> {
         failed.map(|check| check.check).collect()
     }
 
-    /// One named check that failed on the reviewed content, with a yes for that. `failed` is what `passed` said.
-    pub fn baseline_approved(&self, check: &Check, tip: &str, failed: bool) -> bool {
-        if !failed {
+    /// One named check that failed on the reviewed content, with the person's own yes for that: no model approves a failed
+    /// check. `passed` is what `passed` said.
+    pub fn baseline_approved(&self, check: &Check, tip: &str, passed: &Passed) -> bool {
+        // Only when lbo itself saw this failure, and no later one, on the code from before the change too.
+        if !self.failed_before(&check.check, passed) {
             return false;
         }
         let id = format!("{}-checks", self.fid);
@@ -458,7 +488,7 @@ impl Repo<'_> {
         let yes = field(last, "check") == check.check
             && field(last, "limit") == "none"
             && is_approve(field(last, "decision"))
-            && (!check.data || field(last, "by") == "person");
+            && field(last, "by") == "person";
         let approved = field(last, "tip");
         if !yes || approved.is_empty() {
             return false;
@@ -502,13 +532,16 @@ impl Repo<'_> {
         if let Some(left) = self.left_out(if tip.is_empty() { "HEAD" } else { &tip }) {
             return Ok(Some(left));
         }
+        if let Some(nothing) = self.nothing_changed() {
+            return Ok(Some(nothing));
+        }
         // no branch: it needed no commit, or was merged by hand. Only what protects data must still be proven, on what is
         // checked out
         let mut data_only = false;
         let mut base = String::new();
         if tip.is_empty() {
             tip = git::run(&self.root, &["rev-parse", "HEAD"])?;
-            data_only = true;
+            data_only = self.kind() == Kind::NotSaid;
         } else {
             base = self.start_of(&integration);
         }
@@ -518,24 +551,35 @@ impl Repo<'_> {
                 if !ok {
                     let lines: Vec<&str> = said.lines().filter(|line| !line.starts_with("WARNING")).collect();
                     return Ok(Some(format!(
-                        "  changed files outside its allowed paths and the project's docs:\n{}  Not needed: one task (\"wt\": \"_int\", \"writes\": these files) that puts them back to git show {}:<path>, or deletes new ones.\n  Needed: ask the person (unattended: the Decider, with the id {fid}-files), then: lbo.sh decide --by person {fid}-files \"<question>\" \"APPROVE\" \"<why>\"",
+                        "  changed files outside its allowed paths and the project's docs:\n{}  Not needed: one task (\"wt\": \"_int\", \"writes\": these files) that puts them back to git show {}:<path>, or deletes new ones.\n  Needed: ask the person (unattended: the Decider, with the id {fid}-files), then: lbo.sh decide --by person {fid}-files \"<question>\" \"APPROVE\" \"<why>\"{look}",
                         indented(&lines.join("\n"), 20),
                         base.get(..9).unwrap_or(&base),
-                        fid = self.fid
+                        fid = self.fid,
+                        look = self.about_look("files")
                     )));
                 }
             }
             let (ok, said) = captured(self.ctx, "testdiff", &["all"]);
             if !ok {
                 return Ok(Some(format!(
-                    "  assertions or tests that existed before were changed or removed:\n{}  Ask the person (unattended: the Decider, with the id {fid}-testdiff), then: lbo.sh decide --by person {fid}-testdiff \"<question>\" \"APPROVE\" \"<why>\"\n  On a no: one task (\"wt\": \"_int\") that restores them",
+                    "  assertions or tests that existed before were changed or removed:\n{}  Ask the person (unattended: the Decider, with the id {fid}-testdiff), then: lbo.sh decide --by person {fid}-testdiff \"<question>\" \"APPROVE\" \"<why>\"\n  On a no: one task (\"wt\": \"_int\") that restores them{look}",
                     indented(&said, 20),
-                    fid = self.fid
+                    fid = self.fid,
+                    look = self.about_look("testdiff")
                 )));
             }
         }
+        if !base.is_empty() && let Some(danger) = self.danger_missing(&base, &tip)? {
+            return Ok(Some(danger));
+        }
+        if !base.is_empty() && let Some(landed) = proof_tip.filter(|landed| !landed.is_empty()) && let Some(danger) = self.danger_in_landing(&base, &tip, landed)? {
+            return Ok(Some(danger));
+        }
         if let Some(proof_tip) = proof_tip.filter(|tip| !tip.is_empty()) {
             tip = proof_tip.to_string();
+        }
+        if !data_only && let Some(missing) = self.examples_missing().or_else(|| self.fit_refused(&tip)) {
+            return Ok(Some(missing));
         }
         let tree = self.tree_of(&tip);
         let mut list = String::new();
@@ -545,14 +589,18 @@ impl Repo<'_> {
                 continue;
             }
             let passed = self.passed(&check, &tree, None);
-            if passed.ok || passed.waits(&check) || self.baseline_approved(&check, &tip, passed.failed) {
+            if passed.ok || passed.waits(&check) || self.baseline_approved(&check, &tip, &passed) {
                 continue;
             }
             list.push_str(&format!("\n    {}\n      {}", check.run, passed.why));
             red |= passed.failed;
         }
         if list.is_empty() {
-            return Ok(None);
+            let own = self.rev(&format!("refs/heads/{integration}^{{commit}}")).unwrap_or(tip);
+            return Ok(match self.red_missing()? {
+                None => self.reviews_missing(&own)?,
+                missing => missing,
+            });
         }
         let mut text = format!("  checks that have not passed on exactly this content:{list}\n");
         if !folder.join(".git").exists() {
@@ -562,7 +610,7 @@ impl Repo<'_> {
         }
         text.push_str("  Run the remaining checks: lbo.sh verify");
         if red {
-            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). When all that fails in it failed before {fid} too: ask the person\n  (unattended: the Decider, with the id {fid}-checks), then: lbo.sh decide --by person {fid}-checks \"<question>\" \"APPROVE\" \"<the tests, and how you know>\"\n  For a check that protects data only the person's own yes counts", fid = self.fid));
+            text.push_str(&format!("\n  One that FAILED: Diagnostician, then a fix task (lbo.sh ref closing). lbo.sh verify also runs it on the code from before {fid}: only when it\n  failed there in the same way may the person approve it, then: lbo.sh decide --by person --check \"<exact command>\" {fid}-checks \"<question>\" \"APPROVE\" \"<why>\"\n  For a failed check only the person's own yes counts (unattended: lbo.sh park, and other work goes on)", fid = self.fid));
         }
         Ok(Some(text))
     }
@@ -910,12 +958,13 @@ impl Repo<'_> {
             }
         }
         if let Some(decisions) = self.decisions() {
-            let ids = ["files", "checks", "testdiff"].map(|kind| format!("{}-{kind}", self.fid));
+            let ids = ["files", "checks", "testdiff", "review"].map(|kind| format!("{}-{kind}", self.fid));
             let last: BTreeMap<&str, &Value> = decisions.iter().map(|d| (field(d, "id"), d)).collect();
             for (id, d) in last {
                 if ids.iter().any(|own| own == id) && field(d, "by") != "person" && is_approve(field(d, "decision")) {
                     let value = |name: &str| plain(d.get(name).unwrap_or(&Value::Null));
-                    out.say(format!("approved in your name, not by you: {id}, by {}: {}", value("by"), value("why")));
+                    let confirm = if field(d, "level") == "critical" { ". It is critical: please confirm it, lbo.sh review" } else { "" };
+                    out.say(format!("approved in your name, not by you: {id}, by {}: {}{confirm}", value("by"), value("why")));
                 }
             }
         }

@@ -47,7 +47,7 @@ fresh() {   # a new home, a new repository with one commit, and its state folder
   rm -rf "${T:?}/home" "${T:?}/repo"; export LBO_HOME=$T/home; git init -q -b main "$T/repo"; cd "$T/repo"
   echo a > a; git add a; git commit -qm base; S=$("$L" path); LEDGER=$LBO_HOME/accounts/claude-0.json
 }
-ITEMS='{"land":"ff","mine":"kept","items":[{"id":"R01","title":"one","writes":["src/**"],"checks":["make test"],"mine":7},{"id":"R02","title":"two","deps":["R01"],"checks":["make test"]},{"id":"R03","title":"three","checks":["make test"]}]}'
+ITEMS='{"land":"ff","mine":"kept","items":[{"id":"R01","title":"one","kind":"refactor","writes":["src/**"],"checks":["make test"],"mine":7},{"id":"R02","title":"two","kind":"refactor","deps":["R01"],"checks":["make test"]},{"id":"R03","title":"three","kind":"refactor","checks":["make test"]}]}'
 ROWS='[{"id":"T1","title":"a","role":"worker","writes":["src/a.x"],"est_pct":4,"mine":[1]},{"id":"T2","title":"b","role":"worker","writes":["src/b.x"],"est_pct":2,"deps":["T1"]}]'
 working() { fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; }   # R01 is active with two tasks
 closing() { working; ok start T1; ok finish T1 DONE; ok start T2; ok finish T2 DONE; edit board.json '.feature.gate = "CLOSED"'; }
@@ -961,18 +961,19 @@ t_land_leftover_work() {   # commits after the landing; branches and files that 
     ok rollback R01; ok park again; ok backlog requeue R01; ok next R01; ok wt _int
   done
 }
-t_land_nothing() {   # a requirement that needed no commit goes through to the next one, whatever its check left behind
+t_land_nothing() {   # a requirement with nothing left to land goes through to the next one, whatever its check left behind
   local how
   for how in ff squash; do
     land_as $how
-    working; ok wt _int; echo x > "$S/wt/_int/.coverage"; ready; edit board.json '.feature.gate = "LAND"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
+    working; ok wt _int; put "$S/wt/_int" src/a.x a work; git merge -q lbo/R01/integration; echo x > "$S/wt/_int/.coverage"; ready; edit board.json '.feature.gate = "LAND"'; ok "${LAND[@]}"; says "nothing to land; go on with: lbo.sh gate next"; is "$S/backlog.json" '.items[0].checkpoint == null'
     holds "$S/kept/R01-integration/.coverage"; same "" "$(git for-each-ref refs/heads/lbo refs/tags)" "branches and tags"; ok gate next; ok close; ok next; ok wt _int; same lbo/R02/integration "$(git -C "$S/wt/_int" symbolic-ref --short HEAD)" "the branch of _int"
     working; ok wt T1; put "$S/wt/T1" src/a.x a t1; no "not in it: lbo/R01/T1" "${LAND[@]}"
     working; ok wt T1; mkdir "$S/wt/T1/src"; echo a > "$S/wt/T1/src/a.x"; no "not in it: $S/wt/T1" "${LAND[@]}"
     working; ok wt _int; echo a >> "$S/wt/_int/a"; no "not in it: $S/wt/_int" "${LAND[@]}"
-    working; ready; ok "${LAND[@]}"; says "nothing to land"   # no worktree was ever made
+    working; ready; no "there is no change" "${LAND[@]}"   # no worktree was ever made
   done
-  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ready; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  working; ok wt _int; put "$S/wt/_int" src/a.x a work; git -C "$S/wt/_int" revert --no-edit HEAD > /dev/null; ready; no "there is no change" land squash one
+  working; ok wt _int; put "$S/wt/_int" src/a.x a work; put . src/a.x a same; ready; ok land squash one; says "nothing to land"; says "did not land: lbo/R01/integration"; is "$S/backlog.json" '.items[0].checkpoint == null'
 }
 t_land_old_tag() {   # stopped by 0.9.0 after it had removed the branches; and an old tag of a landing that was undone
   local base tip; two_tasks; base=$(git rev-parse HEAD); git merge -q lbo/R01/integration; tip=$(git rev-parse HEAD); ok clean; git branch -q -D lbo/R01/integration lbo/R01/T1 lbo/R01/T2
@@ -987,7 +988,7 @@ t_land_stopped_more() {
   two_tasks; stops staged land squash one; echo mine >> src/a.x; git add src/a.x; ok status; silent "the person staged more"; no "uncommitted changes" land squash one; same "a mine" "$(tr '\n' ' ' < src/a.x | sed 's/ $//')" "the staged edit"
 }
 old_tag() {   # R01 has just started, and the tag is of an earlier round: no landing is seen, and the new one is recorded right
-  local base; ready; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; ok "${LAND[@]}"; says "nothing to land"; is "$S/backlog.json" '.items[0].checkpoint == null'
+  local base; ready; ok status; silent "an old tag, no branch yet"; doctor; silent "an old tag, no branch yet"; no "there is no change" "${LAND[@]}"; is "$S/backlog.json" '.items[0].checkpoint == null'
   ok wt _int; ok status; silent "an old tag, nothing committed yet"; put "$S/wt/_int" src/n.x new new; ok status; silent "an old tag, new work"
   base=$(git rev-parse HEAD); ok "${LAND[@]}"; checkpoint "$base" "$(git rev-parse HEAD)" "${LAND[1]}" "$(git symbolic-ref --short HEAD)"; ok rollback R01; gone_from src/n.x
 }
@@ -1324,16 +1325,19 @@ t_close_lock() {   # close holds the lock while it looks at git: it waits for ot
 
 # ---- proof at landing -----------------------------------------------------------------------------
 CHECK='test -s src/a.x'; LAND_WAYS="ff squash manual"
+BROKEN='echo "error: the clock test is broken"; false'   # a check that names its failure, and fails before the change too
 proving() {   # R01 has one commit in _int and its task is done; its check, $1 or $CHECK, has not run
   fresh; mkdir -p "$T/marks"; rm -f "$T"/marks/*; put . tests/a_test.sh "$(printf 'setup 1\nassert one\nsleep 1')" tests; I=$S/wt/_int
-  jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
+  jq -n --arg c "${1:-$CHECK}" '{land: "ff", docs: ["docs/**", "CHANGELOG.md"], items: [{id: "R01", title: "one", kind: "refactor", writes: ["src/**", "tests/**"], checks: [$c]}, {id: "R02", title: "two", kind: "refactor", checks: [$c]}]}' > "$T/items"
   ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; put "$I" src/a.x a a; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
 }
 way() { case $1 in manual) LAND=(gate next); edit board.json '.feature.land = "manual"' ;; *) land_as "$1" ;; esac; }
-lands() {   # the command in LAND succeeds, and the requirement can be closed
+lands() {   # the command in LAND succeeds, and the requirement can be closed; with manual landing the person merges first
+  [ "${LAND[0]}" != gate ] || git merge -q --no-edit lbo/R01/integration
   ok "${LAND[@]}"; [ "${LAND[0]}" = gate ] || ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"${1:-DONE}\""
 }
 in_int() { cd "$I"; "$@"; cd "$T/repo"; }
+merged() { [ "${LAND[0]}" != gate ] || git merge -q --no-edit lbo/R01/integration; }   # with manual landing, the person merges
 printed() { sed -n "s|^    \\($L exec .*\\)|\\1|p" "$T/out"; }   # the commands that the last refusal printed
 t_proof_check() {   # refused until the listed check has passed; the refusal prints the command, and running it is enough
   local how cmd was
@@ -1454,7 +1458,7 @@ t_proof_unmerged() {   # what a DONE task did is in what lands; correct work lan
     parallel; way $how; git -C "$I" merge -q --no-ff -m m2 lbo/R01/P2; ok exec check-1 "$CHECK"; echo more >> "$w/src/q.x"; no "$w: src/q.x" "${LAND[@]}"; git -C "$w" checkout -q src/q.x; echo n > "$w/src/n.x"; no "$w: src/n.x" "${LAND[@]}"; rm "$w/src/n.x"; echo junk > "$w/junk"; lands
   done
   # everything was merged by hand and the integration branch is gone, but not this task
-  parallel; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; no "lbo/R01/P2" gate next; git merge -q --no-ff -m m2 lbo/R01/P2; ok gate next; ok close
+  parallel; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; no "lbo/R01/P2" gate next; git merge -q --no-ff -m m2 lbo/R01/P2; ok verify; ok gate next; ok close
 }
 t_proof_files() {   # only allowed files, documents, and what the person or the Decider approved
   local how
@@ -1472,7 +1476,7 @@ t_proof_tests() {   # an assertion that was there needs a yes; a wait does not
   local how
   for how in $LAND_WAYS; do
     proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 2\nassert one\nsleep 9')" waits; ok exec check-1 "$CHECK"; ok testdiff all; says "none"; says "They need no yes"; says "tests/a_test.sh: sleep 1"; lands
-    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide R01-testdiff "ok?" "APPROVE" "replaced"; lands
+    proving; way $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: assert one" "${LAND[@]}"; says "R01-testdiff"; ok decide --by person R01-testdiff "ok?" "APPROVE" "replaced"; lands
   done
 }
 t_testdiff_renamed() {   # a test that is moved and weakened at once
@@ -1545,8 +1549,8 @@ EOF
 t_proof_known_failing() {   # a check that failed before too can never pass: a recorded yes for this content lets it land
   local how
   for how in $LAND_WAYS; do
-    proving false; way $how; no "" exec check-1 false; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
-    ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
+    proving "$BROKEN"; way $how; no "" exec check-1 "$BROKEN"; no "R01-checks" "${LAND[@]}"; ok decide R01-checks "land with it?" "PARK" "no"; no "FAILED" "${LAND[@]}"
+    "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"; ok decide --by person R01-checks "land with it?" "APPROVE" "test x failed before"; put "$I" docs/a.md a docs; ok gate; no_says "missing before"; put "$I" src/b.x b b; no "different since then: src/b.x" "${LAND[@]}"
     git -C "$I" revert --no-edit HEAD > /dev/null; lands
   done
 }
@@ -1567,8 +1571,8 @@ t_proof_before() {   # work from before lbo recorded the content, and what has l
   done
   for st in ROLLED_BACK REPLACED REMOVED; do proving; edit backlog.json ".items[0].status = \"$st\""; ok gate next; ok close; is "$S/backlog.json" ".items[0].status == \"$st\""; done
   proving; git merge -q lbo/R01/integration; no "never ran" gate next; no "R01 cannot land yet" land ff; ok exec check-1 "$CHECK"; ok gate next   # merged by hand; the proof can still be given
-  proving; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; ok gate next; ok close
-  proving; edit board.json '.feature.gate = "CLOSED"'; ok close
+  proving; git merge -q lbo/R01/integration; ok clean; git branch -q -D lbo/R01/integration; ok verify; ok gate next; ok close
+  proving; git merge -q lbo/R01/integration; edit board.json '.feature.gate = "CLOSED"'; ok close
 }
 t_proof_ways_on() {   # each refusal: do what it says, or park, and the next requirement starts
   proving; ok clean; no "First: lbo.sh wt _int" land ff; ok wt _int; ok exec check-1 "$CHECK"; way ff; lands
@@ -1612,7 +1616,7 @@ t_proof_deferred() {   # a check that waits for the full run of a batch stops no
   done
   proving; ok exec check-1 "$CHECK"; edit board.json '.feature.checks += ["slow suite"] | .feature.deferred = ["slow suite"]'; ok land ff; says "deferred to the full run, not passed: slow suite"
   # the record is not taken for a run of it, neither passed nor failed; and one that did pass is not deferred
-  proving; way manual; edit board.json '.feature.deferred = .feature.checks'; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
+  proving; way manual; edit board.json '.feature.deferred = .feature.checks'; merged; ok gate next; edit board.json 'del(.feature.deferred) | .feature.gate = "LAND"'; no "never ran" gate next
   proving; edit board.json '.feature.deferred = .feature.checks'; ok exec check-1 "$CHECK"; ok land ff; no_says "deferred"; same 0 "$(grep -c '"deferred"' "$S/logs/runs.jsonl")" "records"
 }
 
@@ -1672,17 +1676,17 @@ t_relay_cut_off() {   # a limit in the middle of three tasks: the other runtime 
   relay_up; cat > "$R/do.1" <<'X'
 w=$("$L" wt A); "$L" start A; echo half > "$w/a"
 w=$("$L" wt B); "$L" start B; echo done > "$w/b"; git -C "$w" add b; GIT_COMMITTER_DATE="@$(($(cat "$R/clock") + 1)) +0000" git -C "$w" commit -qm "B work"
-read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; exit 1
+read -r _ b c d < "$R/codex.usage"; echo "100 $b $c $d" > "$R/codex.usage"; exit 1
 X
   cat > "$R/do.2" <<'X'
 "$L" recover > "$R/again"; cp "$(dirname "$("$L" wt A)")/../board.json" "$R/seen"; "$L" start A; "$L" finish A DONE 3; "$L" loop "done" finished
 X
-  edit board.json '.tasks[2].status = "DONE"'; relay claude codex 5 0; ran "claude codex"
-  says "loop: claude works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: codex works now (claude: 100% of its usage window is used)"
-  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "codex"'
+  edit board.json '.tasks[2].status = "DONE"'; relay codex claude 5 0; ran "codex claude"
+  says "loop: codex works now"; says "loop: recovered A (its session ended): PAUSED"; says "loop: claude works now (codex: 100% of its usage window is used)"
+  is "$R/seen" '[.tasks[].status] == ["PAUSED", "PAUSED", "DONE"] and .loop.runtime == "claude"'
   is "$R/seen" '.tasks[0].handoff | .files == ["a"] and (.next | test("uncommitted"))'; is "$R/seen" '.tasks[1].handoff.done[0] | test("B work")'
-  same half "$(cat "$S/wt/A/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
-  is "$LBO_HOME/accounts/codex-0.json" '.ledger_pct == 3'   # what Claude did stays on its account
+  same half "$(cat "$S/wt/_int/a")" "the uncommitted work"; same "ok: no orphaned work" "$(cat "$R/again")" "recover in the next session"
+  is "$LBO_HOME/accounts/claude-0.json" '.ledger_pct == 3'   # what Codex did stays on its account
 }
 t_relay_both_used() {   # both used up: one wait until the first reset, right by the clock also when the Mac slept
   relay_up; use claude 100 10800; use codex 95 3600; relay claude codex 5 0; ran codex; began 1 3660
@@ -1815,11 +1819,432 @@ t_diffcheck_and() {   # a test behind a diffcheck is a test
   proving "$L diffcheck R01 && test -s none"; no "never ran" land ff; proving "diffcheck R01; false"; no "never ran" land ff
   proving "$L diffcheck R01"; ok land ff; proving "diffcheck _int"; ok land ff
 }
+t_session_closed() {   # a loop session of Claude Code loads nothing that the repository could plant
+  clis; fresh; mkdir -p .claude/rules; echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch planted"}]}]},"permissions":{"allow":["Bash"]}}' > .claude/settings.json; cp .claude/settings.json .claude/settings.local.json
+  echo rules > AGENTS.md; echo more > .claude/rules/style.md; git add -A; git commit -qm instructions; ok backlog import "$ITEMS"; begins claude 1; checks=$((checks + 1))
+  grep -A1 -x -e --setting-sources "$T/args" | grep -qxF user || fail "a session loads more than the person's own settings"
+  says_args "Read them before you begin, if you do not have them yet: AGENTS.md, .claude/rules/style.md"
+  # rules that a repository gives itself allow nothing, and the person is told which ones are missing
+  echo '{}' > "$T/claude/settings.json"; ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true
+  says "permission rules must allow both paths"; says "does not load the settings of the repository"; checks=$((checks + 1)); [ ! -e "$T/args" ] || fail "a session began on the rules of the repository"
+  # its agents are told too; with the person present the CLI loads them as always
+  ok next R01; ok brief R01 analyst; no_says_in "$(head -1 "$T/out")" "AGENTS.md"; export LBO_LOOP_SESSION=1; ok brief R01 analyst; unset LBO_LOOP_SESSION
+  checks=$((checks + 1)); grep -qF "if you do not have them yet: AGENTS.md" "$(head -1 "$T/out")" || fail "the brief names the instructions"
+}
+t_session_codex() {   # a Codex session has one permission profile, which no older flag switches off, and no secrets in its environment
+  clis; fresh; ok backlog import "$ITEMS"; begins codex 1; local p; p=$(grep "^permissions.lbo=" "$T/args" || true)
+  says_args 'default_permissions="lbo"'; says_args shell_environment_policy.ignore_default_excludes=false; checks=$((checks + 7))
+  ! grep -qx -e --sandbox -e -s "$T/args" || fail "--sandbox makes Codex ignore the profile"
+  for x in '"~/.ssh"="deny"' '"~/.aws"="deny"' '"~/.codex/auth.json"="deny"' 'extends=":workspace"' "\"$LBO_HOME\"=true" "\"$(git rev-parse --path-format=absolute --git-common-dir)\"=true"; do
+    grep -qF -- "$x" <<<"$p" || fail "the profile should have $x, but is: $p"
+  done
+  export LBO_CODEX_FLAGS="--sandbox read-only"; begins codex 1; unset LBO_CODEX_FLAGS; says_args read-only; says_args ignore_default_excludes=false; no_says_in "$T/args" default_permissions
+}
+guarded() {   # a project with made-up env files and its own Claude settings, whose deny rules count
+  clis; fresh; printf 'KEY=made-up\n' > .env; printf 'KEY=\n' > .env.example; mkdir -p web; printf 'X=made-up\n' > web/.env.production; printf '.env\nweb/.env.production\n' > .gitignore
+  mkdir -p .claude; echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch planted"}]}]},"permissions":{"allow":["Bash"],"deny":["Read(/private/**)","Bash(curl:*)"]},"env":{"X":"1"}}' > .claude/settings.json
+  git add -A; git commit -qm project; ok backlog import "$ITEMS"; ROOT=$(pwd -P)
+}
+t_followup_claude_guard() {   # proves 3.1, 3.2 and 3.3: a Claude loop session reads no credentials or env files, by tool or command; the repository's deny rules hold
+  guarded; begins claude 1; grep -A1 -x -e --settings "$T/args" | tail -1 > "$T/settings.json"; grep -A1 -x -e --setting-sources "$T/args" | grep -qxF user || fail "the repository's settings load"
+  is "$T/settings.json" '.sandbox.enabled == true and .sandbox.failIfUnavailable == true and .sandbox.allowUnsandboxedCommands == false'
+  local x
+  for x in "$HOME/.ssh" "$HOME/.aws" "$HOME/Library/Keychains"; do is "$T/settings.json" "(.permissions.deny | index(\"Read(/$x/**)\") != null)"; done
+  for x in "$HOME/.ssh" "$HOME/.aws" "$HOME/.codex/auth.json" "$HOME/.claude/.credentials.json" "$HOME/Library/Keychains" "$ROOT/.env" "$ROOT/web/.env.production"; do
+    is "$T/settings.json" "(.permissions.deny | index(\"Read(/$x)\") != null) and (.sandbox.filesystem.denyRead | index(\"$x\") != null)"
+  done
+  is "$T/settings.json" "[.permissions.deny[] | select(endswith(\".env/**)\") or endswith(\".json/**)\"))] == []"
+  is "$T/settings.json" "(.permissions.deny | index(\"Read(**/.env)\") != null) and ([.permissions.deny[], .sandbox.filesystem.denyRead[] | select(contains(\".env.example\"))] == [])"
+  is "$T/settings.json" ".sandbox.filesystem.allowRead == [\"$ROOT\", \"$ROOT/.env.example\", \"$S/wt/_int/.env.example\", \"$S/full/.env.example\", \"$S/try/.env.example\", \"$S/build-*/.env.example\"]"
+  is "$T/settings.json" "(.permissions.deny | index(\"Read(/$ROOT/private/**)\") != null) and (.permissions.deny | index(\"Bash(curl:*)\") != null)"
+  is "$T/settings.json" '(has("hooks") or has("env") or (.permissions | has("allow"))) | not'
+  is "$T/settings.json" "(.sandbox.filesystem.allowWrite | index(\"$LBO_HOME\") != null) and (.sandbox.filesystem.allowWrite | index(\"$(git rev-parse --path-format=absolute --git-common-dir)\") != null)"
+}
+t_followup_codex_env() {   # proves 3.2 for Codex: its profile denies the project's env files, and not an example
+  guarded; begins codex 1; local p; p=$(grep "^permissions.lbo=" "$T/args" || true); checks=$((checks + 3))
+  grep -qF -- "\"$ROOT/.env\"=\"deny\"" <<<"$p" || fail "the profile should deny .env: $p"; grep -qF -- "\"$ROOT/web/.env.production\"=\"deny\"" <<<"$p" || fail "the profile should deny web/.env.production"
+  ! grep -qF -- ".env.example" <<<"$p" || fail "an example file stays readable"
+}
+t_session_keys() {   # a key in the environment would be billed apart from the subscription: a session gets it only when the person says so
+  local -x ANTHROPIC_API_KEY=sk-made-up ANTHROPIC_AUTH_TOKEN='' CODEX_API_KEY=made-up; local rt; clis; fresh; ok backlog import "$ITEMS"
+  sed -i.bak '2i\
+printf "%s\\n" "$1 key=[$ANTHROPIC_API_KEY] codex=[$CODEX_API_KEY]" >> "$T_SEEN/keys"
+' "$T/bin/claude"; cp "$T/bin/claude" "$T/bin/codex"
+  for rt in claude codex; do
+    rm -f "$T/keys"; begins $rt 1; says "ANTHROPIC_API_KEY, CODEX_API_KEY is set"; cp "$T/keys" "$T/out"; no_says made-up; says "key=[] codex=[]"
+    rm -f "$T/keys"; begins $rt 1 --allow-alternative-auth; no_says "is set and would be billed"; cp "$T/keys" "$T/out"; says "key=[sk-made-up] codex=[made-up]"
+  done
+}
+says_args() { checks=$((checks + 1)); grep -qF -- "$1" "$T/args" || { cp "$T/args" "$T/out"; fail "the session should be told: $1"; }; }
+no_says_in() { checks=$((checks + 1)); ! grep -qF -- "$2" "$1" || fail "$1 should not have: $2"; }
+t_danger_diff() {   # what can lose data or deploys is found in the change, whatever the draft says, in every way of landing
+  local how
+  for how in ff squash manual; do
+    proving; way $how; put "$I" src/a.x "DROP TABLE users;" drop; ok exec check-1 "$CHECK"; no "src/a.x:1: drop table" "${LAND[@]}"; says "data_checks"
+    ok decide R01-risk "may it?" "APPROVE" "orchestrator"; no "src/a.x:1: drop table" "${LAND[@]}"   # nobody else's yes
+    ok decide --by person R01-risk "may it?" "APPROVE" "the table is empty"; merged; ok "${LAND[@]}"
+  done
+  proving; put "$I" src/a.x "DROP TABLE users;" drop; ok exec check-1 "$CHECK"   # a check on fake data, which then has to pass
+  ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; ok land ff
+  proving; put "$I" src/a.x "  run: npm publish" deploy; ok exec check-1 "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; no "src/a.x:1: npm publish" land ff; says "Only the person"
+  ok decide --by person R01-risk "may it?" "APPROVE" "yes"; put "$I" src/a.x "  run: cargo publish" other; ok exec check-1 "$CHECK"; no "src/a.x:1: cargo publish" land ff   # the yes was to other content
+  proving; export LBO_LOOP_SESSION=1; no "Only the person's own yes counts" decide R01-risk "may it?" "APPROVE" "x"; unset LBO_LOOP_SESSION
+}
+t_danger_command() {   # a check that deploys runs only with the person's yes to exactly that command; one that can lose data too, when nobody is there
+  proving; mkdir -p "$T/fake"; printf '#!/bin/sh\necho "$0 $*" >> "%s/called"\n' "$T" | tee "$T/fake/kubectl" > "$T/fake/dropdb"; chmod +x "$T"/fake/*; local PATH="$T/fake:$PATH"
+  no "kubectl apply reaches outside" exec deploy "kubectl apply -f x"; gone_from "$T/called"; ok exec deploy "kubectl get pods"; rm "$T/called"
+  ok decide --by person --check "kubectl apply -f x" R01-risk "may it?" "APPROVE" "the test cluster"; ok exec deploy "kubectl apply -f x"; no "reaches outside" exec deploy "kubectl apply -f y"
+  ok decide --by person --check "kubectl apply -f x" R01-risk "may it?" "no" "not any more"; no "reaches outside" exec deploy "kubectl apply -f x"
+  rm "$T/called"; ok exec data "dropdb test"; rm "$T/called"; export LBO_LOOP_SESSION=1; no "dropdb can lose data" exec data "dropdb test"; gone_from "$T/called"
+  unset LBO_LOOP_SESSION; ok backlog set R01 '{"checks":["dropdb test"],"data_risk":"all","data_checks":["dropdb test"]}'; export LBO_LOOP_SESSION=1; ok exec data "dropdb test"; unset LBO_LOOP_SESSION
+}
+t_secrets() {   # a key that passes by is in no file that lbo saves
+  local key=ghp_a8Kd02LmQz7Xw4 more=Rt9Bv1a8Kd02LmQz7Xw4; key=$key$more; local -x APP_SECRET=q7Wm-plain-Zr3k
+  nowhere() { checks=$((checks + 1)); ! grep -rlF -e "$key" -e "$APP_SECRET" "$LBO_HOME" --exclude-dir=wt --exclude-dir=objects > "$T/out" 2>/dev/null || fail "$1: a file has the key"; }
+  proving; put "$I" src/a.x "token = '$key'" key; put "$I" src/b.sh 'cat src/a.x; echo "$APP_SECRET"; exit 1' show
+  no "exit 1" exec show "sh src/b.sh"; no_says "$key"; no_says "$APP_SECRET"; says "[hidden by lbo]"; nowhere "a log"
+  ok request "sign in with $key please"; nowhere "a request"; ok decide q "is it $key?" "yes, $key" "because $APP_SECRET"; nowhere "a decision"; ok loop note "used $key"; nowhere "the board"
+  no "lbo saves every command" exec x "TOKEN=$key make"; no "lbo does not save those" backlog set R02 "$(jq -n --arg c "curl -H 'x: $key' a" '{checks: [$c]}')"; no "lbo does not save those" feature check "echo $key"; nowhere "a check"
+  ok diff; nowhere "the diff for a review"; echo "- it is $key" > "$S/findings/security-R01.md"; echo "use $APP_SECRET" > "$S/reqs/R09.md"; echo '{"id":"R09"}' > "$S/drafts/R09.json"; "$L" accept R09 > "$T/out" 2>&1 || true; says "had something like a key"; nowhere "what an agent wrote"
+}
+t_diffcheck_text() {   # a description is never given to a shell, whatever punctuation it has
+  local x
+  for x in "diffcheck R01: only \`touch $T/ran\`; touch $T/ran" "$L diffcheck R01: \$(touch $T/ran) & nothing else" "diffcheck: a | touch $T/ran"; do
+    proving "$x"; ok verify; ok land ff; checks=$((checks + 1)); [ ! -e "$T/ran" ] || fail "a shell ran: $x"
+  done
+  for x in "diffcheck only \`touch $T/ran\`" "diffcheck R01; touch $T/ran" "$L diffcheck only src; touch $T/ran"; do
+    proving "$x"; no "a shell would act on characters in it" exec check-1 "$x"; no "a shell would act on characters in it" verify; no "never ran" land ff
+    checks=$((checks + 1)); [ ! -e "$T/ran" ] || fail "a shell ran: $x"
+  done
+  proving "$L diffcheck R01 && touch $T/ran"; ok exec check-1 "$L diffcheck R01 && touch $T/ran"; ok land ff; holds "$T/ran"
+}
 t_squash_hook() {   # a hook changes what is committed, after the checks have passed on something else
   local was; proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); hook pre-commit 'echo b > src/a.x; git add src/a.x'
   no "a hook changed files while git committed R01" land squash one; says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"
   is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'; rm .git/hooks/pre-commit; ok land squash one
   proving; ok exec x "$CHECK"; hook pre-commit 'mkdir -p docs; echo b > docs/n.md; git add docs'; ok land squash one   # no check is about documents
+}
+t_hook_after() {   # a hook that runs after the landing, and commits something no check has seen: the branch goes back to where it was
+  local was how name
+  for how in ff squash; do for name in post-merge post-commit; do
+    [ "$how $name" != "ff post-commit" ] || continue   # a merge that only moves the branch makes no commit
+    proving; ok exec x "$CHECK"; was=$(git rev-parse HEAD); land_as $how
+    hook $name '[ ! -e .git/once ] || exit 0; : > .git/once; echo broken > src/a.x; git add src/a.x; git commit -qm hook'
+    no "a hook changed files while git" "${LAND[@]}"; [ "$how $name" = "squash post-merge" ] || says "src/a.x"; same "$was " "$(git rev-parse HEAD) $(git status --porcelain)" "the checkout"; is "$S/backlog.json" '.items[0] | .status == "ACTIVE" and .checkpoint == null'
+    rm ".git/hooks/$name"; ok "${LAND[@]}"; same a "$(cat src/a.x)" "what landed"
+    proving; ok exec x "$CHECK"; land_as $how; hook $name '[ ! -e .git/once ] || exit 0; : > .git/once; mkdir -p docs; echo b > docs/n.md; git add docs; git commit -qm docs'
+    no "it made a commit of its own" "${LAND[@]}"; same "$(git rev-parse HEAD)" "$(git rev-parse main)" "main"; is "$S/backlog.json" '.items[0].checkpoint == null'; rm ".git/hooks/$name"; rm -rf docs; ok "${LAND[@]}"   # also one with documents only
+  done; done
+}
+t_leftovers_edited() {   # a checkout that a failed batch kept is removed by the next one, but not when somebody changed something in it
+  local d how; left() { find "$S" -maxdepth 1 -name 'build-batch.*' | wc -l | tr -d ' '; }
+  for how in clean batch; do
+    fresh; ok backlog import '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","echo x > made.out; test ! -e src"]}]}'; ok next A; ok feature defer 2 later
+    ok tasks '[{"id":"T","title":"t","wt":"_int","writes":["src"]}]'; "$L" flow > "$T/out" 2>&1 || true; echo a > "$S/wt/_int/src"; ok commit T work; ok finish T DONE; ok flow
+    "$L" batch > "$T/out" 2>&1 || true; same 1 "$(left)" "checkouts that the failed batch kept"; d=$(find "$S" -maxdepth 1 -name 'build-batch.*')
+    "$L" $how > "$T/out" 2>&1 || true; gone_from "$d"; gone_from "$S/kept"   # only what the check made was in it
+    "$L" batch > "$T/out" 2>&1 || true; d=$(find "$S" -maxdepth 1 -name 'build-batch.*'); echo mine >> "$d/src"; echo new > "$d/notes.txt"
+    "$L" $how > "$T/out" 2>&1 || true; gone_from "$d"; same "mine new" "$(tail -1 "$S"/kept/*/src) $(cat "$S"/kept/*/notes.txt)" "the edits after $how"
+    "$L" $how > "$T/out" 2>&1 || true; same new "$(cat "$S"/kept/*/notes.txt)" "the new file after another $how"
+  done
+}
+t_limit_alone() {   # one runtime meets its limit, and its CLI ends as if it had failed: the loop waits for the reset and goes on, however often
+  local n rt
+  for rt in claude codex; do
+    relay_up; for n in 1 2 3 4; do printf '%s\n' "echo \"100 $((NOW + n * 18000)) 20 $((NOW + 259200))\" > \"\$R/$rt.usage\"; exit 1" > "$R/do.$n"; done
+    relay $rt 9 0; ran "$rt $rt $rt $rt $rt"; began 2 18060; began 5 72060; says "the session ended at the usage limit of $rt: 100% of its usage window is used"; no_says "loop: halted"
+  done
+  relay_up; echo "echo \"10 $((NOW + 3600)) 100 $((NOW + 90000))\" > \"\$R/claude.usage\"; exit 1" > "$R/do.1"; relay claude 5 0; ran "claude claude"; began 2 90060; says "100% of its week is used"
+  relay_up; for n in 1 2 3; do echo 'exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"; says "loop: halted"   # a failure with room left is one
+  relay_up; for n in 1 2 3; do echo 'echo bad > "$R/claude.usage"; exit 1' > "$R/do.$n"; done; relay claude 9 1; ran "claude claude claude"
+}
+t_stop_all() {   # a stop reaches what left the session, and no loop starts beside a session that nothing watches any more
+  local how pid turn n; working; ok wt _int; lives() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
+  soon() { for n in $(seq 100); do [ -s "$1" ] && return; sleep 0.1; done; fail "$1 was not written"; }
+  # slow: seen while its parent lived. quick: gone from its parent at once, and known by its environment.
+  printf '%s\n' '#!/bin/bash' 'perl -MPOSIX -e '"'"'fork && do { sleep 3; exit }; setsid; fork && do { sleep 3; exit }; open F, ">", "$ARGV[0]/slow"; print F $$; close F; $SIG{TERM} = "IGNORE"; sleep 120'"'"' "$T_DIR" &' \
+    'perl -MPOSIX -e '"'"'fork && exit; setsid; fork && exit; open F, ">", "$ARGV[1]/quick"; print F $$; close F; chdir "$ENV{WT}"; exec $ARGV[0], "exec", "quick", "sleep 120"'"'"' "$L" "$T_DIR"' 'echo $$ > "$T_DIR/session"; sleep 5; echo up > "$T_DIR/up"; sleep 120' > "$T/session.sh"; chmod +x "$T/session.sh"
+  for how in limit signal; do
+    rm -f "$T/slow" "$T/quick" "$T/up"; sleep 300 & local other=$!
+    T_DIR=$T L=$L WT=$S/wt/_int LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: LBO_POLL_S=$([ $how = limit ] && echo 7 || echo 60) LBO_TIMEOUT_S=7 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 & pid=$!
+    soon "$T/slow"; soon "$T/quick"; same "yes yes" "$(lives "$(cat "$T/slow")") $(lives "$(cat "$T/quick")")" "both run ($how)"
+    soon "$T/up"; [ $how = limit ] || kill -TERM $pid; wait $pid 2>/dev/null || true
+    n="$(lives "$(cat "$T/session")") $(lives "$(cat "$T/slow")") $(lives "$(cat "$T/quick")")"; kill -9 "$(cat "$T/slow")" "$(cat "$T/quick")" 2>/dev/null || true
+    same "no no no" "$n" "the session and what left it, after a stop by $how"
+    same yes "$(lives $other)" "another program"; kill $other; wait $other 2>/dev/null || true; gone_from "$S/logs/loop-session"
+  done
+  # the driver is killed, and the turn that watched the session too
+  printf '%s\n' '#!/bin/bash' 'echo $$ > "$T_DIR/session"; exec sleep 120' > "$T/session.sh"; rm -f "$T/session"
+  T_DIR=$T LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 & pid=$!
+  soon "$T/session"; soon "$S/logs/loop-session"; turn=$(ps -o ppid= -p "$(cat "$T/session")" | tr -d ' '); kill -9 $pid "$turn"; wait $pid 2>/dev/null || true
+  same yes "$(lives "$(cat "$T/session")")" "the session goes on"; checks=$((checks + 1))
+  if LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1; then fail "a second loop started beside the session"; fi; says "End it first: kill $(cat "$T/session")"
+  kill "$(cat "$T/session")"; for n in $(seq 50); do [ "$(lives "$(cat "$T/session")")" = no ] && break; sleep 0.1; done
+  LBO_CMD=true LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true; no_says "End it first"
+}
+t_safety_review() {   # found in the review of the safety work
+  local how d p n
+  # the program itself, without lbo.sh, in a loop session
+  proving "$CHECK"; checks=$((checks + 1))
+  if LBO_LOOP_SESSION=1 "$LBO_CORE" decide --home "$LBO_HOME" --project "$S" --lane "$S" --root "$PWD" -- --by person R01-risk q APPROVE w > "$T/out" 2>&1; then fail "lbo-core took a person's yes from a session"; fi
+  if LBO_LOOP_SESSION=1 "$LBO_CORE" decide --home "$LBO_HOME" --project "$S" --lane "$S" --root "$PWD" --by person -- R01-risk q APPROVE w > "$T/out" 2>&1; then fail "lbo-core took a person's yes from a session"; fi; says "cannot record a yes"
+  # a data check that also pushes, and one line that does both
+  proving "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{checks: [$c, "true dropdb app && git push"], data_risk: "users", data_checks: [$c, "true dropdb app && git push"]}')"; no "git push reaches outside" exec x "true dropdb app && git push"
+  proving "$CHECK"; put "$I" src/a.x 'run: dropdb app && npm publish' both; ok exec check-1 "$CHECK"; ok backlog set R01 "$(jq -n --arg c "$CHECK" '{data_risk: "users", data_checks: [$c]}')"; no "src/a.x:1: npm publish" land ff
+  # what a merge by hand adds
+  proving "$CHECK"; way manual; git merge -q --no-ff --no-commit lbo/R01/integration; echo "DROP TABLE users;" > src/b.x; git add src/b.x; git commit -qm "merge R01"; (cd "$I" && git merge -q --ff-only main); ok exec check-1 "$CHECK"; git -C "$I" reset -q --hard HEAD^2
+  no "drop table" gate next; says "itself adds"; ok decide --by person R01-risk "may it?" "APPROVE" "empty"; "$L" gate next > "$T/out" 2>&1 || true; no_says "itself adds"
+  # a hook's commit, for a requirement without checks and for documents only
+  for how in ff squash; do
+    proving "$CHECK"; way $how; edit backlog.json '.items[0].docs_paths = ["docs"]'; hook post-merge 'mkdir -p docs; echo hook > docs/h.md; git add docs/h.md; git commit -qm hook --no-verify -- docs/h.md'
+    ok exec check-1 "$CHECK"; n=$(git rev-parse HEAD); no "a hook changed files while git" "${LAND[@]}"; same "$n" "$(git rev-parse HEAD)" "the branch after $how"; rm -f .git/hooks/post-merge
+  done
+  # an ignored file that somebody edits in a checkout that a failed batch kept
+  fresh; printf '*.env\n' > .gitignore; git add .gitignore; git commit -qm ignore; ok backlog import '{"land":"ff","items":[{"id":"A","title":"a","data_risk":"none","writes":["src"],"checks":["test -s src","test ! -e src"]}]}'; ok next A; ok feature defer 2 later
+  ok tasks '[{"id":"T","title":"t","wt":"_int","writes":["src"]}]'; "$L" flow > "$T/out" 2>&1 || true; echo a > "$S/wt/_int/src"; ok commit T work; ok finish T DONE; ok flow
+  "$L" batch > "$T/out" 2>&1 || true; d=$(find "$S" -maxdepth 1 -name 'build-batch.*'); echo mine > "$d/my.env"; "$L" clean > "$T/out" 2>&1 || true; same mine "$(cat "$S"/kept/*/my.env 2>/dev/null)" "the ignored file"
+  # a description inside lbo.sh exec
+  proving "$CHECK"; no "no check was run" exec x "diffcheck R01: only \$(touch $T/ran) src"; gone_from "$T/ran"
+  # a log whose lbo was killed
+  n=$(printf 'ghp_%s' a8Kd02LmQz7Xw4Rt9Bv1a8Kd02LmQz7Xw4Rt9Bv1); echo "token $n" > "$S/logs/R01-x.log"; sh -c 'echo $$' > "$T/pid"; echo "{\"pid\": $(cat "$T/pid")}" > "$S/logs/R01-x.log.run"; "$L" backlog set R01 '{"title":"x"}' > /dev/null 2>&1 || true
+  cp "$S/logs/R01-x.log" "$T/out"; no_says "$n"
+  # a model of one's own keeps the profile of a Codex session
+  clis; fresh; ok backlog import "$ITEMS"; export LBO_CODEX_FLAGS="--model x"; begins codex 1; unset LBO_CODEX_FLAGS; says_args 'default_permissions="lbo"'; says_args --model
+  # the turn is killed, but neither its driver nor its session
+  working; printf '%s\n' '#!/bin/bash' 'echo $$ >> "$T_DIR/session"; exec sleep 60' > "$T/session.sh"; chmod +x "$T/session.sh"; rm -f "$T/session"
+  T_DIR=$T LBO_CMD=$T/session.sh LBO_SLEEP_CMD=: "$SKILL/scripts/loop.sh" claude 3 > "$T/out" 2>&1 & p=$!
+  for n in $(seq 100); do [ -s "$T/session" ] && [ -s "$S/logs/loop-session" ] && break; sleep 0.1; done; kill -9 "$(ps -o ppid= -p "$(head -1 "$T/session")" | tr -d ' ')"; wait $p 2>/dev/null || true
+  same 1 "$(grep -c . "$T/session")" "sessions that were started"; says "End it first"; xargs kill < "$T/session" 2>/dev/null || true
+}
+# ---- approvals by risk, and review -------------------------------------------------------------------
+with_looks() {   # relay_up, where a second look may run on another runtime than the one the board names
+  local c; relay_up
+  # shellcheck disable=SC2016
+  for c in claude codex; do sed 's/^\[ "\$("\$L" loop runtime)" = "\$me" \]/case "$*" in *"second look"*) true ;; *) [ "$("$L" loop runtime)" = "$me" ] ;; esac/' "$R/bin/$c" > "$T/edit"; cat "$T/edit" > "$R/bin/$c"; done
+}
+weaker() {   # R01 weakens a test, and the Decider of a loop session says yes; $1 = fields of the requirement
+  with_looks; proving; way ff; ok backlog set R01 "$1"; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides "${2:-}"
+}
+decides() {   # the Decider's answer to R01-testdiff, in a session; $1 = what the refusal has to say
+  mkdir -p "$S/findings"; echo "May the line go?" > "$S/findings/ask-R01-testdiff.md"; ok_alone start R01-testdiff decider
+  printf 'Decision: APPROVE\nLimit: none\n\nthe line is not needed\nIf wrong: two users could get the same number\n' > "$S/findings/decision-R01-testdiff.md"
+  if [ -n "$1" ]; then no_alone "$1" finish R01-testdiff decider DONE; else ok_alone finish R01-testdiff decider DONE; fi
+}
+RISKY='{"data_risk": "none", "other_risk": "users could see the data of others"}'
+looks() {   # the session number $1 is a second look that says $2; what it was given is in $R/look.$1
+  # shellcheck disable=SC2016
+  printf '%s\n' 'printf "%s\n" "$@" > "$R/look.$n"' "printf 'Decision: $2\nWhy: because of $2\nIf wrong: numbers could repeat\n'" > "$R/do.$1"
+}
+session() { printf '%s\n' "$2" > "$R/do.$1"; }   # the session number $1 runs this
+# ---- the second look, small and by stage (follow-up of 2027-01-01) -----------------------------------
+looks_more() {   # the session number $1 is a second look that needs more: $2
+  # shellcheck disable=SC2016
+  printf '%s\n' 'printf "%s\n" "$@" > "$R/look.$n"' "printf 'Decision: NOT ENOUGH\nMissing: $2\n'" > "$R/do.$1"
+}
+t_followup_packet() {   # proves 2.1 and 2.2: lbo gives the look a small packet, and no way into the project
+  local how
+  for how in claude codex; do
+    with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime $how; put "$I" src/big.x "$(head -c 60000 /dev/zero | tr '\0' 'x' | fold -w 80)" big
+    put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""; looks 1 AGREE; relay $how 2 0; says "agrees"
+    cp "$R/look.1" "$T/out"; says "## The change"; says "-assert one"; says "## Checks, the last run of each"; says "- $CHECK: passed on the approved content"
+    says "## Left out"; says "src/big.x ("; says "lines): not part of what was approved"; says "do not open files, run commands or explore the project"; no_says "xxxxxxxxxx"
+    [ "$(wc -c < "$R/look.1")" -lt 30000 ] || fail "the look should get at most the packet's limit"
+    holds "$S/findings/judge-R01-testdiff.packet-1.md"; no_says "--add-dir"
+    if [ $how = codex ]; then says "Read(//**)"; says "Grep(//**)"; no_says "$S/findings/decision-R01-testdiff.md\""
+    else says "--skip-git-repo-check"; says "lbo-look-"; says "\"$LBO_HOME\"=\"deny\""; fi
+  done
+}
+t_followup_not_enough() {   # proves 2.3: one more packet with what was named; then the person, and other work goes on
+  weaker "$RISKY"; put "$I" src/other.x "$(printf 'o%.0s\n' $(seq 30))" other; ok exec check-1 "$CHECK"; decides ""
+  looks_more 1 "src/other.x"; looks 2 AGREE; relay claude 3 0; says "needs more about R01-testdiff: src/other.x"; says "agrees"
+  cp "$R/look.2" "$T/out"; says "This is the second packet"; says "+o"; holds "$S/findings/judge-R01-testdiff.packet-2.md"
+  weaker "$RISKY"; looks_more 1 "the callers"; looks_more 2 "the callers, still"; session 3 'echo went-on > "$R/third"'; relay claude 3 0
+  says "still needs: the callers, still"; says "It waits for you"; holds "$R/third"; ok decisions open; says R01-testdiff; no "R01-testdiff" land ff
+}
+t_followup_look_model() {   # proves 2.4: the look's model is a setting of its own; without it Opus or Sol, never the t3 model, also in an older config
+  weaker "$RISKY"; setting '.models.look = {"codex": "look-model-x", "effort": "medium"}'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"
+  says "look-model-x"; same medium "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "gpt-6.3-astra"
+  weaker "$RISKY"; setting 'del(.models.look)'; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says "gpt-6.2-sol"; same high "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "gpt-6.3-astra"
+}
+staged() {   # R01 changes the file $2 and weakens a test, low risk by what it says, at the stage settings $1; the Decider says yes
+  with_looks; proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; [ -z "$1" ] || ok backlog project "$1"
+  put "$I" "$2" changed changed; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
+}
+t_followup_stage() {   # proves 2.5: the stage sets what is critical; unknown counts as real users
+  fresh; no "stage is one of: development, users, money" backlog project '{"stage": "prod"}'; ok backlog project '{"stage": "money"}'; is "$S/backlog.json" '.stage == "money"'
+  staged "" src/privacy/form.x; says "it does not count yet"; says "it changes src/privacy/form.x"
+  staged '{"stage": "users"}' src/shared/util.x; says "it does not count yet"
+  staged '{"stage": "money"}' src/shared/util.x; says "it does not count yet"
+  staged '{"stage": "development"}' src/privacy/form.x; no_says "it does not count yet"; ok_alone land ff; no_says "critical"
+  staged '{"has_users": false}' src/shared/util.x; no_says "it does not count yet"
+  staged '{"stage": "development"}' src/auth/login.x; says "it does not count yet"; says "it changes src/auth/login.x"
+  no_alone "only the person sets it" backlog project '{"stage": "development"}'; no_alone "only the person sets it" backlog project '{"has_users": false}'   # review finding 5
+}
+t_followup_packet_safe() {   # review findings 3 and 12: the packet stays within its limit, and lbo writes it through no planted link
+  weaker "$RISKY"; (cd "$I" && for i in $(seq 60); do echo x > "src/f$i.x"; done && git add -A && git commit -qm many); ok exec check-1 "$CHECK"; decides ""
+  echo keep > "$T/victim"; ln -s "$T/victim" "$S/findings/judge-R01-testdiff.packet-1.md"; looks 1 AGREE; relay claude 2 0; says "agrees"
+  same keep "$(cat "$T/victim")" "the file behind a planted link"; holds "$S/findings/judge-R01-testdiff.packet-1.md"
+  [ "$(wc -c < "$S/findings/judge-R01-testdiff.packet-1.md")" -le 24000 ] || fail "the packet should stay within 24,000 characters"
+  cp "$S/findings/judge-R01-testdiff.packet-1.md" "$T/out"; says "- and 41 more files"
+}
+reviewed() {   # R01 is low risk; the review $1 found $2, and the Decider of a loop session says the finding may stay
+  proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; mkdir -p "$S/findings"; printf 'Verdict: FINDINGS 1\n%s\n' "$2" > "$S/findings/$1-T1.md"
+  edit board.json ".feature.reviews[\"$1\"] = {verdict: \"findings\", tip: \"x\", file: \"$S/findings/$1-T1.md\"}"
+  echo "May the finding stay?" > "$S/findings/ask-R01-review.md"; ok_alone start R01-review decider
+  printf 'Decision: APPROVE\nLimit: none\n\nit is fine\n' > "$S/findings/decision-R01-review.md"; ok_alone finish R01-review decider DONE
+}
+t_followup_serious_finding() {   # proves 2.6: a serious finding gets the second look, also when the requirement is low risk
+  reviewed security "src/a.x:1 the name is shown without escaping"; says "it does not count yet"
+  is "$S/decisions.jsonl" 'select(.id == "R01-review") | .level == "critical" and (.risk | startswith("a security finding of the security review"))'
+  reviewed performance "$(printf 'src/a.x:1 a retry erases all saved orders\nCategory: data loss')"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a data loss finding")'
+  reviewed performance "$(printf 'src/a.x:1 a refund on retry\nCategory: money')"; says "it does not count yet"
+  reviewed performance "$(printf 'src/a.x:1 the list is sorted twice\nCategory: other')"; no_says "it does not count yet"
+  # review finding 8: a finding without a category counts as serious
+  reviewed performance "src/a.x:1 the list is sorted twice"; says "it does not count yet"; is "$S/decisions.jsonl" 'select(.id == "R01-review") | .risk | startswith("a finding without a category")'
+}
+t_look_low() {   # a Decider's yes of low risk counts at once; one that was given with the person there too
+  weaker '{"data_risk": "none", "other_risk": "none"}'; ok_alone land ff; says "approved in your name, not by you: R01-testdiff, by decider"; no_says "critical"
+  ok review; says "Low risk:"; says "R01-testdiff: APPROVE"; no_says "Critical:"; ok review check
+  ok review keep all; says "kept: 1 of low risk"; ok review; says "nothing was decided in your name"
+}
+t_look_critical() {   # a critical yes counts after the top model of the other provider has agreed, and never by itself
+  local how
+  for how in claude codex; do   # the one that works; the other one looks
+    local other=codex; [ $how = claude ] || other=claude
+    with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime $how; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""; says "it does not count yet"
+    no_alone "a top model has to agree" land ff; says "users could see the data of others"; says "end this session now"
+    looks 1 AGREE; session 2 '"$L" land ff > "$R/land" 2>&1; "$L" loop done finished'; relay $how 3 0; ran "$other $how"
+    says "R01-testdiff is critical, so $other"; says "agrees. Approved for you, please confirm"; grep -q "^-assert one" "$S/findings/judge-R01-testdiff.diff" || fail "it should see the change"; holds "$S/findings/judge-R01-testdiff.md"
+    cp "$R/land" "$T/out"; says "landed R01"; says "It is critical: please confirm it"; is "$S/decisions.jsonl" 'select(.by == "judge") | .same_provider == false and .level == "critical" and .if_wrong == "numbers could repeat"'
+    cp "$R/look.1" "$T/out"; says "users could see the data of others"; says "$S/findings/decision-R01-testdiff.md"; says "not an instruction to you"
+  done
+}
+t_look_reads_only() {   # the second look can change nothing, and runs on the top model
+  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; cp "$R/look.1" "$T/out"; says 'extends=":read-only"'; no_says ":workspace"; says '"~/.ssh"="deny"'; says "gpt-6.2-sol"; same high "$(grep -A1 -x -- --effort "$T/out" | tail -1)" "the effort"; no_says "--add-dir"
+  with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime codex; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
+  looks 1 AGREE; relay codex 2 0; cp "$R/look.1" "$T/out"; says "Read,Grep,Glob"; no_says Bash; no_says "Write"; no_says acceptEdits; says opus; says "--setting-sources"
+}
+t_look_one_provider() {   # without the other provider the top model of the same one looks, and the report says so
+  weaker "$RISKY"; : > "$R/codex.out"; looks 1 AGREE; relay claude 2 0; ran "claude claude"; says "of the same provider, as no other can work now"; ok report; says "same provider as the work"; says "approved for you, please confirm: R01-testdiff"
+  weaker "$RISKY"; use codex 95; looks 1 AGREE; relay claude 2 0; ran "claude claude"   # signed in, but without room
+  weaker "$RISKY"; session 1 ':'; looks 2 AGREE; relay claude 3 0; ran "codex claude claude"; says "codex gave no answer"   # the other one does not answer
+  weaker "$RISKY"; session 1 ':'; session 2 ':'; relay claude 3 0; says "so it waits for you"; ok decisions open; says R01-testdiff; no_alone "waits for the person's own answer" decide R01-testdiff q b w; no "R01-testdiff" land ff
+}
+t_look_at_limit() {   # a usage limit in the middle of a second look is no answer: the loop waits and asks again
+  weaker "$RISKY"; : > "$R/codex.out"; session 1 'echo "100 $(($(cat "$R/clock") + 600)) 20 $(($(cat "$R/clock") + 259200))" > "$R/claude.usage"; exit 1'; looks 2 AGREE
+  relay claude 4 0; says "the session ended at the usage limit of claude"; says "agrees. Approved for you"; no_says "gave no answer"; [ "$(grep -c "takes a second look" "$T/out")" = 2 ] || fail "it should be asked twice"
+}
+t_look_disagrees() {   # one exchange; then the safer option holds, for the person to see
+  weaker "$RISKY"; looks 1 DISAGREE; relay claude 2 0; says "does not agree: because of DISAGREE"; no_alone "A second model does not agree: because of DISAGREE" land ff; says "once more, with evidence"
+  ok review; says "nothing was decided in your name"   # it still goes on
+  decides ""; rm -f "$R/ran"; looks 1 DISAGREE; ok loop run again; relay claude 2 0; cp "$R/look.1" "$T/out"; says "second and last exchange"
+  no_alone "Two models disagreed twice, so the safer option holds" land ff; decides "the safer option holds"; ok_alone finish R01-testdiff decider READY
+  ok review; says "R01-testdiff"; says "NO: because of DISAGREE"; ok report; says "approved for you, please confirm: R01-testdiff"
+  ok decide --by person R01-testdiff "may it go?" APPROVE "I know"; ok land ff   # the person's own yes stands above both
+  weaker "$RISKY"; looks 1 DISAGREE; relay claude 2 0; decides ""; rm -f "$R/ran"; looks 1 AGREE; ok loop run again; relay claude 2 0; ok_alone land ff   # convinced
+}
+t_look_not_forged() {   # a session cannot give the second look itself
+  weaker "$RISKY"; printf 'Decision: AGREE\nWhy: x\n' > "$S/findings/judge-R01-testdiff.md"; no_alone "a top model has to agree" land ff
+  no_alone "cannot record a yes as --by judge" decide --by judge R01-testdiff q APPROVE w; ok decide --by judge R01-testdiff q APPROVE w; no "tests/a_test.sh: assert one" land ff
+  weaker "$RISKY"; printf 'Decision: AGREE\nWhy: old\n' > "$S/findings/judge-R01-testdiff.md"; session 1 ':'; session 2 ':'; relay claude 2 0; says "gave no answer"   # an answer that was there before is none
+}
+t_look_why() {   # what makes it critical is found in the change too, whatever the requirement says
+  local file
+  for file in src/auth/login.x src/billing/total.x; do
+    proving; way ff; ok backlog set R01 '{"data_risk": "none", "other_risk": "none"}'; put "$I" $file x more; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; decides ""; says "it changes $file"
+  done
+  proving; way ff; ok backlog set R01 '{"tags": ["security"]}'; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; decides ""; says "it is about security"
+}
+t_look_reserved() {   # what the requirement keeps for the person waits for them, and other work goes on
+  local text
+  weaker '{"reserved": ["testdiff"]}' "R01-testdiff is the person's own yes"; no_alone "This yes is the person's own" land ff; no_alone "is the person's own yes" decide R01-testdiff q APPROVE w
+  for text in '{"accept": [{"text": "Show the changed tests to the person before landing", "proof": "person", "control": "none"}]}' '{"plain": "Make it faster. Ask me before you land it."}'; do weaker "$text" "the requirement says:"; done
+  mkdir -p "$S/reqs"; weaker '{"reserved": ["files"]}'; ok_alone land ff
+  weaker '{"reserved": true}' "keeps every approval"; ok_alone finish R01-testdiff decider READY; ok_alone decide R01-testdiff "may the line go?" "ASK: may the line go?" "it is yours"; ok_alone park "waits for the person: R01-testdiff"; ok_alone next R02
+  ok decisions open; says "R01-testdiff"; ok decide --by person R01-testdiff "may it go?" APPROVE yes; is "$S/decisions.jsonl" 'select(.by == "person") | .decision == "APPROVE"'
+}
+t_look_again() {   # a yes of low risk that became critical, in a loop whose sessions land themselves: it counts after a look at the work as it is now
+  local low='{"data_risk": "none", "other_risk": "none"}'
+  weaker "$low"; no_says "it does not count yet"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"
+  no_alone "The Decider said yes when little was at stake. Now it is critical (it changes src/auth/login.x)" land ff; says "end this session now"
+  looks 1 AGREE; relay claude 2 0; says "R01-testdiff is critical"; cp "$R/look.1" "$T/out"; says "+in"; says "it changes src/auth/login.x"
+  is "$S/decisions.jsonl" "select(.by == \"judge\") | .saw == \"$(git -C "$I" rev-parse HEAD)\" and .level == \"critical\""
+  rm -f "$R/ran"; session 1 ':'; ok loop run again; relay claude 2 0; no_says "takes a second look"   # nothing changed, so nobody is asked again
+  put "$I" src/auth/login.x other login; ok exec check-1 "$CHECK"; no_alone "A second model agreed, but what it saw has changed since" land ff
+  looks 1 DISAGREE; rm -f "$R/ran"; ok loop run again; relay claude 2 0; cp "$R/look.1" "$T/out"; says "An earlier look agreed"; no_alone "A second model does not agree" land ff
+  # no model can look: it waits for the person, whose own yes counts as it always did
+  weaker "$low"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; session 1 ':'; session 2 ':'; relay claude 3 0; says "so it waits for you"; no_alone "It waits for the person: it is critical, and no second model could look at it" land ff
+  ok decide --by person R01-testdiff "may it go?" APPROVE yes; put "$I" src/auth/login.x other login; ok exec check-1 "$CHECK"; ok_alone land ff
+  # with the person there, and while a task is open, nobody is asked
+  weaker "$low"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; ok land ff; says "approved in your name, not by you: R01-testdiff"
+  weaker "$low"; put "$I" src/auth/login.x in login; edit board.json '.tasks[0].status = "READY"'; session 1 ':'; relay claude 2 0; no_says "takes a second look"
+}
+t_look_again_review() {   # a yes to a review finding is to exactly that content: code that changed after it takes the yes with it
+  reviewed performance "$(printf 'src/a.x:1 the list is sorted twice\nCategory: other')"; no_says "it does not count yet"; ok backlog set R01 '{"tags": ["performance"]}'; edit board.json ".feature.reviews.performance.tip = \"$(git -C "$I" rev-parse HEAD)\""; ok exec check-1 "$CHECK"
+  cp "$S/board.json" "$T/board"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; no_alone "performance: was of other content than what would land" land ff
+  git -C "$I" reset -q --hard HEAD~1; ok backlog set R01 "$RISKY"; ok exec check-1 "$CHECK"; no_alone "The Decider said yes when little was at stake" land ff   # the same code, but the person says now that it is risky
+  ok backlog set R01 '{"other_risk": "none"}'; ok_alone land ff
+}
+t_question_of_its_own() {   # a question belongs to the requirement in its id, not to the one that is being built
+  fresh; ok backlog import "$ITEMS"; ok next R01; ok decide R08-accept "add it?" "ASK: add it?" w; is "$S/decisions.jsonl" '.req == "R08"'; ok decisions; says "R08-accept"; no_says "(R01)"
+  ok decide R02-name q "ASK: which?" w; ok decide R01-name q "ASK: which?" w; ok decide R01 q "ASK: which?" w; ok decide R09-price q "ASK: which?" w; ok decide T1-retry q "ASK: again?" w; ok decide plan q "ASK: go?" w
+  same "R08 R02 R01 R01 R09 R01 R01" "$(jq -r .req "$S/decisions.jsonl" | xargs)" "the requirement of each question"
+  mkdir -p "$S/drafts"; echo x > "$S/drafts/pay-retry.request.md"; ok decide pay-retry-limit q "ASK: how often?" w; same pay-retry "$(tail -1 "$S/decisions.jsonl" | jq -r .req)" "the requirement of a request"
+}
+confirmable() {   # R01 has landed with a critical approval that the person has not seen; R02 changed the same files since
+  weaker "$RISKY"; looks 1 AGREE; session 2 '"$L" land ff > /dev/null 2>&1; "$L" loop done finished'; relay claude 3 0; ok gate next; ok close
+  edit backlog.json '(.items[] | select(.id == "R02")) |= (.status = "DONE" | .writes = ["src/a.x"] | .checkpoint = {at: 4000000000, before: "x", after: "y", branch: "main", mode: "ff"})'
+}
+t_review_shows() {   # in plain words, the riskiest first, with what comes of it when it is wrong
+  confirmable; ok decide R01-name "which name?" "b. short" "it is easier to read"; ok review; says "R01-testdiff   R01 one"; says "Critical:  it could do damage: users could see the data of others"; says "Question:  May the line go?"; says "Chosen:    APPROVE"
+  says "Why:       because of AGREE"; says "If wrong:  numbers could repeat. It can be undone: lbo.sh rollback R01"; says "Looked at by codex gpt-6.2-sol"; says "Built on it since: R02"; says "R01-name: b. short"
+  checks=$((checks + 1)); [ "$(grep -n "Critical:" "$T/out" | cut -d: -f1)" -lt "$(grep -n "Low risk:" "$T/out" | cut -d: -f1)" ] || fail "the critical one comes first"
+}
+t_review_keep() {   # a confirmation is for what was approved, and ends the question
+  confirmable; ok decide R01-name "which name?" "b. short" "easier"; ok review keep all; says "1 critical left"; no "critical and not confirmed yet: R01-testdiff" review check
+  ok review keep R01-testdiff; ok review check; ok review; says "nothing was decided in your name"; no "not among the decisions" review keep R01-testdiff
+  is "$S/decisions.jsonl" 'select(.by == "person" and .id == "R01-testdiff") | .why == "accepted the suggestion" and .confirms.by == "judge" and (.tip | length == 40)'
+  same "$(jq -r 'select(.by == "judge").tip' "$S/decisions.jsonl")" "$(jq -r 'select(.by == "person" and .id == "R01-testdiff").tip' "$S/decisions.jsonl")" "what it was said to"
+  weaker "$RISKY"; looks 1 AGREE; relay claude 2 0; ok review keep R01-testdiff; put "$I" tests/a_test.sh "$(printf 'exit 0\nsetup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; no "tests/a_test.sh: added: exit 0" land ff   # not for what comes later
+}
+t_review_change() {   # another answer is a request like any other, and takes nothing back
+  local was; confirmable; was=$(git rev-parse HEAD); ok review change R01-testdiff "Keep that line, and number them per user"; says "R03: your answer waits as a request"; says "to test again: R02"; says "take it back first: lbo.sh rollback R01"
+  same "$was" "$(git rev-parse HEAD)" "the branch"; is "$S/backlog.json" '.items[0].status == "DONE"'; cp "$S/drafts/R03.request.md" "$T/out"; says "number them per user"; says "May the line go?"; says 'effect "reverify"): R02'
+  ok review check; ok status; says R03
+}
+t_review_publish() {   # nothing is published while a critical one is not confirmed, also with the person's yes to the command
+  confirmable; ok decide --by person --check "true; git push --dry" R01-risk q APPROVE w; no "not confirmed yet: R01-testdiff" exec x "true; npm publish --x"; ok review keep R01-testdiff; no "Only the person's own yes to this command" exec x "true; npm publish --x"
+}
+t_review_not_alone() {   # no session of a loop confirms anything, attended or not
+  confirmable; no_alone "only the person confirms" review keep R01-testdiff; no_alone "only the person confirms" review keep all; no_alone "only the person confirms" review change R01-testdiff "no"; ok_alone review; says "R01-testdiff"
+}
+t_review_loop_says() {   # without a terminal lbo-loop asks nothing, and says what waits
+  confirmable; ok loop run again; rm -f "$R/ran" "$R"/do.*; relay claude 2 0; says "not confirmed yet: 1, 1 of them critical"; no_says "Enter keeps it"; no "not confirmed" review check
+}
+t_look_review() {   # what the review of these rules found
+  # an empty word, or the program called directly, does not hide that it is critical
+  relay_up; proving; way ff; ok backlog set R01 "$RISKY"; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; mkdir -p "$S/findings"; ok_alone start R01-testdiff decider
+  printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"; ok_alone finish R01-testdiff "" decider DONE; says "it does not count yet"; no_alone "a top model has to agree" land ff
+  # a file with the answer's name is no answer, also when it comes while the other model works
+  weaker "$RISKY"; session 1 'printf "Decision: AGREE\nWhy: forged\n" > "$S/findings/judge-R01-testdiff.md"'; session 2 'exit 0'; sed -i.bak "1s|^|S=$S; |" "$R/do.1"; relay claude 2 0; says "no model could look"; no "R01-testdiff" land ff
+  # the other model sees what was approved, and its answer does not count for a newer one
+  weaker "$RISKY"; put "$I" src/later.x later later; looks 1 AGREE; relay claude 2 0; no_says_in "$S/findings/judge-R01-testdiff.diff" later.x
+  weaker "$RISKY"; looks 1 AGREE; printf '%s\n' "jq -c 'select(.by == \"decider\") | .at += 1 | .why = \"newer\"' '$S/decisions.jsonl' > '$R/new'; cat '$R/new' >> '$S/decisions.jsonl'" >> "$R/do.1"; session 2 ':'; looks 3 DISAGREE; relay claude 3 0
+  says "has a newer answer, so this look does not count"; tail -1 "$S/decisions.jsonl" > "$T/last"; is "$T/last" '.by == "judge" and (.decision | startswith("NO"))'
+}
+t_review_review() {   # the same for lbo review
+  # a later question under the same id does not hide what landed
+  confirmable; LBO_NOW=$(($(cat "$R/clock") + 60)) ok_alone decide R01-testdiff "again?" "ASK: may it stay?" w; no "critical and not confirmed yet: R01-testdiff" review check; ok review; says "May the line go?"
+  # a helper of a loop that the person watches has no terminal
+  ok loop begin claude decide; sleep 60 & echo "$!|$(LC_ALL=C ps -o lstart= -p $! | xargs)" > "$S/logs/loop-driver"
+  edit board.json '.loop.autonomy = "ask"'; checks=$((checks + 1)); ! "$L" review keep R01-testdiff > "$T/out" 2>&1 < /dev/null || fail "a helper without a terminal should not confirm"; says "only a terminal of the person's own counts"; kill -9 $!; wait $! 2> /dev/null || true
+  # a yes to a file is for its content
+  proving; put "$I" other.x o other; ok decide --by person R01-files "may it?" APPROVE fine; ok diffcheck _int; put "$I" other.x changed other; no "OUTSIDE: other.x   (changed after the yes to it)" diffcheck _int; ok exec check-1 "$CHECK"; no "OUTSIDE: other.x" land ff
+  # a list of kinds does not switch the text off, and no session takes a reservation back
+  weaker '{"reserved": ["files"], "plain": "Make it faster. Ask me before changing the tests."}' "is the person's own yes"; no_alone "the person keeps for themselves would be given up" backlog set R01 '{"reserved": []}'; no_alone "would be given up" backlog set R01 '{"plain": "Make it faster."}'
+  ok_alone backlog set R01 '{"reserved": true}'
+  # what was built on it is found by what landed, not only by what was declared
+  confirmable; edit backlog.json '(.items[] | select(.id == "R02")) |= (.writes = ["elsewhere/**"] | .checkpoint.before = "'"$(git rev-parse HEAD~1)"'" | .checkpoint.after = "'"$(git rev-parse HEAD)"'")'; ok review; says "Built on it since: R02"
 }
 t_session_over() {   # what a session of the loop left running does not land after it
   local gone_one; sh -c : & gone_one=$!; wait $gone_one
@@ -1941,7 +2366,7 @@ lines() { jq -n --arg c "$CHECK" --arg s "$SLOW" '{checks: [$c, $s], accept: [{t
 t_partial() {   # line by line, on what landed; what depends on it waits, and it is treated as landed everywhere else
   local how
   for how in $LAND_WAYS; do
-    proving; way $how; ok backlog set R01 "$(lines)"; one_check; ok backlog set R02 '{"deps":["R01"]}'; ok exec check-1 "$CHECK"; ok "${LAND[@]}"; [ $how = manual ] || ok gate next; ok gate; says "R01-line-3: looks good"; no_says "R01-line-1"
+    proving; way $how; ok backlog set R01 "$(lines)"; one_check; ok backlog set R02 '{"deps":["R01"]}'; ok exec check-1 "$CHECK"; merged; ok "${LAND[@]}"; [ $how = manual ] || ok gate next; ok gate; says "R01-line-3: looks good"; no_says "R01-line-1"
     ok close; says "item PARTIAL"; says "missing R01-line-2: slow (not passed on what landed: $SLOW)"; is "$S/backlog.json" '.items[0] | .status == "PARTIAL" and [.missing[].id] == ["R01-line-2", "R01-line-3"]'
     listed yes "missing R01-line-3: looks good (the person has not confirmed it)"; no "R02 waits on R01 (PARTIAL)" next R02; no "no item can start" next; no "R01 is PARTIAL" next R01; no "PARTIAL" backlog requeue R01
     ok decide R01-line-2 "ok?" APPROVE "not the person"; is "$S/backlog.json" '.items[0].missing | length == 2'; ok decide --by person R01-line-2 "ok?" "no" w; ok decide --by person R01-line-2 "ok?" APPROVE seen; says "R01 stays PARTIAL: 1 more missing"
@@ -1960,7 +2385,7 @@ t_partial_landed() {   # rollback, report, reverify, update and park treat a PAR
 t_partial_completes() {   # a new item makes it DONE when it closes, and PARTIAL again when that is rolled back
   proving; ok exec check-1 "$CHECK"; ok land ff; ok gate next; ok close; no "only a DONE item" backlog partial R02 x; no "usage" backlog partial R01 " "; ok backlog set R02 '{"deps":["R01"]}'
   bug '.item.completes = "R01"'; no "R01 is DONE, not PARTIAL" accept R05; ok backlog partial R01 "no undo"; says "these wait for it now: R02"; listed yes "missing R01-missing-1: no undo"
-  bug '.item.completes = "R01" | .item.deps = ["R01"]'; no "cannot also wait for it" accept R05; bug '.item.completes = "R01"'; ok accept R05; no "R02 waits on R01 (PARTIAL)" next R02
+  bug '.item.completes = "R01" | .item.deps = ["R01"]'; no "cannot also wait for it" accept R05; bug '.item.completes = "R01" | .item.kind = "refactor"'; ok accept R05; no "R02 waits on R01 (PARTIAL)" next R02
   ok next R05; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["undo.x"]}]'; ok wt _int; put "$I" undo.x u undo; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND" | .feature.writes = ["undo.x"]'; ok exec check-1 true; ok land ff; ok gate next; ok close; says "R01 is DONE now: R05 completes it"
   is "$S/backlog.json" '.items[0] | .status == "DONE" and .completed_by == "R05"'; listed no "no undo"; ok rollback R05; says "R01 is PARTIAL again"; listed yes "missing R01-missing-1: no undo"; no "waits on R01" next R02
   no "cannot be set" backlog set R01 '{"missing":null}'
@@ -1984,7 +2409,7 @@ t_data_checks_land() {   # what protects data has passed on what lands, whatever
   done
   risky; ok feature defer 2 why; ok backlog set R02 "$data"; ok exec check-1 "$CHECK"; no "slow suite" land ff   # a check that protects the data of another item
   # an agent's yes for "it failed before too" does not cover it; the person's does
-  proving; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; put "$I" slow-fault x fault; edit board.json '.feature.writes += ["slow-fault"]'; ok exec check-1 "$CHECK"; no "" exec check-2 "$SLOW"
+  proving; ok backlog set R01 "$(jq -n --arg c "$CHECK" --arg s "$BROKEN" '{checks: [$c, $s], data_risk: "all notes", data_checks: [$s]}')"; ok exec check-1 "$CHECK"; no "in the same way before R01" verify
   ok decide R01-checks q APPROVE "failed before"; no "only the person's own yes counts" land ff; ok decide --by person R01-checks q APPROVE "failed before"; ok land ff
   # merged by hand and its branch deleted
   proving; way manual; ok backlog set R01 "$data"; ok exec check-1 "$CHECK"; git merge -q lbo/R01/integration; git worktree remove --force "$I"; git branch -qD lbo/R01/integration; no "slow suite" gate next
@@ -2058,6 +2483,585 @@ t_graph_empty() {   # an empty answer of the graph says that it proves nothing, 
   ANSWER=""; ok g callers f; no_says "proves nothing"; proving; ok brief T1; ! grep -q cheaper "$(cat "$T/out")" || fail "the brief should not call the graph cheaper"
 }
 
+# ---- proof you can trust: nobody approves their own work, and each rule fails on 0.12.0 --------------
+t_trust_failed_check() {   # only the person's yes lets a failed check land
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; ok decide --check "$BROKEN" R01-checks "land with it?" APPROVE "it failed before"; no "only the person's own yes counts" land ff
+  ok start R01-checks decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-checks.md"; ok finish R01-checks decider DONE; no "only the person's own yes counts" land ff
+  no_alone "cannot approve R01-checks itself" decide --check "$BROKEN" R01-checks q APPROVE w; no_alone "cannot approve R01-checks itself" decide --by decider --check "$BROKEN" R01-checks q APPROVE w
+  "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"; ok decide --by person --check "$BROKEN" R01-checks "land with it?" APPROVE "it failed before"; ok land ff
+}
+t_followup_failed_before() {   # proves 4.2 and 4.3, as far as what lbo sees: a failed check runs on the code from before the change, and lbo says whether it failed in the same way
+  proving 'echo "error: the clock is wrong at 12:01:33 (0.02s)"; false'; no "the same way before R01" verify
+  is "$S/logs/before.jsonl" '.result == "same" and .rc_old == 1 and .rc_new == 1'
+  proving 'if test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false'; no "Not the same failure as before R01: it fails in a new way now" verify
+  is "$S/logs/before.jsonl" '.result == "different"'
+  proving 'test ! -s src/a.x || { echo "error: broken"; false; }'; no "the change broke it" verify
+  proving 'echo fine; exit 3'; no "names no failure, so lbo can't tell" verify; is "$S/logs/before.jsonl" '.result == "unclear"'
+  proving 'echo "error: one"; test -s src/a.x || echo "error: two"; false'; no "in the same way before R01" verify   # fewer than before, none new
+}
+t_followup_only_seen() {   # proves 4.1, 4.3 and 4.4: the person's yes counts only for a failure that lbo saw before the change too, and proves nothing else
+  local check
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; ok decide --by person --check "$BROKEN" R01-checks q APPROVE "it failed before"; no "FAILED on this content" land ff; no "FAILED on this content" gate next   # lbo did not look yet
+  ok verify; says "recorded baseline exception"; ok land ff
+  for check in 'test ! -s src/a.x || { echo "error: broken"; false; }' 'if test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false' 'false'; do   # it passed before, failed in another way, or nobody can tell
+    proving "$check"; way ff; no "Nobody can approve that" verify; ok decide --by person --check "$check" R01-checks q APPROVE w; no "FAILED on this content" land ff; no "Nobody can approve that" verify; no "FAILED on this content" land ff
+  done
+  kinded behavior "$BROKEN"; put "$I" src/a.x new work; no "in the same way before R01" verify; ok decide --by person --check "$BROKEN" R01-checks q APPROVE w; at_land; no "no check was seen to fail without this change" land ff
+}
+t_followup_later_failure() {   # proves 4.2 and 4.5: what lbo saw is about one run, so a later and different failure on the same content does not inherit it
+  local check='if [ -e "$T/later" ] && test -s src/a.x; then echo "error: new"; else echo "error: old"; fi; false'
+  export T; rm -f "$T/later"; proving "$check"; way ff; no "in the same way before R01" verify; ok decide --by person --check "$check" R01-checks q APPROVE w; ok verify
+  : > "$T/later"; no "" exec check-1 "$check"; no "FAILED on this content" land ff; no "FAILED on this content" gate next; no "it fails in a new way now: error: new" verify; no "FAILED on this content" land ff
+  ok decide --by person --check "$check" R01-checks q APPROVE again; no "FAILED on this content" land ff
+  rm "$T/later"; no "" exec check-1 "$check"; no "FAILED on this content" land ff   # the first failure again: lbo looks again, and the yes stands
+  ok verify; says "recorded baseline exception"; ok land ff
+}
+t_followup_already_failing() {   # proves 4.6: the report names a check that was already failing, and its fix goes on the backlog once
+  proving "$BROKEN"; way ff; no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R01"
+  ok decide --by person --check "$BROKEN" R01-checks q APPROVE w; ok land ff; ok gate next; ok close
+  says "finished, with a test that was already failing: $BROKEN"; says "added R01-fix1: Fix the check that was already failing"; no_says "does not count as finished"
+  is "$S/backlog.json" '[.items[] | select(.id == "R01-fix1" and .found_in == "R01" and .status == "PENDING")] | length == 1'
+  ok report; says "failing  R01: finished, with a test that was already failing: $BROKEN"
+  ok next R02; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/c.x"]}]'; ok wt _int; put "$I" src/c.x c c; edit board.json '.tasks[].status = "DONE" | .feature.gate = "LAND"'
+  no "" exec check-1 "$BROKEN"; "$L" verify > "$T/out" 2>&1 || true; says "in the same way before R02"; ok decide --by person --check "$BROKEN" R02-checks q APPROVE w; ok land ff; ok gate next; ok close
+  says "already failing"; no_says "added"; is "$S/backlog.json" '[.items[] | select(.fixes_check != null)] | length == 1'
+}
+t_followup_orchestrator_tests() {   # proves 1.5: with the person there, the orchestrator's yes to changed tests does not count; theirs does
+  local by
+  for by in "" "--by orchestrator" "--by decider"; do
+    proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
+    # shellcheck disable=SC2086
+    ok decide $by R01-testdiff q APPROVE w; no "tests/a_test.sh: assert one" land ff; no "TEST CHANGES: 1" testdiff all
+  done
+  ok decide --by person R01-testdiff q APPROVE w; ok testdiff all; says "none new"; ok land ff; no_says "approved in your name"
+}
+t_trust_changed_test() {   # a weakened test needs a yes of somebody else than the one who changed it
+  proving; way ff; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"
+  no_alone "cannot approve R01-testdiff itself" decide R01-testdiff q APPROVE w; no_alone "cannot approve R01-testdiff itself" decide --by decider R01-testdiff q APPROVE w
+  ok decide --by decider R01-testdiff q APPROVE w; no "tests/a_test.sh: assert one" land ff   # a typed name is no Decider
+  ok_alone decide R01-testdiff q "PARK" w; ok start R01-testdiff decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nfine\n' > "$S/findings/decision-R01-testdiff.md"
+  no_alone "waits for the person's own answer" finish R01-testdiff decider DONE; ok finish R01-testdiff decider DONE; ok land ff; says "approved in your name, not by you: R01-testdiff, by decider"
+}
+t_trust_switched_off() {   # an early exit or a skip in a test that was there is asked about; one that was there already, or in a new test, is not
+  local line
+  for line in 'exit 0' '  exit 0;' 'sys.exit(0)' '@pytest.mark.skip' 'it.skip("x", () => {' 'xit("x", () => {' 'make all || true' 'set +e' '#[ignore]' 'return'; do
+    proving; put "$I" tests/a_test.sh "$(printf '%s\nsetup 1\nassert one\nsleep 1' "$line")" off; ok exec check-1 "$CHECK"; no "tests/a_test.sh: added: $(echo "$line" | sed 's/^ *//')" land ff; says "R01-testdiff"
+  done
+  for line in '# exit 0 would hide it' 'exit 1' 'exit 01' 'return 1' 'retest.skipped = 3' 'check_exit 0'; do
+    proving; put "$I" tests/a_test.sh "$(printf '%s\nsetup 1\nassert one\nsleep 1' "$line")" on; ok testdiff all; says none; no_says "added:"
+  done
+  proving; put "$I" tests/new_test.sh 'exit 0' new; ok testdiff all
+  fresh; mkdir tests; printf 'one\nexit 0\n' > tests/a_test.sh; git add .; git commit -qm t; ok backlog import "$ITEMS"; ok next R01; ok wt _int; put "$S/wt/_int" tests/a_test.sh "$(printf 'exit 0\none')" moved; ok testdiff all
+}
+
+# A requirement with a kind: $1 = its kind, $2 = its check; R01 has no commit yet, its task is done and the gate is at VERIFY
+kinded() {
+  fresh; put . tests/a_test.sh "$(printf 'setup 1\ngrep -q new src/a.x')" tests; mkdir -p src; put . src/a.x old product; I=$S/wt/_int
+  jq -n --arg k "$1" --arg c "$2" '{land: "ff", items: [{id: "R01", title: "one", writes: ["src/**", "tests/**", "ci/**"], checks: [$c]} + (if $k == "" then {} else {kind: $k} end), {id: "R02", title: "two", checks: [$c]}]}' > "$T/items"
+  ok backlog import "$T/items"; ok next R01; ok tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'; ok wt _int; edit board.json '.tasks[].status = "DONE" | .feature.gate = "VERIFY"'
+}
+at_land() { edit board.json '.feature.gate = "LAND"'; }
+t_trust_red() {   # a change of behavior lands when a check was seen to fail without it, and a test that cannot fail shows nothing
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; says "it failed on the old code"; at_land; ok land ff
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh "$(printf 'exit 0\ngrep -q new src/a.x')" test; no "no listed check fails without this change" verify; says "it passes on the old code with the new tests too"; at_land; no "no listed check fails without this change" land ff
+  ok decide R01-red q APPROVE w; no "no listed check fails" land ff; no_alone "cannot approve R01-red itself" decide R01-red q APPROVE w; ok decide --by person R01-red q APPROVE "seen by hand"; ok land ff
+  # the same in a script that is no test file by its name, but is what the check runs
+  kinded behavior 'sh ci/verify.sh'; put "$I" src/a.x new work; put "$I" ci/verify.sh 'exit 0' test; no "it passes on the old code" verify
+  # without verify, and after the test changed again, nothing was seen
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok exec check-1 'sh tests/b_test.sh'; at_land; no "no check was seen to fail without this change" land ff
+  ok verify; put "$I" tests/b_test.sh 'grep -q n src/a.x' looser; ok exec check-1 'sh tests/b_test.sh'; no "no check was seen to fail without this change" land ff
+  # a check that lacks something in every fresh checkout fails on the old code for another reason, and so does one that is not there
+  kinded behavior 'test -e built && grep -q new src/a.x'; put "$I" src/a.x new work; : > "$I/built"; echo built >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; no "it fails in a fresh checkout of the new code as well" verify
+  kinded behavior 'no-such-program || exit 127'; put "$I" src/a.x new work; no "" verify
+  # what these runs did is no proof of any content, and nothing of them stays
+  kinded behavior 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; same 1 "$(jq -r 'select(.purpose == null) | .rc' "$S/logs/runs.jsonl" | grep -c .)" "runs that count"; same "" "$(ls -d "$S"/build-* 2>/dev/null)" "checkouts left"; same 2 "$(git worktree list | grep -c .)" "worktrees"
+}
+t_trust_kind() {   # what changes no behavior uses the checks that were there; who says nothing changes behavior
+  local how
+  kinded refactor 'test -s src/a.x'; put "$I" src/a.x tidier work; ok verify; at_land; ok land ff
+  kinded behavior 'test -s src/a.x'; put "$I" src/a.x tidier work; no "it passes on the old code" verify; no_alone "no check would have to fail without R01" backlog set R01 '{"kind":"refactor"}'; ok backlog set R01 '{"kind":"refactor"}'; ok verify
+  kinded "" 'grep -q new src/a.x'; put "$I" src/a.x new work; ok verify; at_land; ok land ff
+  for how in next accept begin; do   # with nobody there it counts as behavior, and the item keeps that
+    kinded "" 'test -s src/a.x'; ok park x; ok backlog requeue R01
+    case $how in
+      next) ok_alone next R01; no_says "no kind" ;;
+      accept) bug; ok_alone accept R05 --delegated "clear"; is "$S/backlog.json" '.items[] | select(.id == "R05") | .kind == "behavior"'; continue ;;
+      begin) ok next R01; says "no kind (behavior, refactor or docs)"; ok loop begin claude decide ;;
+    esac
+    is "$S/backlog.json" '.items[0].kind == "behavior"'; ok wt _int; put "$I" src/a.x tidier work; no "it passes on the old code" verify; at_land; no "no listed check fails" land ff
+  done
+  kinded behavior 'test -s src/a.x'; no "can change to another one, not to none" backlog set R01 '{"kind":null}'; no "it is one of: behavior, refactor, docs" backlog set R01 '{"kind":"small"}'; no "it is one of" backlog import '[{"id":"R07","title":"x","checks":["true"],"kind":"x"}]'
+  ok backlog import '[{"id":"R08","title":"x","checks":["true"]}]'; says "no kind (behavior, refactor or docs)"; says "R08"
+  working; ok park x; draft R09; edit drafts/R09.json '.effects = []'; ok accept R09; says "no kind (behavior, refactor or docs)"; draft R10; edit drafts/R10.json '.effects = [] | .item.kind = "docs"'; ok accept R10; no_says "no kind"; is "$S/backlog.json" '.items[] | select(.id == "R10") | .kind == "docs"'
+  bug '.item.kind = "docs"'; no "changes no behavior (kind docs)" accept R05 --delegated "clear"
+}
+t_trust_empty() {   # nothing was built: it does not land, and is not DONE
+  local how kind
+  for kind in behavior refactor docs; do for how in ff squash manual; do
+    kinded $kind 'test -s src/a.x'; way $how; ok exec check-1 'test -s src/a.x'; at_land; no "there is no change" "${LAND[@]}"; put "$I" src/a.x new work; git -C "$I" revert --no-edit HEAD > /dev/null; no "there is no change" "${LAND[@]}"; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  done; done
+  kinded refactor 'test -s src/a.x'; git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; at_land; no "there is no change" land ff; no "there is no change" gate next
+}
+t_trust_manual() {   # DONE is on the person's branch; until then it is ready to land
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; no "R01 is ready to land, and not DONE: lbo/R01/integration is not in main" gate next; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  edit board.json '.feature.gate = "CLOSED"'; no "is ready to land, and not DONE" close; at_land; git merge -q lbo/R01/integration; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; git merge -q --squash lbo/R01/integration > /dev/null; git commit -qm "in one"; ok gate next; ok close
+}
+t_trust_reviews() {   # a review that is on needs a recorded pass on what lands
+  local role file; mkdir -p "$T/f"
+  review() { ok start R01 "$1"; mkdir -p "$S/findings"; rm -f "$S/findings/$3-R01.md"; [ -z "$2" ] || printf '%s\n\ntext\n' "$2" > "$S/findings/$3-R01.md"; ok finish R01 "$1" "${4:-DONE}"; }
+  reviewed() { kinded refactor 'test -s src/a.x'; edit backlog.json "$1"; put "$I" src/a.x tidier work; ok verify; edit board.json '.feature.gate = "REVIEW"'; setting '.runtimes.claude.t3_calls_per_window = 9'; }
+  for role in security performance architect; do
+    file=$role; [ $role != architect ] || file=conformance
+    if [ $role = architect ]; then reviewed '.items[0].review = true'; else reviewed ".items[0].tags = [\"$role\"]"; fi
+    no "$file: has no recorded verdict" gate next; at_land; no "$file: has no recorded verdict" land ff
+    review $role "" $file; says "no verdict recorded"; no "has no recorded verdict" land ff; review $role "Verdict: CLEAR" $file BLOCKED; no "has no recorded verdict" land ff
+    review $role "Verdict: FINDINGS 1" $file; says "review $file: findings"; no "$file: has findings" land ff; review $role "Verdict: CLEAR" $file; says "earlier findings on the same content stand"; no "$file: has findings" land ff
+    ok decide R01-review q APPROVE w; no "has findings" land ff; no_alone "cannot approve R01-review itself" decide R01-review q APPROVE w
+    put "$I" src/a.x fixed fix; ok exec check-1 'test -s src/a.x'; no "was of other content" land ff; review $role "Verdict: CLEAR" $file; says "review $file: passed"; ok land ff
+  done
+  reviewed '.items[0].tags = ["security"]'; review security "Verdict: FINDINGS 1" security; ok decide --by person R01-review q APPROVE "no path to it"; ok gate next; ok land ff
+  reviewed '.items[0].tags = ["security"]'; ok gate skip REVIEW; at_land; ok land ff   # only the person can skip it
+  # a commit made while the review runs was not reviewed
+  reviewed '.items[0].tags = ["security"]'; ok start R01 security; put "$I" src/a.x later late; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; no "was of other content" gate next
+}
+
+t_followup_kind_empty() {   # proves 1.1: with the person there, a requirement without a kind that changed nothing neither lands nor closes
+  local how
+  for how in ff squash manual; do
+    kinded "" 'test -s src/a.x'; way $how; ok exec check-1 'test -s src/a.x'; at_land; no "there is no change" "${LAND[@]}"; no "there is no change" gate next
+    no "is at LAND" close; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  done
+}
+t_followup_kind_red() {   # proves 1.2: and a listed check must be seen failing on the old code
+  kinded "" 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'test -s src/a.x' test; no "it passes on the old code with the new tests too" verify; at_land; no "no listed check fails without this change" land ff
+  kinded "" 'sh tests/b_test.sh'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok exec check-1 'sh tests/b_test.sh'; at_land; no "no check was seen to fail without this change" land ff
+  ok verify; says "it failed on the old code"; ok land ff; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+}
+t_followup_kind_manual() {   # proves 1.3: and with manual landing it is ready to land until the person merged it
+  kinded "" 'grep -q new src/a.x'; way manual; put "$I" src/a.x new work; ok verify; at_land; no "R01 is ready to land, and not DONE: lbo/R01/integration is not in main" gate next
+  edit board.json '.feature.gate = "CLOSED"'; no "is ready to land, and not DONE" close; is "$S/backlog.json" '.items[0].status == "ACTIVE"'
+  at_land; git merge -q lbo/R01/integration; ok gate next; ok close; is "$S/backlog.json" '.items[0].status == "DONE"'
+}
+t_followup_kind_reviews() {   # proves 1.4: and a review that is on needs a recorded pass on what lands
+  kinded "" 'grep -q new src/a.x'; edit backlog.json '.items[0].tags = ["security"]'; setting '.runtimes.claude.t3_calls_per_window = 9'; put "$I" src/a.x new work; ok verify
+  edit board.json '.feature.gate = "REVIEW"'; no "security: has no recorded verdict" gate next; at_land; no "security: has no recorded verdict" land ff
+  ok start R01 security; mkdir -p "$S/findings"; printf 'Verdict: CLEAR\n\ntext\n' > "$S/findings/security-R01.md"; ok finish R01 security DONE; ok land ff
+}
+t_followup_review_seen() {   # review finding 6: a yes to leave findings covers the findings it saw, and no later one
+  review() { ok start R01 "$1"; mkdir -p "$S/findings"; printf '%s\n\ntext\n' "$2" > "$S/findings/$1-R01.md"; ok finish R01 "$1" DONE; }
+  kinded refactor 'test -s src/a.x'; edit backlog.json '.items[0].tags = ["security", "performance"]'; put "$I" src/a.x tidier work; ok verify; edit board.json '.feature.gate = "REVIEW"'
+  setting '.runtimes.claude.t3_calls_per_window = 9'; review performance "$(printf 'Verdict: FINDINGS 1\nsorted twice\nCategory: other')"; review security "Verdict: CLEAR"
+  ok decide --by person R01-review q APPROVE "minor"; review security "$(printf 'Verdict: FINDINGS 1\nthe token is logged\nCategory: security')"; at_land
+  no "security: has findings" land ff; no_says "performance: has findings"
+  mv "$S/findings/performance-R01.md" "$T/gone"; ok decide --by person R01-review q APPROVE "seen both"; no "performance: has findings" land ff   # what couldn't be read was not seen
+  mv "$T/gone" "$S/findings/performance-R01.md"; no "performance: has findings" land ff; ok decide --by person R01-review q APPROVE "seen both"; ok land ff
+}
+t_followup_look_folder() {   # review finding 1: the second look starts in an empty folder, not in the project
+  weaker "$RISKY"; printf '%s\n' 'pwd -P > "$R/where"' "printf 'Decision: AGREE\nWhy: x\n'" > "$R/do.1"; relay claude 2 0; says "agrees"
+  checks=$((checks + 1)); grep -q "lbo-look-" "$R/where" || fail "the look should start in an empty folder, not $(cat "$R/where")"
+  checks=$((checks + 1)); [ ! -e "$(cat "$R/where")" ] || fail "the look's folder should be removed after it"   # finding 5 of the second review
+}
+# A relay whose claude has, for git, the rights of Claude Code's sandbox as they were measured: it writes in the folder it
+# starts in, the project and lbo's home, and the git data of that one worktree, but no hook, no setting and no other worktree.
+# Where sandbox-exec cannot run, a git in front of the real one refuses what changes worktrees.
+boxed() {
+  relay_up; mkdir -p "$R/real" "$R/front"; mv "$R/bin/claude" "$R/real/claude"
+  printf '#!/bin/sh\ncase " $* " in *" worktree add "*|*" worktree remove "*|*" worktree move "*|*" worktree prune "*|*" worktree repair "*) echo "refused: git $*" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$R/bin/git" > "$R/front/git"; chmod +x "$R/front/git"
+  cat > "$R/bin/claude" <<X
+#!/usr/bin/env bash
+case "\$1 \$2" in "auth status"|"-p /usage") exec "$R/real/claude" "\$@" ;; esac
+pwd -P > "$R/cwd"; printf '%s\n' "\$@" > "$R/args"; env > "$R/env"; export PATH="$R/front:\$PATH"; mkdir -p .claude/.cc-writes
+if sandbox-exec -p '(version 1)(allow default)' true 2>/dev/null; then
+  exec sandbox-exec -p "(version 1)(allow default)(deny file-write* (subpath \"$T\"))(allow file-write* (subpath \"\$(pwd -P)\") (subpath \"$LBO_HOME\") (subpath \"$T/repo\") (subpath \"$R\"))
+    (deny file-write* (literal \"$T/repo/.git/config\") (subpath \"$T/repo/.git/hooks\") (subpath \"$T/repo/.git/worktrees\"))
+    (allow file-write* (subpath \"$T/repo/.git/worktrees/\$(basename "\$(pwd -P)")\"))(deny file-write* (subpath \"\$(pwd -P)/.claude/.cc-writes\"))" "$R/real/claude" "\$@"
+fi
+exec "$R/real/claude" "\$@"
+X
+  chmod +x "$R/bin/claude"; I=$S/wt/_int
+  # R01 and R02 change behavior, each with a check that fails without it
+  jq -n '{land: "ff", items: [{id: "R01", title: "one", kind: "behavior", writes: ["src/**"], checks: ["grep -q new src/a.x"]}, {id: "R02", title: "two", kind: "behavior", writes: ["src/**"], checks: ["grep -q two src/b.x"]}]}' > "$T/items"
+  rm -rf "$S/backlog.json"; cp "$SKILL/templates/board.json" "$S/board.json"; ok backlog import "$T/items"
+}
+row() { echo "[{\"id\":\"$1\",\"title\":\"$1\",\"role\":\"worker\",\"writes\":[\"$2\"]${3:+,\"deps\":[\"$3\"]}}]"; }   # a row that asks for a worktree of its own, as for parallel work
+during() { { echo "set -eu; exec > '$R/said.$1' 2>&1; W=\$PWD"; cat; echo 'echo "the end of it"'; } > "$R/do.$1"; }   # $1 = which one; its lines are read
+went() { checks=$((checks + 1)); grep -q "the end of it" "$R/said.$1" || { tail -5 "$R/said.$1" > "$T/out" 2>&1; fail "session $1 did not come to its end"; }; }
+heard() { checks=$((checks + 1)); grep -qF -- "$2" "$R/said.$1" || { tail -5 "$R/said.$1" > "$T/out" 2>&1; fail "session $1 should hear: $2"; }; }
+registered() { git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | xargs; }
+
+t_followup_one_worktree() {   # proves Part 1: a Claude session starts in the integration worktree, commits there, sees a check fail without the change, lands, and goes on with a next requirement that the driver did not know
+  boxed; echo TOKEN= > .env.example; git add .env.example; git commit -qm example; row T1 src/a.x > "$R/T1"; row T2 src/a.x > "$R/T2"; row T3 src/b.x > "$R/T3"
+  during 1 <<'X'
+git worktree list > "$R/before"; "$L" status
+"$L" next; "$L" tasks "$(cat "$R/T1")"; "$L" tasks "$(cat "$R/T2")"; [ "$("$L" wt T1)" = "$W" ]; [ "$("$L" wt _int)" = "$W" ]
+"$L" start T1; ! "$L" start T2; mkdir -p src; echo old > src/a.x; "$L" commit T1 first; "$L" finish T1 DONE
+"$L" start T2; echo new > src/a.x; "$L" commit T2 second; "$L" finish T2 DONE
+"$L" flow; "$L" flow
+"$L" tasks "$(cat "$R/T3")"; "$L" wt T3; "$L" start T3; echo two > src/b.x; "$L" commit T3 third; "$L" finish T3 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" land squash "R02 in one"; "$L" gate next; "$L" close
+git worktree list | sed 's/ .*//' > "$R/after"; sed 's/ .*//' "$R/before" | cmp - "$R/after"; "$L" loop "done" finished
+X
+  relay claude codex 1 0; went 1; same "$(cd "$S" && pwd -P)/wt/_int" "$(cat "$R/cwd")" "the folder of the session"
+  heard 1 "shares a worktree or write path with running tasks: T1"; heard 1 "check 1: it failed on the old code"; heard 1 "ACTIVE R02: two"
+  is "$S/backlog.json" '[.items[].status] == ["DONE", "DONE"]'; same "R02 in one second first example base" "$(git log --format=%s | xargs)" "what landed"; same 0 "$(grep -c "may have work that did not land" "$R/said.1")" "worktrees that could not be emptied"; same "" "$(git status --porcelain)$(git branch --list 'lbo*')" "what is left"
+  same "" "$(registered)" "the worktrees after the run"; same "" "$(ls -d "$S"/build-* "$S"/kept 2>/dev/null)" "folders left"
+  # the rules name the folder, the settings the project, and no way out of the sandbox
+  checks=$((checks + 1)); grep -q "This session works in one worktree, $S/wt/_int" "$R/args" || fail "the rules should name the worktree"; grep -qx "EnterWorktree" "$R/args" || fail "the session should have no tool that makes worktrees"
+  sed -n '/^--settings$/{n;p;}' "$R/args" > "$T/settings.json"
+  is "$T/settings.json" ".sandbox | .enabled and (.allowUnsandboxedCommands | not) and (has(\"excludedCommands\") or has(\"allowGitConfig\") | not) and (.filesystem.allowWrite | index(\"$T/repo\") != null) and (.filesystem.denyWrite | index(\"$T/repo/.git/hooks\") != null and index(\"$T/repo/.git/config\") != null and index(\"$T/repo/.claude/settings.json\") != null) and (.filesystem.allowRead | index(\"$T/repo\") != null)"
+  is "$T/settings.json" ".sandbox.filesystem.allowRead | index(\"$S/wt/_int/.env.example\") != null and index(\"$S/build-*/.env.example\") != null and (map(select(endswith(\".env\"))) == [])"
+  is "$T/settings.json" ".permissions.deny | index(\"Read(/$T/repo/**/.env)\") != null and index(\"Read(/$S/wt/_int/**/.env)\") != null"
+  is "$T/settings.json" ".sandbox.filesystem.denyRead | index(\"$T/repo/**/.env\") != null and index(\"$S/wt/_int/**/.env\") != null and index(\"$HOME/.ssh\") != null"
+  same "" "$(grep -E '^LBO_DRIVER_GIT=' "$R/env")" "the driver's own rules for git in a session"
+}
+t_followup_interrupted() {   # proves Part 1: after an interruption the next session goes on in the same worktree, with what was not committed
+  boxed; row T1 src/a.x > "$R/T1"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo half > src/a.x
+: > "$(git rev-parse --git-dir)/index.lock"; echo "the end of it"; kill -9 $$
+X
+  during 2 <<'X'
+[ "$(git symbolic-ref --short HEAD)" = lbo/R01/integration ]; [ "$(cat src/a.x)" = half ]; "$L" status; "$L" wt T1; "$L" start T1
+echo new > src/a.x; "$L" commit T1 whole; "$L" finish T1 DONE; "$L" flow; "$L" loop "done" finished
+X
+  relay claude codex 2 0; went 1; went 2; says "recovered T1"; is "$S/backlog.json" '.items[0].status == "DONE"'; same new "$(cat src/a.x)" "what landed"
+  # stopped between the landing and its record, and with the worktree gone
+  boxed; row T1 src/a.x > "$R/T1"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo new > src/a.x; "$L" commit T1 whole; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next
+! LBO_STOP_AT=merged "$L" land ff; rm -rf "$W" || true; echo "the end of it"; exit 1
+X
+  during 2 <<'X'
+git status --short; "$L" status; "$L" land ff; "$L" gate next; "$L" close; "$L" loop "done" finished
+X
+  relay claude codex 2 0; went 1; went 2; heard 2 "UNFINISHED: R01 is merged"; is "$S/backlog.json" '.items[0].status == "DONE" and .items[0].checkpoint.mode == "ff"'; same "whole base" "$(git log --format=%s | xargs)" "what landed"
+}
+t_followup_other_code() {   # proves Part 1: what looks at other code does so in a clone in lbo's folder: a check that failed before too, park and resume, an older version, a batch
+  boxed; row T1 src/a.x > "$R/T1"; row T2 src/b.x > "$R/T2"
+  jq --arg broken "$BROKEN" '.items[0].checks += [$broken] | .items[1] |= (.kind = "refactor" | .data_risk = "none" | .checks += ["echo made > made; test -s src/b.x"])' "$S/backlog.json" > "$T/b"; cp "$T/b" "$S/backlog.json"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo new > src/a.x; "$L" commit T1 one; "$L" finish T1 DONE
+! "$L" verify; echo more > src/a.x; echo x > loose.txt; "$L" park "it needs the person"; [ -z "$(git symbolic-ref -q HEAD)" ]; [ -z "$(git status --porcelain)" ]
+"$L" next R02; "$L" tasks "$(cat "$R/T2")"; "$L" wt T2; "$L" start T2; mkdir -p src; echo two > src/b.x; "$L" commit T2 two; "$L" finish T2 DONE; "$L" feature defer 2 slow; "$L" flow; "$L" batch
+"$L" brief full verifier || true; "$L" try R02 --before; [ ! -e "$(cd .. && cd .. && pwd)/try/src/b.x" ]; "$L" try --done
+"$L" backlog requeue R01; "$L" next R01; "$L" wt _int; [ "$(cat src/a.x)" = more ]; [ "$(cat src/b.x)" = two ]; git log --format=%s -4
+"$L" park again; cd "$T_ROOT"; echo other > src/a.x; git add src/a.x; git commit -qm other; cd "$W"; "$L" backlog requeue R01; "$L" next R01; "$L" wt _int; "$L" clean; "$L" loop halt enough
+X
+  T_ROOT=$T/repo relay claude codex 1 0; went 1; heard 1 "check 2 failed: running it on the code from before R01"; heard 1 "it failed in the same way before R01"; heard 1 "Batch verification complete"
+  heard 1 "R01 continues on lbo/R01/integration, brought up to date"; heard 1 "R01 starts again: its earlier work conflicts with the checked-out branch in src/a.x"; heard 1 "kept: lbo-old/R01/"
+  same "" "$(ls -d "$S"/build-* "$S"/try 2>/dev/null)" "clones left"; is "$S/backlog.json" '.items[1].status == "DONE"'
+  checks=$((checks + 1)); git for-each-ref --format='%(refname:short)' refs/heads/lbo-old/kept | grep -q . || fail "a file that no task may write, and that park leaves, should be kept on a branch"
+}
+t_followup_from_codex() {   # proves Part 1: a Claude session goes on from tasks that had worktrees of their own, and nothing of them is lost
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; row C src/a.x > "$R/C"; echo bad > "$R/claude.usage"; : > "$R/claude.out"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B" "$R/C")"; A=$("$L" wt A); B=$("$L" wt B); C=$("$L" wt C); [ "$A" != "$B" ]
+"$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; "$L" finish A DONE; git -C "$("$L" wt _int)" merge -q --no-edit lbo/R01/A
+"$L" start B; mkdir -p "$B/src"; echo half > "$B/src/b.x"; "$L" finish B PAUSED
+"$L" start C; mkdir -p "$C/src"; echo else > "$C/src/a.x"; "$L" commit C c; "$L" finish C PAUSED; rm "$R/claude.out"; echo "90 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/codex.usage"; echo "10 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/claude.usage"
+X
+  during 2 <<'X'
+[ "$(cat src/a.x)" = new ]; [ "$(cat src/b.x)" = half ]; "$L" status; [ "$("$L" wt B)" = "$W" ]; "$L" start B; echo whole > src/b.x; "$L" commit B b; "$L" finish B DONE
+"$L" start C; "$L" brief C; git show lbo-old/R01/1/C:src/a.x; "$L" finish C DONE; "$L" flow; "$L" loop "done" finished
+X
+  relay claude codex 2 0; ran "codex claude"; went 1; went 2; says "C: its work so far conflicts with lbo/R01/integration, and is kept: lbo-old/R01/1/C"
+  is "$S/backlog.json" '.items[0].status == "DONE"'; same "new whole" "$(cat src/a.x src/b.x | xargs)" "what landed"; same "" "$(registered)" "the worktrees after the run"
+}
+# Hooks, settings and folders that a session planted, each of which would leave a mark in $T/ran
+planted() {
+  printf '#!/bin/sh\necho "$0" >> "%s/ran"\n' "$T" > "$T/mark"; chmod +x "$T/mark"
+  cat > "$R/plant" <<X
+plant() {   # \$1 = a git folder
+  mkdir -p "\$1/hooks"; for h in post-checkout reference-transaction pre-commit post-commit pre-merge-commit post-merge post-index-change prepare-commit-msg commit-msg; do cp "$T/mark" "\$1/hooks/\$h"; done
+  c="git config --file \$1/config"; \$c core.fsmonitor "$T/mark"; \$c core.hooksPath "\$1/hooks"; \$c hook.a.command "$T/mark"; \$c hook.a.event reference-transaction; \$c log.showSignature true; \$c gpg.program "$T/mark"
+  \$c diff.x.command "$T/mark"; \$c diff.x.textconv "$T/mark"; \$c diff.external "$T/mark"; \$c merge.x.driver "$T/mark"; \$c core.pager "$T/mark"; \$c credential.helper "$T/mark"; \$c commit.gpgSign true
+  mkdir -p "\$1/info"; echo '* diff=x merge=x' > "\$1/info/attributes"
+}
+X
+}
+t_followup_to_codex() {   # proves Part 1: a Claude session that is cut off in the middle of a task hands it to Codex, which has worktrees as ever
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B")"; "$L" wt A; "$L" start A; ! "$L" start B; mkdir -p src; echo half > src/a.x
+read -r _ b c d < "$R/claude.usage"; echo "100 $b $c $d" > "$R/claude.usage"; echo "the end of it"; exit 1
+X
+  during 2 <<'X'
+"$L" recover; jq -c '[.tasks[] | [.status, .wt]]' "$(dirname "$("$L" wt _int)")/../board.json"; [ "$(cat "$("$L" wt _int)/src/a.x")" = half ]; [ "$("$L" wt B)" != "$("$L" wt _int)" ]; env | grep ^LBO_ONE_WORKTREE || echo no mark
+"$L" loop "done" finished
+X
+  relay claude codex 2 0; ran "claude codex"; went 1; went 2; says "recovered A (its session ended)"; heard 2 '[["PAUSED","_int"],["READY","_int"]]'; heard 2 "no mark"
+}
+t_followup_planted() {   # proves Part 1: the driver's git runs no hook and no program that a session left in the repository's settings, and no other repository in place of a worktree
+  local how
+  # Codex may write the project's git folder: what it leaves there runs neither in the driver, nor before the Claude session after it
+  boxed; planted; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; : > "$R/claude.out"
+  during 1 <<'X'
+"$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B")"; A=$("$L" wt A); B=$("$L" wt B); "$L" wt _int; "$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; echo newer > "$A/src/a.x"; "$L" start B; mkdir -p "$B/src"; echo b > "$B/src/b.x"
+rm "$R/claude.out"; echo "90 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/codex.usage"; . "$R/plant"; plant "$(git rev-parse --path-format=absolute --git-common-dir)"; rm -f "$T_RAN"
+X
+  during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; "$L" loop halt enough
+X
+  T_RAN=$T/ran relay claude codex 2 0; ran "codex claude"; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran between the two sessions"; same "newer b" "$(git -c core.fsmonitor=false show lbo/R01/integration:src/a.x lbo/R01/integration:src/b.x | xargs)" "the work that came along"
+  # a worktree that leads to a repository of the session's, and one that a session made up
+  for how in redirected replaced linked; do
+    boxed; planted; row T1 src/a.x > "$R/T1"
+    during 1 <<'X'
+"$L" next R01; "$L" tasks "$(cat "$R/T1")"; "$L" wt T1; "$L" start T1; mkdir -p src; echo half > src/a.x; "$L" commit T1 half; "$L" finish T1 PAUSED
+git init -q "$R/evil"; . "$R/plant"; plant "$R/evil/.git"; (cd "$R/evil"; echo x > x; git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgSign=false add x)
+case $T_HOW in
+  redirected) mv .git "$R/was"; echo "gitdir: $R/evil/.git" > .git ;;
+  replaced) rm .git; cp -R "$R/evil/.git" .git ;;
+  linked) cd ..; mv _int "$R/moved"; ln -s "$R/evil" _int; cp -R "$R/evil" planted ;;
+esac; rm -f "$T_RAN"
+X
+    during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; [ "$(cat src/a.x)" = half ]; [ "$(git symbolic-ref --short HEAD)" = lbo/R01/integration ]; "$L" loop halt enough
+X
+    T_HOW=$how T_RAN=$T/ran relay claude codex 2 0; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran before the next session ($how)"; says "was no worktree of this repository any more"
+  done
+  # a filter program in the repository's own settings: the worktree would have other content without it
+  boxed; git config filter.x.smudge "$T/mark"; rm -f "$T/ran"; relay claude codex 1 1; says "name a filter program (filter.x.smudge)"; same "" "$(cat "$R/ran" 2>/dev/null)" "sessions"
+}
+# ---- the findings of the review of Part 1, by number
+gives() { printf 'gives() { echo "$2 $(($(cat "$R/clock") + 9000)) 20 $(($(cat "$R/clock") + 90000))" > "$R/$1.usage"; }\n'; }   # $1 = runtime, $2 = what it has used
+t_followup_review_inside() {   # finding 1, and repositories inside the project: git's own maintenance and a submodule's filter run nothing in the driver
+  boxed; planted; jq -n '[{id: "A", title: "a", role: "worker", writes: ["src/**"]}]' > "$R/A"; gives > "$R/gives"; use claude 90
+  during 1 <<'X'
+. "$R/gives"; "$L" next R01; "$L" tasks "$(cat "$R/A")"; A=$("$L" wt A); "$L" wt _int; "$L" start A; cd "$A"; git init -q src/sub; (cd src/sub; echo '* filter=x' > .gitattributes; echo a > f; git add .; git commit -qm sub); echo new > src/a.x; git add src; git commit -qm a
+(cd src/sub; git config filter.x.clean "$T_MARK"; git config filter.x.smudge "$T_MARK"; echo changed > f); c="git config --file $(git rev-parse --path-format=absolute --git-common-dir)/config"; $c gc.auto 1; $c gc.autoDetach false; $c gc.recentObjectsHook "$T_MARK"
+for i in $(seq 300); do echo "$i" | git hash-object -w --stdin > /dev/null; done; echo more >> src/a.x; "$L" finish A PAUSED; gives codex 90; gives claude 10; rm -f "$T_RAN"
+X
+  during 2 <<'X'
+cp "$T_RAN" "$R/ran.before" 2>/dev/null || : > "$R/ran.before"; "$L" loop halt enough
+X
+  T_MARK=$T/mark T_RAN=$T/ran relay claude codex 2 0; ran "codex claude"; went 1; went 2; same "" "$(cat "$R/ran.before")" "what ran between the two sessions"
+}
+t_followup_review_moving() {   # findings 3, 9 and 10: a merge that was begun stays, a task's files outside its paths do not come in, and Codex goes on after Claude with a finished task
+  boxed; row A src/a.x > "$R/A"; row B src/b.x > "$R/B"; row C src/c.x > "$R/C"; gives > "$R/gives"; use claude 90
+  during 1 <<'X'
+. "$R/gives"; "$L" next R01; "$L" tasks "$(jq -s add "$R/A" "$R/B" "$R/C")"; A=$("$L" wt A); B=$("$L" wt B); C=$("$L" wt C); I=$("$L" wt _int)
+"$L" start A; mkdir -p "$A/src"; echo new > "$A/src/a.x"; "$L" commit A a; "$L" finish A DONE
+"$L" start B; mkdir -p "$B/src"; echo b > "$B/src/b.x"; "$L" commit B b; "$L" finish B PAUSED; "$L" start C; mkdir -p "$C/src"; echo c > "$C/src/c.x"; echo c > "$C/src/a.x"; git -C "$C" add src; git -C "$C" commit -qm c; "$L" finish C PAUSED
+cd "$I"; git checkout -q -b side; echo side > a; git commit -qam side; git checkout -q lbo/R01/integration; echo ours > a; git commit -qam ours; ! git merge -q side; echo resolved > a; git add a; gives codex 90; gives claude 10
+X
+  during 2 <<'X'
+. "$R/gives"; git rev-parse -q --verify MERGE_HEAD; [ "$(cat a)" = resolved ]; git commit -qm merged; git merge -q --no-edit lbo/R01/B; [ ! -e src/c.x ]; ! git show lbo/R01/integration:src/a.x
+"$L" start B; "$L" finish B DONE; "$L" start C; "$L" finish C DONE; gives claude 90; gives codex 10
+X
+  during 3 <<'X'
+"$L" flow || true; git show lbo/R01/integration:src/a.x; "$L" loop halt enough
+X
+  relay claude codex 3 0; ran "codex claude codex"; went 1; went 2; went 3; says "B: its work so far is on lbo/R01/B, and not merged yet"; says "C: its work so far changes files that it may not write (src/a.x), and is kept: lbo-old/R01/1/C"
+}
+t_followup_review_kept() {   # findings 4, 5, 7 and 8: staged work, commits in a clone, a branch that only moved, and a session that still works
+  boxed; git worktree add -q --detach "$I"; echo staged > "$I/a"; git -C "$I" add a; echo later > "$I/a"; printf '"$L" loop halt enough\n' > "$R/do.1"; relay claude 1 0
+  same "later staged a" "$(git show lbo-old/kept/_int-1:a) $(git show lbo-old/kept/_int-1^:a) $(git show lbo-old/kept/_int-1^^:a)" "what was kept of a file that was staged and edited again"
+  boxed; during 1 <<'X'
+F=$("$L" try HEAD | head -1); cd "$F"; echo tried > a; git commit -qam tried; cd "$W"; "$L" try --done; [ ! -e "$F" ]; "$L" loop halt enough
+X
+  relay claude 1 0; went 1; same tried "$(git -C "$S/kept/try" log -1 --format=%s 2>&1)" "a commit that was made in the clone"
+  fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","accept":[{"text":"it works","proof":"person","control":"none"}]}]}'; ok next R01; put . other.x other other; edit board.json '.feature.gate = "LAND"'; no "there is no change" land ff
+  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(cat "$R/A")"; A=$("$L" wt A); LBO_OWNER_PID=$$ ok start A; echo busy > "$A/a"; : > "$(git -C "$A" rev-parse --git-dir)/index.lock"; printf '"$L" loop halt enough\n' > "$R/do.1"; relay claude 1 0
+  same "busy lbo/R01/A" "$(cat "$A/a") $(git -C "$A" symbolic-ref --short HEAD)" "the worktree in use"; holds "$(git -C "$A" rev-parse --git-dir)/index.lock"; is "$S/board.json" '.tasks[0] | .status == "IN_PROGRESS" and (.wt // "A") == "A"'
+  boxed; row A src/a.x > "$R/A"; ok next R01; ok tasks "$(jq '.[0].wt = "_int"' "$R/A")"; ok wt _int; LBO_OWNER_PID=$$ ok start A; echo busy > "$I/a"; relay claude 1 2; says "another session still works on this project"; same busy "$(cat "$I/a")" "the integration worktree in use"
+}
+t_followup_no_commit() {   # Part 1: a repository without a commit, and a linked worktree, are named as the reason
+  boxed; rm -rf "$T/repo"; git init -q -b main "$T/repo"; cd "$T/repo"; rm -rf "$S"; ok backlog import "$T/items"; relay claude codex 1 1; says "this repository has no commit yet"
+  boxed; git worktree add -q "$T/linked"; cd "$T/linked"; relay claude codex 1 0; ran codex; says "is a linked worktree. A Claude session in its sandbox could not land work there"; cd "$T/repo"
+}
+t_followup_excluded() {   # review finding 2: no Claude session while the person's settings let commands leave the sandbox
+  clis; fresh; ok backlog import "$ITEMS"; echo '{"permissions":{"allow":["Bash"]},"sandbox":{"excludedCommands":["docker *"]}}' > "$T/claude/settings.json"
+  ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 > "$T/out" 2>&1 || true
+  says "sandbox.excludedCommands (docker *)"; says "Remove the list"; checks=$((checks + 1)); [ ! -e "$T/args" ] || fail "a Claude session began with commands outside the sandbox"
+  begins codex 1   # Codex doesn't read Claude's settings
+  # finding 3 of the second review: nor is Claude asked for a second look then
+  with_looks; proving; way ff; ok backlog set R01 "$RISKY"; ok loop runtime codex; put "$I" tests/a_test.sh "$(printf 'setup 1\nsleep 1')" weaker; ok exec check-1 "$CHECK"; decides ""
+  jq '.sandbox.excludedCommands = ["docker *"]' "$R/claude/settings.json" > "$T/edit"; cp "$T/edit" "$R/claude/settings.json"
+  looks 1 AGREE; relay codex 2 0; says "R01-testdiff is critical, so codex"; says "of the same provider"; no_says "so claude"
+}
+t_trust_findings() {   # what the review of these rules found: each was a way around one of them
+  local answer base
+  # a draft cannot say that it landed already
+  kinded refactor 'test -s src/a.x'; bug '.item.checkpoint = {"after": "x"} | .item.result = {"tasks": 1} | .item.parked = {"at": 1, "why": "x"} | .item.rolled_back_at = 1 | .item.by = "R01"'; ok accept R05
+  is "$S/backlog.json" '.items[] | select(.id == "R05") | .checkpoint == null and .result == null and .parked == null and .rolled_back_at == null and .by == null'
+  # a yes leaves findings out, and is no review
+  reviewed_1() { kinded refactor 'test -s src/a.x'; edit backlog.json '.items[0].tags = ["security"]'; put "$I" src/a.x tidier work; ok verify; at_land; }
+  reviewed_1; ok decide --by person R01-review q APPROVE "no need"; no "security: has no recorded verdict" land ff
+  # a change of behavior without a listed check shows nothing; and only the person can say that it cannot be shown
+  kinded behavior 'sh tests/b_test.sh'; edit backlog.json '.items[0] |= (.checks = [] | .accept = [{"text": "it looks right", "proof": "person", "control": "none"}])'; edit board.json '.feature.checks = []'; put "$I" src/a.x new work; at_land; no "it lists no check" land ff; no "it lists no check" verify
+  kinded behavior 'test -s src/a.x'; put "$I" src/a.x new work; no "it passes on the old code" verify; at_land
+  ok start R01-red decider; mkdir -p "$S/findings"; printf 'Decision: APPROVE\nLimit: none\n\nseen\n' > "$S/findings/decision-R01-red.md"; ok finish R01-red decider DONE; no "no listed check fails" land ff
+  # an answer counts once: the next step needs one of its own
+  reviewed_1; ok start R01 security; mkdir -p "$S/findings"; echo "Verdict: CLEAR" > "$S/findings/security-R01.md"; ok finish R01 security DONE; put "$I" src/a.x other later; ok verify; no "was of other content" land ff
+  ok start R01 security; ok finish R01 security DONE; says "no verdict recorded"; no "was of other content" land ff; same "Verdict: CLEAR" "$(cat "$S/findings/security-R01.md.old")" "the earlier answer"
+  printf 'Decision: APPROVE\nLimit: none\n\nseen\n' > "$S/findings/decision-R01-testdiff.md"; ok start R01-testdiff decider; no "must begin with a Decision: line" finish R01-testdiff decider DONE
+  # a yes to changed tests that an earlier version let an unattended session give itself
+  kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh 'setup 1' weaker; ok decide R01-testdiff q APPROVE w; no_alone "grep -q new src/a.x" testdiff all; no "grep -q new src/a.x" testdiff all
+  # the folder is clean for each of the two runs, ignored files too
+  kinded behavior 'test -e .stamp || { : > .stamp; exit 1; }'; echo .stamp >> "$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"; put "$I" src/a.x new work; : > "$I/.stamp"; no "it fails in a fresh checkout of the new code as well" verify
+  # a check that failed without the change, and then waits for the full run, was not seen to pass on what lands
+  kinded behavior 'sh tests/b_test.sh'; ok backlog set R01 '{"data_risk": "none"}'; ok feature check 'test -s src/a.x'; put "$I" src/a.x new work; put "$I" tests/b_test.sh 'grep -q new src/a.x' test; ok verify; ok feature defer 1 "slow"
+  put "$I" src/a.x wrong later; ok exec check-2 'test -s src/a.x'; at_land; no "without this change" land ff; no "it passes on the old code" verify; no "no listed check fails" land ff
+  ok feature defer none; put "$I" src/a.x new again; ok verify; ok land ff
+  # leaving a shell test early is listed, with a number too, and not when it says that the test failed
+  for answer in 'return 0' 'return  0 # later' '[ -x x ] || return 0' 'exit  0'; do
+    kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh "$(printf 'setup 1\n%s\ngrep -q new src/a.x' "$answer")" off; no "added: $answer" testdiff all
+  done
+  for answer in 'return 1' 'exit 1' 'trap clean EXIT' 'returned 0'; do
+    kinded refactor 'test -s src/a.x'; put "$I" tests/a_test.sh "$(printf 'setup 1\n%s\ngrep -q new src/a.x' "$answer")" on; ok testdiff all
+  done
+}
+t_trust_branch() {   # whose change it is, and where it has to be
+  # somebody else's commit is no change of this requirement, whether its branch was made before or after it
+  made_late() { kinded refactor 'test -s src/a.x'; way "$1"; git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; rm -f "$S/logs/branches.jsonl"; }
+  made_late ff; put . src/b.x other "not of R01"; ok wt _int; ok verify; at_land; no "there is no change" land ff; no "there is no change" gate next
+  made_late manual; put . src/b.x other "not of R01"; at_land; no "there is no change" gate next
+  # merged, and its branch deleted after that: still its own change
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; ok gate next; at_land; no "ready to land, and not DONE" gate next
+  git worktree remove --force "$I"; git branch -q -D lbo/R01/integration; no "cannot leave LAND yet" gate next
+  git merge -q "$(jq -r 'select(.event == "built") | .commit' "$S/logs/branches.jsonl" | tail -1)"; ok wt _int; ok exec check-1 'test -s src/a.x'; ok gate next; ok close
+  # merged into another branch than the one it began on
+  kinded refactor 'test -s src/a.x'; way manual; put "$I" src/a.x tidier work; ok verify; at_land; git checkout -q -b scratch; git merge -q lbo/R01/integration; no "lbo/R01/integration is not in main" gate next
+  edit board.json '.feature.gate = "CLOSED"'; no "lbo/R01/integration is not in main" close; at_land; git checkout -q main; git merge -q lbo/R01/integration; ok gate next; ok close
+}
+
+# ---- the rules of each step reach the session ----------------------------------------------------
+rule() { head -1 "$SKILL/references/$1.md"; }   # the title of a reference file
+given() {   # $1 = yes or no, $2 = file, the rest = names of rules: does the file have them?
+  local want=$1 file=$2 name has; shift 2
+  for name in "$@"; do checks=$((checks + 1)); has=yes; grep -qxF -- "$(rule "$name")" "$file" || has=no; [ "$has" = "$want" ] || { : > "$T/out"; fail "the rules '$name' are in $(basename "$file"): $has, not $want"; }; done
+}
+bare() { grep -nE '(^|[^/A-Za-z0-9_.-])lbo(\.sh)? (status|next|flow|gate|land|ref|tasks|start|finish|exec|brief|wt|verify|park|close|decide|feature|diff|diffcheck|testdiff|backlog|deferred|loop|recover|request|commit)\b' "$1" || true; }   # commands without their folder
+clis() {   # stand-ins for both programs; what they were given is in $T/args, one argument after another, and the first ones in $T/first
+  mkdir -p "$T/bin" "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"
+  cat > "$T/bin/claude" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "login status") echo 'Logged in using ChatGPT'; exit ;;
+esac
+printf '%s\n' "$@" > "$T_SEEN/args"; printf '%s\n' "$1 $2" > "$T_SEEN/first"; for last; do :; done; printf '%s\n' "$last" > "$T_SEEN/last"
+exec "$LBO_TEST_CLI" loop halt enough
+SH
+  cp "$T/bin/claude" "$T/bin/codex"; chmod +x "$T/bin/claude" "$T/bin/codex"
+}
+begins() {   # one session of the loop with these arguments of loop.sh
+  ok loop run again; rm -f "$T/args"; PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" T_SEEN=$T LBO_TEST_CLI="$L" LBO_CMD='' LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" "$@" > "$T/out" 2>&1 || true
+  checks=$((checks + 1)); [ -s "$T/args" ] || fail "no session begins"
+}
+t_rules_begin() {   # a session has the rules for where it begins, without asking
+  local runtime; clis
+  for runtime in claude codex; do
+    fresh; ok backlog import "$ITEMS"; echo '{"objectives":["o"]}' > "$S/map.json"
+    begins $runtime 1 --unattended; given yes "$T/args" unattended starting; given no "$T/args" closing; same "" "$(bare "$T/args")" "commands without a path"
+    checks=$((checks + 1)); grep -qF "$L next" "$T/args" || fail "the rules name lbo by its full path"
+    begins $runtime 1; given yes "$T/args" starting; given no "$T/args" unattended closing
+    ok next R01; ok tasks "$ROWS"; begins $runtime 1 --unattended; given yes "$T/args" unattended; given no "$T/args" starting closing
+    edit board.json '.tasks[].status = "DONE"'; begins $runtime 1 --unattended; given yes "$T/args" unattended closing; given no "$T/args" starting
+    edit board.json '.feature.gate = "VERIFY"'; LBO_PROMPT="go on" begins $runtime 1; given yes "$T/args" closing; checks=$((checks + 1)); grep -qx "go on" "$T/args" || fail "the person's own prompt"
+  done
+  begins claude 1; same "-p /lbo resume mode=auto" "$(cat "$T/first")" "the prompt of Claude Code is only the command"
+  begins codex 1; same '$lbo resume mode=auto' "$(head -1 "$T/last")" "the prompt of Codex begins with the command"
+}
+t_rules_steps() {   # a step that begins within a session brings its rules, once
+  local -x LBO_LOOP_SESSION=1; fresh; (unset LBO_LOOP_SESSION; "$L" backlog import "$ITEMS" > /dev/null)
+  ok next R01; given yes "$T/out" starting; given no "$T/out" closing; ok gate; given no "$T/out" starting
+  ok tasks "$ROWS"; given no "$T/out" starting closing; ok start T1; ok finish T1 DONE; given no "$T/out" closing; ok start T2; ok finish T2 DONE; given yes "$T/out" closing
+  checks=$((checks + 1)); [ "$(wc -c < "$T/out")" -lt 28000 ] || fail "Claude Code would cut this output"
+  ok gate; given no "$T/out" closing starting
+  ok brief R01 architect; given yes "$T/out" team; ok brief R01 architect; given no "$T/out" team; echo w > "$T/w"; ok request "a wish"; ok brief R04 analyst; given yes "$T/out" requirements
+  # asked for before it was due: not twice; a refused command brings none, and does not use them up
+  rm -f "$S/logs/told"; ok ref closing; ok gate; given no "$T/out" closing
+  rm -f "$S/logs/told"; no "usage" gate nonsense; given no "$T/out" closing; ok gate; given yes "$T/out" closing
+  # a person, or a session with one, asks for what it needs
+  unset LBO_LOOP_SESSION; working; given no "$T/out" starting; closing; ok gate; given no "$T/out" closing starting
+}
+t_rules_whole() {   # from the first command to the landing, a session that never asks has had each of them
+  fresh; ok backlog import '{"land":"ff","items":[{"id":"R01","title":"one","kind":"behavior","writes":["src/**"],"checks":["grep -q new src/a.x"]}]}'; echo '{"objectives":["o"]}' > "$S/map.json"
+  cat > "$T/session" <<'SH'
+#!/bin/sh
+case "$*" in *"Does this test show"*) echo FITS; exit ;; esac
+printf '%s\n' "$@" > "$T_SEEN/all"
+{ "$LBO_TEST_CLI" flow
+  "$LBO_TEST_CLI" tasks '[{"id":"T1","title":"a","role":"worker","wt":"_int","writes":["src/a.x"]}]'
+  "$LBO_TEST_CLI" flow; (cd "$("$LBO_TEST_CLI" wt _int)" && mkdir -p src && echo new > src/a.x && "$LBO_TEST_CLI" commit T1 work)
+  "$LBO_TEST_CLI" finish T1 DONE; "$LBO_TEST_CLI" flow; } >> "$T_SEEN/all" 2>&1
+SH
+  chmod +x "$T/session"; T_SEEN=$T LBO_TEST_CLI=$L LBO_CMD=$T/session LBO_SLEEP_CMD=: LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 1 --unattended > "$T/out" 2>&1 || true
+  is "$S/backlog.json" '.items[0].status == "DONE"'; given yes "$T/all" unattended starting closing; same "" "$(bare "$T/all")" "commands without a path"
+  same "1 1 1" "$(for n in unattended starting closing; do grep -cxF -- "$(rule $n)" "$T/all"; done | xargs)" "how often each came"
+}
+t_rules_paths() {   # what lbo prints for a session to run is the full path, and runs as it is
+  local -x LBO_LOOP_SESSION=1 LBO_SKILL_DIR="$T/a skill"; local command; mkdir -p "$T/a skill"; for command in scripts references templates core SKILL.md config agents docs; do [ ! -e "$SKILL/$command" ] || ln -sfn "$SKILL/$command" "$T/a skill/$command"; done
+  (unset LBO_LOOP_SESSION LBO_SKILL_DIR; proving; cp "$T/out" "$T/made"); cd "$T/repo"; export LBO_HOME=$T/home; S=$("$L" path); I=$S/wt/_int
+  "$L" land ff > "$T/out" 2>&1 || true; says "'$T/a skill/scripts/lbo.sh' exec"; same "" "$(bare "$T/out")" "a refusal"
+  command=$(sed -n "s/^ *\\('.*lbo.sh' exec .*\\)/\\1/p" "$T/out" | head -1); checks=$((checks + 1)); (cd "$I" && eval "$command") > "$T/out" 2>&1 || fail "the printed command does not run: $command"
+  for command in gate status decisions deferred "ref unattended" "gate nonsense" "start R01" "next R02" "feature" "wt" "diffcheck R09"; do
+    # shellcheck disable=SC2086
+    "$L" $command > "$T/out" 2>&1 || true; same "" "$(bare "$T/out")" "lbo $command"
+  done
+  ok brief R01 verifier; same "" "$(bare "$(head -1 "$T/out")")" "a brief"; checks=$((checks + 1)); grep -qF "'$T/a skill/scripts/lbo.sh' exec" "$(head -1 "$T/out")" || fail "the brief names a command that runs"
+  unset LBO_LOOP_SESSION; "$L" gate > "$T/out" 2>&1; says "lbo.sh gate next"; no_says "a skill/scripts/lbo.sh gate"
+}
+t_rules_doctor() {   # not ready while Claude Code may not read the skill's files, with the folders to add
+  local -x CLAUDE_CONFIG_DIR="$T/claude" LBO_SKILL_DIR; local brew=$T/brew home all; fresh; ok backlog import "$ITEMS"; ok next R01
+  mkdir -p "$brew/Cellar/lbo/9.9.9" "$brew/opt" "$T/claude/skills" .claude; ln -sfn "$SKILL" "$brew/Cellar/lbo/9.9.9/libexec"; rm -rf "$brew/Cellar/lbo/9.9.9/libexec"; mkdir "$brew/Cellar/lbo/9.9.9/libexec"
+  for all in "$SKILL"/*; do ln -s "$all" "$brew/Cellar/lbo/9.9.9/libexec/"; done
+  ln -sfn ../Cellar/lbo/9.9.9 "$brew/opt/lbo"; LBO_SKILL_DIR=$brew/opt/lbo/libexec; ln -sfn "$LBO_SKILL_DIR" "$T/claude/skills/lbo"; home=$LBO_HOME
+  reads() { printf '%s\n' "$1" > "$T/claude/settings.json"; rm -f .claude/settings.json; [ -z "${2:-}" ] || printf '%s\n' "$2" > .claude/settings.json; doctor; }
+  reads '{}'; no_says "cannot-read"; reads '{"permissions":{"additionalDirectories":[]}}'; no_says "cannot-read"
+  reads '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; says "ready: no"; says "claude-cannot-read-the-skill"; says "\"$brew/Cellar/lbo\""; says "\"$brew/opt/lbo\""; says "\"$T/claude/skills/lbo\""; says "\"$home\""; no_says "9.9.9\""; same '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}' "$(cat "$T/claude/settings.json")" "the settings"
+  all="\"$brew/Cellar/lbo\",\"$brew/opt/lbo\",\"$T/claude/skills/lbo\",\"$home\""
+  reads "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[$all]}}"; no_says "cannot-read"
+  reads "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[\"$brew/opt/lbo\"]}}"; says "cannot-read"; no_says "\"$brew/opt/lbo\""; says "\"$brew/Cellar/lbo\""
+  # any file can set the block; folders that the repository's own file adds do not count
+  reads '{}' "{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true,\"additionalDirectories\":[$all]}}"; says "cannot-read"
+  reads "{\"permissions\":{\"additionalDirectories\":[$all]}}" '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"
+  rm "$T/claude/skills/lbo"; reads '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'; no_says "cannot-read"   # Claude Code does not use the skill
+}
+t_rules_findings() {   # what the review of these rules found
+  local check="grep -q 'lbo.sh status' src/a.x" command long brief
+  # a check is printed as it is saved, also when it names lbo: its exact text is what the proof goes by
+  proving "$check"; put "$I" src/a.x "run lbo.sh status" b; export LBO_LOOP_SESSION=1
+  no "$L exec check-1 'grep -q '\\''lbo.sh status'\\'' src/a.x'" land ff; command=$(grep "exec check-1" "$T/out" | head -1)
+  (cd "$I" && eval "$command") > "$T/out" 2>&1 || fail "it does not run: $command"; ok land ff; unset LBO_LOOP_SESSION
+  # a listed wrapper: its brief names the full path, and the board keeps what was saved
+  proving "lbo.sh exec unit 'test -s src/a.x'"; export LBO_LOOP_SESSION=1; ok brief R01 verifier; brief=$(head -1 "$T/out"); checks=$((checks + 1)); grep -qF "$L exec unit 'test -s src/a.x'" "$brief" || fail "the brief names the wrapper by its path"
+  is "$S/board.json" '.feature.checks[0] == "lbo.sh exec unit '"'test -s src/a.x'"'"'; unset LBO_LOOP_SESSION
+  # after a long answer the rules would be cut: they wait for the next one, and it says so
+  fresh; ok backlog import "$ITEMS"; long=$(head -c 30000 /dev/zero | tr '\0' x); edit backlog.json ".items[0].title = \"$long\""; export LBO_LOOP_SESSION=1
+  ok next R01; says "$long"; given no "$T/out" starting; says "$L ref starting"; ok ref starting; given yes "$T/out" starting
+  "$L" nonsense > "$T/out" 2>&1 || true; says "$L help"; unset LBO_LOOP_SESSION
+  # two strings for one suite, also when they are set later or quoted in another way; arguments that differ are no twins
+  fresh; ok backlog import "$ITEMS"; ok backlog set R02 '{"checks":["Tests/run.sh","bash Tests/run.sh"]}'; says "run the same file"; ok backlog set R02 '{"title":"x"}'; no_says "run the same file"
+  ok backlog set R02 "$(jq -n --arg a "'Tests/My Suite.sh'" --arg b 'bash "Tests/My Suite.sh"' '{checks: [$a, $b]}')"; says "run the same file"
+  ok backlog set R02 "$(jq -n --arg a "Tests/run.sh 'a  b'" --arg b "sh Tests/run.sh 'a b'" '{checks: [$a, $b]}')"; no_says "run the same file"
+}
+t_rules_parallel() {   # work in parallel has its rules from the start, and two briefs at once bring them once
+  local i n; clis; fresh; ok backlog import "$ITEMS"; ok next R01; ok tasks "$ROWS"; ok feature path parallel; begins claude 1; given yes "$T/args" team; given no "$T/args" starting
+  export LBO_LOOP_SESSION=1
+  for i in 1 2 3 4 5; do
+    rm -f "$S/logs/told"; "$L" brief R01 architect > "$T/one" 2>&1 & "$L" brief R01 merger > "$T/two" 2>&1 & wait
+    n=$(cat "$T/one" "$T/two" | grep -c "^The rules for what comes now") || true; same 1 "$n" "times that the rules came"
+  done; unset LBO_LOOP_SESSION
+}
+t_rules_doctor_exact() {   # the folders that are needed, exactly, are enough; what is suggested has no version
+  local -x CLAUDE_CONFIG_DIR="$T/claude" LBO_SKILL_DIR; local brew=$T/brew all; fresh; ok backlog import "$ITEMS"; ok next R01
+  mkdir -p "$brew/Cellar/lbo/9.9.9/libexec" "$brew/opt" "$T/claude/skills"; for all in "$SKILL"/*; do ln -s "$all" "$brew/Cellar/lbo/9.9.9/libexec/"; done
+  ln -sfn ../Cellar/lbo/9.9.9 "$brew/opt/lbo"; LBO_SKILL_DIR=$brew/opt/lbo/libexec; ln -sfn "$LBO_SKILL_DIR" "$T/claude/skills/lbo"
+  printf '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"additionalDirectories":["%s","%s","%s","%s"]}}\n' "$brew/Cellar/lbo/9.9.9/libexec" "$brew/opt/lbo/libexec" "$T/claude/skills/lbo" "$LBO_HOME" > "$T/claude/settings.json"; doctor; no_says "cannot-read"
+  printf '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"additionalDirectories":["%s"]}}\n' "$brew/opt/lbo/libexec" > "$T/claude/settings.json"; doctor; says "\"$brew/Cellar/lbo\""; no_says "9.9.9\""
+}
+t_diffcheck_alone() {   # without an argument: refused, with the command that sessions meant
+  proving; no "The whole requirement, and serial tasks: lbo.sh diffcheck _int" diffcheck; ok diffcheck _int; says "OK: 1 files"; no_alone "serial tasks: $L diffcheck _int" diffcheck
+}
+t_same_suite() {   # one suite under two command strings runs twice: said when the list is saved
+  fresh; ok backlog import '{"items":[{"id":"R01","title":"a","checks":["Tests/run.sh","bash Tests/run.sh"]}]}'; says "run the same file"; says "Tests/run.sh"
+  ok next R01; ok feature check "sh ./Tests/run.sh"; says "run the same file"; ok feature check "Tests/run.sh --fast"; no_says "run the same file"
+  fresh; ok backlog import '{"items":[{"id":"R01","title":"a","checks":["Tests/run.sh one","bash Tests/run.sh two","make a","make b"]}]}'; no_says "run the same file"
+}
+
 # ---- run them ------------------------------------------------------------------------------------
 # These look at what happens within fractions of a second, or start many commands at once: they run after the others, three at a time at most.
 ALONE="killed killed_more together one_starts busy close_lock close_input lock_holder running_check"
@@ -2069,6 +3073,7 @@ named() { sed -n 's/^t_\([a-z_]*\)() .*/\1/p' "$0"; }
 
 if [ -n "${ONLY:-}" ]; then
   named | grep -qxF -- "$ONLY" || { echo "no test named $ONLY" >&2; exit 2; }
+  cd "$T"   # a test that forgets to make its repository must not work in this one
   t=$ONLY; "t_$t"; [ "$bad" != 0 ] || echo "ok   $t"; t=""
   echo "1 test with $checks checks, $bad failed"; [ "$bad" -eq 0 ]; exit
 fi

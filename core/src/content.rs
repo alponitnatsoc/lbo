@@ -76,16 +76,22 @@ pub fn content(project: &Project, folder: &Path) -> String {
     if let Some(real) = git::read(&top, &["rev-parse", "--path-format=absolute", "--git-path", "index"]) {
         let _ = fs::copy(real, &index);
     }
-    let tree = tree_with(&top, &index, &new).unwrap_or_default();
+    // The tree of a clone that lbo made is saved in the project, where it is compared later.
+    let in_clone = crate::one_worktree::is_clone(&top) && top.parent().is_some_and(|parent| fs::canonicalize(&project.state).is_ok_and(|state| state == parent));
+    let objects = if in_clone { git::git_folder(&project.root).map(|(_, common)| common.join("objects")) } else { None };
+    let tree = tree_with(&top, &index, &new, objects.as_deref()).unwrap_or_default();
     let _ = fs::remove_file(&index);
     tree
 }
 
 /// None when git cannot save the files (a sandbox keeps .git read-only): the index would still have the old content.
-fn tree_with(top: &Path, index: &Path, new: &[&[u8]]) -> Option<String> {
+fn tree_with(top: &Path, index: &Path, new: &[&[u8]], objects: Option<&Path>) -> Option<String> {
     let quiet = |args: &[&str]| {
         let mut command = git::command(top, args);
         command.env("GIT_INDEX_FILE", index).stderr(Stdio::null());
+        if let Some(objects) = objects {
+            command.env("GIT_OBJECT_DIRECTORY", objects).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", top.join(".git/objects"));
+        }
         command
     };
     if !quiet(&["add", "-u"]).stdin(Stdio::null()).status().ok()?.success() {
@@ -108,7 +114,8 @@ fn tree_with(top: &Path, index: &Path, new: &[&[u8]]) -> Option<String> {
 pub fn loose(project: &Project, folder: &Path) -> Vec<OsString> {
     let Some(top) = top_of(folder) else { return Vec::new() };
     let patterns = patterns(project);
-    let mut list = listed(&top, &["--no-optional-locks", "diff", "--name-only", "--no-renames", "--ignore-submodules=untracked", "-z", "HEAD"]);
+    let modules = if crate::git::in_desk(&top) { "--ignore-submodules=dirty" } else { "--ignore-submodules=untracked" };
+    let mut list = listed(&top, &["--no-optional-locks", "diff", "--name-only", "--no-renames", modules, "-z", "HEAD"]);
     list.extend(listed(&top, &["ls-files", "-z", "--others", "--exclude-standard"]));
     let mine = names(&list).filter(|file| in_paths(file, &patterns));
     mine.map(|file| OsString::from_vec(file.iter().map(|&b| if b == b'\n' { b'?' } else { b }).collect())).collect()

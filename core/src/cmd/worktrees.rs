@@ -1,9 +1,11 @@
 //! The folders that lbo keeps for a project: `wt`, `set-aside`, `clean` and `try`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
@@ -11,7 +13,10 @@ use serde_json::Value;
 use crate::context::{Ctx, glob};
 use crate::landing::{Repo, array, branch_in, field, name_of, shown};
 use crate::out::Out;
-use crate::{Failure, as_typed, git, process};
+use crate::{Failure, as_typed, git, one_worktree, process};
+
+/// The disposable checkouts of lbo, `build-<kind>.XXXXXX`.
+pub const KINDS: [&str; 5] = ["batch", "verify", "red", "before", "examples"];
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -36,6 +41,55 @@ fn unchanged(folder: &Path) -> bool {
     status.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_or(true, |answer| answer.stdout.is_empty())
 }
 
+/// What is changed, new or ignored in this checkout, with the size and the time of each file; None when git cannot tell.
+fn loose_files(folder: &Path) -> Option<String> {
+    let mut text = String::new();
+    for args in [&["diff", "--name-only", "--no-renames", "-z", "HEAD"][..], &["ls-files", "-z", "--others"]] {
+        let mut list = git::command(folder, &["--no-optional-locks"]);
+        let answer = list.args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|answer| answer.status.success())?;
+        for file in answer.stdout.split(|byte| *byte == 0).filter(|file| !file.is_empty()) {
+            let about = fs::symlink_metadata(folder.join(OsStr::from_bytes(file))).ok().map(|about| (about.len(), about.modified().ok()));
+            text.push_str(&format!("{} {about:?}\n", String::from_utf8_lossy(file)));
+        }
+    }
+    Some(text)
+}
+
+fn left_file(state: &Path, folder: &Path) -> PathBuf {
+    state.join("logs").join(format!("left.{}", name_of(folder)))
+}
+
+/// Called after each check in a disposable checkout: what is there now is the check's, and what is different later is not.
+pub fn note_left(state: &Path, folder: &Path) {
+    let parent = fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
+    let Some(first) = folder.strip_prefix(&parent).ok().and_then(|inside| inside.components().next()) else { return };
+    let top = parent.join(first);
+    if ["build-batch.", "build-verify."].iter().any(|kind| name_of(&top).starts_with(kind)) || name_of(&top) == "full" {
+        let _ = fs::write(left_file(state, &top), loose_files(&top).unwrap_or_default());
+    }
+}
+
+/// Did somebody change something here since the last check? When git cannot tell, that counts as yes.
+fn has_edits(repo: &Repo, folder: &Path) -> bool {
+    if has_own_commits(repo, folder) {
+        return true;
+    }
+    let left = fs::read_to_string(left_file(&repo.state, folder)).unwrap_or_default();
+    loose_files(folder).is_none_or(|now| now != left && !now.is_empty())
+}
+
+/// Commits made in a clone are in its own folder alone, and would go with it.
+fn has_own_commits(repo: &Repo, folder: &Path) -> bool {
+    if !one_worktree::is_clone(folder) {
+        return false;
+    }
+    let listed = [&["rev-parse", "HEAD"][..], &["for-each-ref", "--format=%(objectname)"], &["log", "-g", "--format=%H", "HEAD"]].map(|args| git::read(folder, args).unwrap_or_default());
+    let mut commits: Vec<&str> = listed.iter().flat_map(|text| text.lines()).collect();
+    commits.sort_unstable();
+    commits.dedup();
+    commits.iter().any(|commit| repo.rev(&format!("{commit}^{{object}}")).is_none())
+}
+
 /// `lbo wt <task|_int>`: the worktree of a task, made when it is not there.
 pub fn wt(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure> {
     let Some(id) = args.first().filter(|id| !id.is_empty()) else { return die("usage: lbo.sh wt <task|_int>") };
@@ -56,6 +110,16 @@ pub fn wt(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failure
             base = "HEAD";
         }
         shown(repo.git(&["branch", &int, base]).stdout(Stdio::null()))?;
+        repo.trace_made()?;
+    }
+    if one_worktree::is_on() {
+        // the one that this session started in, for every task
+        let mut said = Out::collect();
+        let done = repo.int_on(&int, &mut said);
+        let _ = std::io::stderr().write_all(said.take().as_bytes());
+        done?;
+        out.say(repo.int_folder().display().to_string());
+        return Ok(ExitCode::SUCCESS);
     }
     let branch = repo.branch_of(id);
     if !repo.ok(&["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]) {
@@ -114,15 +178,15 @@ pub fn set_aside(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, 
         n += 1;
     }
     let old = format!("lbo-old/{fid}/{n}/{worktree}");
-    if shown(&mut repo.git(&["branch", "-m", &branch, &old])).is_err() {
+    if repo.rename_branch(&branch, &old).is_err() {
         return die(format!("git could not rename {branch} to {old}"));
     }
     out.say(format!("kept: {old}; {fid} lands without it"));
     Ok(ExitCode::SUCCESS)
 }
 
-/// The disposable checkouts that a failed `batch` or `verify` (`which`) kept. One with commits that no branch has moves
-/// to kept/.
+/// The disposable checkouts that a failed `batch` or `verify` (`which`) kept. One with edits, or with commits that no branch
+/// has, moves to kept/.
 pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
     let prefix = format!("build-{which}.");
     for folder in glob(&repo.state).into_iter().filter(|folder| name_of(folder).starts_with(&prefix) && folder.is_dir()) {
@@ -130,19 +194,27 @@ pub fn leftovers(repo: &Repo, which: &str, out: &mut Out) {
             let _ = fs::remove_dir(&folder);
             continue;
         }
+        let is_clone = one_worktree::is_clone(&folder);
+        if is_clone && git::pinned().is_some() || !is_clone && one_worktree::is_on() {
+            continue; // a clone is the sessions', a worktree the driver's or the person's
+        }
+        let _quiet = is_clone.then(git::quiet);
         let head = git::read(&folder, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let saved = !repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty();
+        let saved = matches!(which, "red" | "before" | "examples")
+            || (!repo.read(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).unwrap_or_default().is_empty() && !has_edits(repo, &folder));
         let path = folder.to_string_lossy();
         let done = if saved {
-            let removed = shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok();
+            let removed = if is_clone { fs::remove_dir_all(&folder).is_ok() } else { shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() };
             if removed {
                 out.say(format!("removed the old checkout {path}"));
             }
             removed
         } else {
-            repo.set_aside(&folder, out)
+            repo.set_aside_with(&folder, true, out)
         };
-        if !done {
+        if done {
+            let _ = fs::remove_file(left_file(&repo.state, &folder));
+        } else {
             eprintln!("cannot remove the old checkout {path}");
         }
     }
@@ -162,8 +234,11 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let mut any = false;
     for folder in repo.worktrees().into_iter().filter(|folder| folder.is_dir()) {
         any = true;
+        if one_worktree::is_on() && repo.is_at_rest(&folder) {
+            continue;
+        }
         if repo.put_away(&folder) {
-            out.say(format!("removed {}", folder.display()));
+            out.say(format!("{} {}", if one_worktree::is_on() { "emptied" } else { "removed" }, folder.display()));
         } else if !repo.set_aside(&folder, out) {
             return die(format!("could not preserve {}; inspect it before cleaning", folder.display()));
         }
@@ -171,24 +246,34 @@ pub fn clean(ctx: &Ctx, _args: &[String], out: &mut Out) -> Result<ExitCode, Fai
     let full = repo.state.join("full");
     if full.is_dir() && !array(&repo.board(), "steps").iter().any(full_step) {
         let path = full.to_string_lossy();
-        if shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() {
+        let is_clone = one_worktree::is_clone(&full);
+        let _quiet = is_clone.then(git::quiet);
+        if !is_clone && one_worktree::is_on() {
+            out.say(format!("not removed: {path} (a worktree, and this session cannot remove one)"));
+        } else if has_edits(&repo, &full) {
+            if !repo.set_aside_with(&full, true, out) {
+                return die(format!("could not preserve {path}; inspect it before cleaning"));
+            }
+        } else if if is_clone { fs::remove_dir_all(&full).is_ok() } else { shown(&mut repo.git(&["worktree", "remove", "--force", &path])).is_ok() } {
             out.say(format!("removed {path}"));
         }
     }
     // else a batch or a verification may be working there
     let holder = fs::read_link(repo.state.join("controller/.lock")).map(|link| link.to_string_lossy().into_owned()).unwrap_or_default();
     if holder.is_empty() || process::is_gone(&holder) {
-        leftovers(&repo, "batch", out);
-        leftovers(&repo, "verify", out);
+        for kind in KINDS {
+            leftovers(&repo, kind, out);
+        }
     }
     let _ = fs::remove_dir_all(repo.state.join("graph-int"));
-    shown(&mut repo.git(&["worktree", "prune"]))?;
+    repo.prune()?;
     if !any {
         out.say("no worktree of this project to remove");
     }
     for folder in glob(&repo.state.join("kept")).into_iter().filter(|folder| folder.is_dir()) {
         let path = folder.display();
-        out.say(format!("not removed: {path} (work that is saved nowhere else; git worktree remove --force '{path}' deletes it)"));
+        let way = if folder.join(".git").is_file() { "git worktree remove --force" } else { "rm -rf" };
+        out.say(format!("not removed: {path} (work that is saved nowhere else; {way} '{path}' deletes it)"));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -200,6 +285,11 @@ pub fn try_version(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode
     let repo = repo(ctx)?;
     let folder = repo.state.join("try");
     let path = folder.to_string_lossy().into_owned();
+    let is_clone = one_worktree::is_clone(&folder);
+    let _quiet = is_clone.then(git::quiet);
+    if folder.is_dir() && !is_clone && one_worktree::is_on() {
+        return die(format!("{path} is a worktree that this session cannot change; the person closes it: lbo.sh try --done"));
+    }
     let changed = || format!("{path} has changes to tracked files; save or undo them first");
     if id == "--done" {
         if !folder.is_dir() {
@@ -208,7 +298,14 @@ pub fn try_version(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode
         if !unchanged(&folder) {
             return die(changed());
         }
-        shown(&mut repo.git(&["worktree", "remove", "--force", &path]))?;
+        if has_own_commits(&repo, &folder) {
+            return if repo.set_aside_with(&folder, true, out) { Ok(ExitCode::SUCCESS) } else { die(format!("could not preserve the commits in {path}")) };
+        }
+        if is_clone {
+            fs::remove_dir_all(&folder).map_err(|e| Failure::new(1, format!("cannot remove {path}: {e}")))?;
+        } else {
+            shown(&mut repo.git(&["worktree", "remove", "--force", &path]))?;
+        }
         out.say(format!("removed {path}"));
         return Ok(ExitCode::SUCCESS);
     }
@@ -232,6 +329,8 @@ pub fn try_version(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode
             return die(changed());
         }
         shown(&mut git::command(&folder, &["checkout", "-q", "--detach", &commit]))?;
+    } else if one_worktree::is_on() {
+        repo.clone_at(&folder, &commit)?;
     } else {
         shown(&mut repo.git(&["worktree", "prune"]))?;
         shown(to_stderr(&mut repo.git(&["worktree", "add", "-q", "--detach", &path, &commit])))?;

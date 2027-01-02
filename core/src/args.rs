@@ -36,6 +36,10 @@ impl Args {
         Ok(Args { options, words: given.collect() })
     }
 
+    pub fn set(&mut self, name: &str, value: String) {
+        self.options.insert(name.to_string(), value);
+    }
+
     /// An option that is empty counts as not given: the shell passes what it found.
     pub fn option(&self, name: &str) -> Option<&str> {
         self.options.get(name).map(String::as_str).filter(|value| !value.is_empty())

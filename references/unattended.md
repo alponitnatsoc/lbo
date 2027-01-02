@@ -1,6 +1,6 @@
 # Unattended runs (`loop.autonomy` is `decide`)
 
-Read this when the prompt says `mode=auto` and `loop.autonomy` is `decide` (`loop.sh --unattended` sets it).
+This applies when the prompt says `mode=auto` and `loop.autonomy` is `decide` (`loop.sh --unattended` sets it, and gives it to each session).
 In an interactive session ask the person, whatever `loop.autonomy` says. The person is away and
 you own the run: you settle what you can with the project's goals in mind, a hard limit parks
 the requirement, each landed requirement leaves a checkpoint, and the run goes on until nothing
@@ -26,9 +26,8 @@ What the person has answered stands: you and the Decider can only ask again (`AS
 2. **The Decider** takes a choice whose evidence is large or whose effect outlasts this
    requirement: the draft of a bug and its placement, a test proposal, a product defect, a `NEEDS_UPDATE`
    item. Write `findings/ask-<id>.md` (20 lines or fewer: the question first, the options one
-   line each with the default first, the evidence paths), then `lbo.sh brief <id> decider`,
-   `lbo.sh start <id> decider`, dispatch, `lbo.sh finish <id> decider DONE`, which logs it. Act
-   on its `Decision:` line. One question per decision point: all of a test proposal's entries go
+   line each with the default first, the evidence paths), then `lbo.sh ask <id>`. `lbo-loop` starts the Decider itself and
+   records the answer, which the command prints: wait for it, it can take minutes. Act on its `Decision:` line. One question per decision point: all of a test proposal's entries go
    in one question.
 3. **The person** gets only what is needed to do the work and is theirs to say: what no one can know from the goals, the map, the code or
    measurements (taste, business, money, law, outside accounts); work that could damage something delicate (data that cannot be
@@ -39,8 +38,33 @@ What the person has answered stands: you and the Decider can only ask again (`AS
    `<id>-accept` they approved can be accepted, a parked item goes back with `lbo.sh backlog requeue`.
 
 Use ids that say where the decision belongs: `<requirement>-<point>`, such as `R20-accept`,
-`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, `R18-files` and `R18-checks` when `land` names them. `lbo.sh decisions` shows the person the questions waiting for them
+`R18-tests`, `R18-T2-retry`. Always use `R18-testdiff` for changed tests, and `R18-files` and `R18-review` when `land` names them: for changed tests and review findings only the Decider's own answer counts, never yours. `lbo.sh decisions` shows the person the questions waiting for them
 first, then each requirement's decisions with its checkpoint and how to undo it.
+
+**Critical approvals.** A yes to `-testdiff`, `-files` or `-review` can be critical (lbo decides it: a risk of the
+requirement, lost data, access, money, private data). `lbo.sh ask` then also puts it to a top model, of the other provider when it can
+work, before it answers. When that model does not agree, fix what it names, or ask once more with evidence against it in the question
+file. After a second no the safer option holds: undo that part, or park. At `land` the
+risk is worked out again on the commit that would land: a yes that has become critical, or whose second look saw other risky code, is looked at once more
+before it lands. So ask for a yes when the code it is about is done. An approval that the requirement keeps for the person is an
+`ASK:` from the start.
+
+**Examples first.** For `kind: behavior` the first task of a requirement writes only tests: one for each acceptance line that a command can
+test, with exactly the example in that line. Then, before any product code, `lbo.sh examples '{"1": "<command that runs only the test of line 1>", ...}'`
+has `lbo-loop` run each on the code from before; without an argument it takes each line's own check. `start` refuses a task that writes more than tests until then. When all pass, the
+requirement already works: `lbo-loop` parks it with the proof, and you go on with other work. When some pass, build only what the others need.
+At the landing a second model is asked whether the test that failed on the old code is about what the person asked for. If not, the requirement
+is parked. So never add behavior, or a case nobody named, to get a test that fails.
+
+**What counts.** `lbo-loop` keeps its own records where a session cannot write, and goes only by those. It asks the Decider and the
+reviewers (`lbo.sh ask <id> security`, `performance` or `architect`), and at `land` it runs the deciding checks itself, in a sandbox
+without network, credentials or env files, on the exact commit that would land. Then it lands that commit. So `land` can take as long as
+the checks: wait for it. Never write an answer, a verdict or a check record by hand, and never merge into, commit to or reset the
+person's branch: the loop stops when that branch moves without it.
+
+**Checks outside the sandbox.** The person can approve exact commands that `lbo-loop` runs outside the sandbox (`lbo.sh approved-checks` lists them; only
+they change it). Do not park a requirement because such a check fails in your own sandbox: `verify` leaves it to `lbo-loop`, which runs it at `land` and
+gives you its result. List the command exactly as approved. It may not commit or stage anything in its checkout.
 
 | Decision point | What the Decider may approve |
 |---|---|
@@ -49,7 +73,11 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 | `testdiff` lines, or `TEST CHANGED` in a reply | Lines that match an approved `TESTS` entry, or a reason that does not loosen what the test checks |
 | Files outside the allowed paths (`<id>-files`) | Files that the requirement text, an approved `TESTS` entry or a finding needs |
 | A `DONE` task that is not merged | Leaving it out, when no acceptance criterion needs its work or it is there in another form |
-| A check that never passed (`<id>-checks`) | Only when every test that fails in it is known to have failed before this requirement |
+| No check fails without the change (`<id>-red`) | Nothing. When the examples of the request pass on the old code, it already works: park it, and never widen the request to get a failing test. When something that was asked for did not work and no listed check tests it, list the test of exactly that |
+| The proof is not about the request (`<id>-fits`) | Nothing: `lbo-loop` asks a second model at the landing. Take out what nobody asked for |
+| The change loses data without a data check, or deploys, publishes or pushes (`<id>-risk`) | Nothing: add the data check, or park |
+| A review finding (`<id>-review`) | Leaving it, when the finding has no path to harm in this change |
+| A failed check (`<id>-checks`) | Nothing: no model approves a failed check. Fix it or park |
 | A cause found in the product | A fix task now, or a request for later |
 | An item marked `NEEDS_UPDATE` | Revising it through `add` under the same rule as a draft, or leaving it for the person |
 
@@ -71,7 +99,7 @@ work at all, does the run still halt.
 
 ## Closing a requirement
 
-Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
+An item without a `kind` counts as `behavior`. Landing is `ff` or `squash` (`loop.sh` refuses `--unattended` otherwise). `lbo.sh land` tags the
 result `lbo/<id>` and records the checkpoint in the backlog. At `CLOSED`, `lbo.sh close` keeps the
 loop running while an item can still start, a request waits for `add` (one with an open question does not count) or a deferred
 check has not run; otherwise it sets `DONE` and notes what is parked, partial or failed. An acceptance line that only the person can confirm
@@ -100,7 +128,8 @@ counts them.
 
 `lbo.sh report` lists the finished requirements with their checkpoints, the parked ones with
 their reasons, how many decisions were taken, stopped at a hard limit, or wait for them, and the
-skill proposals waiting. `lbo.sh decisions` gives each decision in plain words: the question,
+skill proposals waiting. `lbo.sh review` asks them about each decision taken in their name, the riskiest first; nothing is published while a
+critical one is not confirmed, and only they confirm. `lbo.sh decisions` gives each decision in plain words: the question,
 what was chosen, why, and where the detail is. What was approved in their name is marked as such, and checks that were
 deferred and have not passed are listed first. The person answers a waiting question with
 `lbo.sh decide --by person <id> ...`; then `lbo.sh backlog requeue <item>` lets its

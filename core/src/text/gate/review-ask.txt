@@ -1,0 +1,3 @@
+  do, one step per reviewer ({reviewers}): lbo.sh ask {fid} <reviewer>   (conformance: lbo.sh ask {fid} architect)
+      lbo-loop starts the reviewer itself and records the verdict; accepted findings become tasks, not fix rounds
+      lbo.sh gate next refuses until each review passed on the content that is there

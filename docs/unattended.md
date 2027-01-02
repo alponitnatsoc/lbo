@@ -126,6 +126,76 @@ lbo-loop claude 200 --unattended
 It needs a project map with objectives, and `squash` or `ff` landing:
 `lbo backlog project '{"land": "squash"}'`. Try it on two small requirements first and read `decisions.jsonl`.
 
+## What counts as proof
+
+A session writes its own records: it has to, to work. So in an unattended loop those records prove nothing. `lbo-loop` keeps a second set in
+`<LBO_HOME>-driver/<project>` (normally `~/.agent-orchestrator-driver`), with its own clone, backlog, decisions and check results. The sandboxes of
+Claude and Codex let no session write there.
+
+- **Answers.** A session asks with `lbo ask`. `lbo-loop` starts the Decider, the reviewers and the second look itself, in sessions that can only
+  read, and records what they print.
+- **Landings.** At `lbo land` the session waits. `lbo-loop` runs the deciding checks itself, on the old code and on the exact commit that would land,
+  and lands that commit. The project's git hooks do not run at such a landing.
+- **How much is at stake, again at the landing.** The Decider may say yes while little is at stake, and risky code can change after that. So before a
+  landing `lbo-loop` works the risk out again, on the exact commit that would land. A yes that is critical now gets its second look at that commit
+  first. A second look counts for what it saw: when risky code changed after it, or a test that it saw, it is asked again. Other code, texts and new test
+  files don't matter, unless the requirement itself says it has a risk: then all its code counts as risky. When no second model answers, the
+  requirement is parked and the reason says how to approve it yourself. Your own yes needs no second look.
+- **Your branch.** When the project's branch moves and `lbo-loop` did not move it, the loop stops, says from where to where, and undoes nothing. That
+  is also so for a commit of your own: make those when the loop is done.
+- **Your request.** The text, acceptance lines and checks of each requirement count as they were when the loop started.
+
+**A request that already works** is not built. For a change of behavior, a session first writes the acceptance examples as tests, and `lbo-loop` runs
+them on the code as it is (`lbo examples`). When all pass, the requirement is parked as "already works", with the proof. When only some pass, work goes
+on and `lbo report` names those. Before such a requirement lands, `lbo-loop` asks a second model one question: does the test that failed on the old
+code show something you asked for? It sees only your request, its acceptance lines and that test with its result. It is Sonnet or gpt-6.2-sol at
+medium effort, of the other provider when that one works. When something was added that you did not ask for, the requirement is parked and you
+are told what. When no model answers, it does not land.
+
+**The checks run in a sandbox**, because an agent wrote what they run: no network, none of your credentials or env files, and no writing to the
+project, lbo's records or git's data. They get a clean checkout of the commit in a temporary folder, and a few variables such as `PATH`, `HOME` and
+`LANG`. On macOS that is `sandbox-exec`, on Linux [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt-get install bubblewrap`).
+Each run of a check gets a checkout of its own, so nothing that one leaves behind, a file or a process, can make the next one pass. A check that
+needs what an earlier one built has to build it itself.
+
+**On macOS a check can still read the environment variables of your other running programs.** `sandbox-exec` does not hide them. A check has no network,
+but the end of its output goes back to the session. So start `lbo-loop` while no program of yours has a secret in its environment that you would not
+show to the session. A `.env` file that is committed to git can be read there too, from git's data.
+
+**What you do while the loop runs counts at once** when you do it with lbo in a terminal of your own: an answer, a request, a requirement taken up again,
+added or rolled back. What a session writes into the backlog, the goals or the requests by itself is put back after it.
+`lbo-loop` tries it before it starts; when it does not work, `--unattended` refuses to start and says why.
+
+A check that needs something which is not in git, such as `node_modules`, or the network, a simulator or a program in the background, does not pass
+there. Such a requirement does not land in an unattended loop: it is parked, and you land it with `lbo land` in a session with you, or you approve its
+check to run outside the sandbox.
+
+### Checks outside the sandbox
+
+Tests that start a browser, a simulator or a sandbox of their own can't work in this one. You can approve such a command, per project, in a terminal of
+your own. The list is empty until you do:
+
+```bash
+lbo approved-checks add "npm run test:e2e"
+```
+
+**It can then run code that an agent wrote, with access to your files and the internet.** You approve the command, not what it runs: an agent can change
+the tests behind it. So approve few, and only in a project where you would run an agent's tests yourself without reading them first.
+
+- **Only the whole command, exactly as you approved it.** With anything before or after it, it stays in the sandbox, like all other commands.
+- **Only you change the list.** It counts as it is in `lbo-loop`'s own records, and what you change while the loop runs counts at once. What a session
+  writes in its copy of the list is undone and reported. When you take a command off, its earlier passes outside the sandbox don't count any more.
+- **All else stays:** a clean checkout for each run, the short list of variables, a temporary folder of its own, the time limit, old and new code
+  compared, and `lbo-loop` lands it. `node_modules` is not in the checkout, so the command has to install what it needs.
+- **A session does not have to pass it.** Its own sandbox would stop it too. `lbo-loop` runs it at the landing, and the session gets its result.
+- **You see it.** The loop lists these commands when it starts and when you change them. At its end, and in `lbo report`, it names the landings that
+  relied on one.
+- **After each such check** `lbo-loop` looks whether its records and its clone, the lbo that runs, or your branch changed. If so, it stops, lands
+  nothing and says what changed. Such a check may therefore not commit or stage anything in its checkout. Don't update lbo while the loop runs.
+
+This finds a change; it does not prevent one. A program that such a check leaves running on purpose can still do something after that look, and
+nothing looks at your other files.
+
 ## Permissions
 
 ### Claude Code
@@ -136,6 +206,11 @@ first. Rules match a path as typed, and agents call lbo by the path of its scrip
 through `lbo commit`, which can also make a file executable, so none of these needs a rule of its own. `lbo-loop` looks for both
 rules before it starts and prints the exact lines to add. Claude Code loop sessions cannot edit
 the skill's own folder, even when your settings allow the directory it is in.
+
+A Claude Code loop session loads your own settings, not the repository's (`.claude/settings.json`, `.claude/settings.local.json`):
+those could start a program through a hook, or allow commands, without you seeing it. So both rules belong in your own settings.
+Claude Code then does not load the repository's `CLAUDE.md`, skills and agents either. Sessions and briefs name the instruction
+files to read; a skill or agent that the work needs must be in your own `~/.claude`.
 
 A check that uses a variable, such as `$UDID`, needs it in the environment: set it (`export UDID=...`) before you start the
 loop. `lbo exec` runs nothing when it is not set, and the requirement is parked.
@@ -150,4 +225,33 @@ unattended run on work you do not trust, look at both.
 
 Commands that the sandbox blocks for other reasons still fail there, for example Xcode builds and simulators; a requirement
 that needs one is parked.
-`LBO_CODEX_FLAGS` replaces the default `--sandbox workspace-write`.
+
+A Codex loop session has a permission profile of its own: it writes in its checkout, the git folder and lbo's state, has no
+network, and its commands cannot read where programs keep what they sign in with (`~/.ssh`, `~/.aws`, `~/.config/gh`,
+`~/.netrc`, keychains and the like). Your own `sandbox_mode` and `sandbox_workspace_write` do not count there. A commit that is
+signed with a key in `~/.ssh` cannot be made in such a session. `~/.npmrc` can still be read, since npm reads it for every command.
+Variables whose name has `KEY`, `SECRET` or `TOKEN` in it do not reach its commands either.
+`LBO_CODEX_FLAGS` replaces the profile. With `--sandbox` in it, Codex uses its older sandbox, where credentials can be read.
+The project's env files (`.env`, `.env.local`, `.env.production` and the like, found by name when the loop starts) are denied too;
+examples such as `.env.example` are not.
+
+A Claude loop session is started with settings of its own (`--settings`): its tools can't read the same credential files or the
+project's env files, and Claude Code's sandbox is on, so no command or script it runs can read them either. A command can't leave the
+sandbox, and the session doesn't start when the sandbox can't. It writes in its folder, the project (to land), lbo's state, the git folder and a
+temporary folder, and has no network. It can't write git hooks, git settings, or the files in the project that start programs later, such as
+`.claude/settings.json` and `.vscode`. The deny rules of the repository's own `.claude/settings.json` still apply; its hooks, allow rules and other
+settings still don't load.
+
+**One worktree for a Claude session.** The sandbox lets a session commit only in the worktree it starts in, and make, move or remove none.
+Before each Claude session `lbo-loop` makes or repairs the integration worktree (`wt/_int` in the project's state folder) and starts the
+session there. Tasks run one at a time in it, agents too. Work that an earlier session had in other worktrees comes along; when it conflicts,
+it stays on a branch under `lbo-old/` and the task's brief says so. Files that are saved nowhere else go to a branch under `lbo-old/kept/`.
+Checks on other code (`verify` on the old code, `batch`, `try`) run in clones in the state folder. Codex sessions and sessions with you keep
+one worktree per task.
+
+Git that `lbo-loop` itself runs on what a session could write starts no hooks and no programs named in the repository's own git settings.
+
+**Known limits of a Claude loop.** It doesn't start in a repository without a commit, in a linked worktree, or when the repository's own git
+settings name a filter program (move that one to your global git settings). Git can't work with a file that is in git and that the
+session may not read, such as a committed `.env`, so its checks on other code fail. `.env.example` next to a `.env` can be read by a command, not
+by the Read tool. On Linux the sandbox needs its own packages, or the session doesn't start.

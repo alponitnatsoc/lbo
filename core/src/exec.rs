@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, RandomState};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -15,11 +15,16 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::check_lines::is_only_described;
+use crate::cmd::worktrees::{KINDS, note_left};
 use crate::context::{Ctx, Project, cksum, make_folder, plain_name};
+use crate::landing::Repo;
 use crate::model::{self, text};
 use crate::out::Out;
+use crate::rules::in_session;
+use crate::secrets::{has_one, hide_in};
 use crate::time::Seconds;
-use crate::{Failure, content, git, process, sys, unset};
+use crate::{Failure, check_sandbox, content, git, outside, process, sys, unset};
 
 pub struct Request<'a> {
     /// Where the caller stands. The check runs here, or in the worktree that has the requirement's change.
@@ -31,6 +36,8 @@ pub struct Request<'a> {
     pub quiet: Option<i64>,
     pub name: &'a str,
     pub command: &'a str,
+    /// Why it runs, when not to prove the content: such a run is no evidence for landing.
+    pub purpose: Option<&'a str>,
 }
 
 /// logs/<name>.log.run
@@ -68,6 +75,11 @@ struct Run<'a> {
     log: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     made: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<&'a str>,
+    /// It ran outside the sandbox for checks, as the person approved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    outside: bool,
 }
 
 fn now() -> i64 {
@@ -123,7 +135,7 @@ pub fn folder_for(ctx: &Ctx, project: &Project, requirement: &str, from: &Path) 
     let inside = format!("{}/", here.display());
     if here.starts_with(&worktrees)
         || here.starts_with(parent.join("full"))
-        || ["build-batch.", "build-verify."].iter().any(|kind| inside.starts_with(&format!("{}/{kind}", parent.display())))
+        || KINDS.iter().any(|kind| inside.starts_with(&format!("{}/build-{kind}.", parent.display())))
     {
         return Ok(None); // full: what has landed, for the full run of a batch
     }
@@ -178,9 +190,16 @@ fn bash() -> std::process::Command {
 /// The names the command expands that nothing sets (`unset_in`).
 fn unset_names(command: &str, folder: &Path) -> Vec<String> {
     let mut names = unset::expanded(command);
+    let shell = || {
+        let mut shell = bash();
+        if let Some(desk) = check_sandbox::on() {
+            check_sandbox::environment(&mut shell, &desk);
+        }
+        shell
+    };
     names.retain(|name| {
         !unset::set_by_the_shell(name)
-            && !bash().args(["-c", "[ -n \"${!1+x}\" ]", "_", name]).current_dir(folder).status().is_ok_and(|s| s.success())
+            && !shell().args(["-c", "[ -n \"${!1+x}\" ]", "_", name]).current_dir(folder).status().is_ok_and(|s| s.success())
     });
     names
 }
@@ -272,11 +291,28 @@ fn append(file: &Path, bytes: &[u8]) -> Result<(), Failure> {
 /// Runs the check `request.times` times and returns the exit code of the last run: 0 when all passed, 124 past a limit,
 /// 143 when lbo was told to stop. What `lbo exec` prints goes to `out`. Refusals come back as a `Failure`.
 pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
+    if has_one(request.command) {
+        return Err(Failure::new(1, "no check was run: the command has something like a key, a token or a password in it, and lbo saves every command. Put it into the environment, and name only the variable in the command ($NAME)".to_string()));
+    }
+    if is_only_described(request.command) {
+        return Err(Failure::new(1, format!(
+            "no check was run: this describes a diffcheck, and a shell would act on characters in it: {}. Landing compares the changed files itself, so such a line is \
+             not needed. Describe it as \"diffcheck <id>: <text>\", or list the command: lbo.sh backlog set <id> '{{\"checks\": [...]}}'",
+            request.command
+        )));
+    }
     let config = ctx.config()?;
     let project = ctx.project()?;
     let state = &project.state;
     let board: Value = model::read(&project.board())?;
     let requirement = board.pointer("/feature/id").and_then(Value::as_str).unwrap_or_default();
+    if let Some(refused) = Repo::new(ctx, &project)?.refused_release(request.command) {
+        return Err(Failure::new(1, refused));
+    }
+    // A person who types it in a terminal has decided it.
+    if (in_session() || !std::io::stdout().is_terminal()) && let Some(refused) = Repo::new(ctx, &project)?.refused_command(request.command, in_session()) {
+        return Err(Failure::new(1, refused));
+    }
     let mut name = plain_name(request.name.as_bytes());
     if !requirement.is_empty()
         && let Some(short) = name.strip_prefix(&format!("{requirement}-"))
@@ -350,6 +386,9 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     if command.contains("$(mktemp") || command.contains("`mktemp") {
         out.say("note: this command makes a new temporary folder on every run; if it is a build folder (-derivedDataPath, a target dir), every run is a full build. Reuse one folder per worktree.");
     }
+    if outside::left_to_driver(state, command) {
+        out.say("note: the person approved this check to run outside the sandbox, so lbo-loop runs it itself at the landing. Here your own sandbox can stop it: a failure for that reason says nothing about the change");
+    }
     let random = |n: u32| RandomState::new().hash_one(n) % 32768;
     let invocation = format!("{}-{}-{}", std::process::id(), random(1), random(2));
 
@@ -376,7 +415,19 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
 
         let opened = File::create(&log).and_then(|out| Ok((out.try_clone()?, out)));
         let (errors, output) = opened.map_err(|e| write_failure(&log, &e))?;
-        let mut shell = bash();
+        let boxed = match check_sandbox::on() {
+            Some(desk) => Some((check_sandbox::Temp::new(&desk)?, desk)),
+            None => None,
+        };
+        let is_outside = boxed.as_ref().is_some_and(|(_, desk)| outside::has(desk, command));
+        let watched = match &boxed {
+            Some((_, desk)) if is_outside => Some(outside::Watched::begin(ctx, desk, &folder, &[&log, &record])?),
+            _ => None,
+        };
+        let mut shell = match &boxed {
+            Some((temp, desk)) => check_sandbox::bash(desk, &folder, &temp.0, is_outside)?,
+            None => bash(),
+        };
         shell.args(["-e", "-o", "pipefail", "-c", command]).current_dir(&folder);
         shell.stdin(Stdio::null()).stdout(output).stderr(errors).process_group(0);
         if moved {
@@ -406,14 +457,32 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
                     let _ = child.wait();
                     return Err(write_failure(&record, &e));
                 }
-                watch(&mut child, group, &log, start, &limits)
+                let end = watch(&mut child, group, &log, start, &limits);
+                if boxed.is_some() {
+                    let _ = sys::kill_group(group, sys::SIGKILL); // what it left running has no say in what comes next
+                }
+                end
             }
             Err(e) => {
                 append(&log, format!("bash: {e}\n").as_bytes())?;
                 End::Exited(126)
             }
         };
+        let changed = watched.as_ref().and_then(outside::Watched::changed);
+        drop(watched);
         let secs = now() - start;
+        if let Some((temp, _)) = &boxed {
+            // its name is another one in each run, and what two runs say is compared
+            let text = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).replace(&*temp.0.to_string_lossy(), "$TMPDIR");
+            fs::write(&log, text).map_err(|e| write_failure(&log, &e))?;
+        }
+        drop(boxed);
+        hide_in(&log);
+        if let Some(changed) = changed {
+            let _ = fs::remove_file(&record);
+            return Err(Failure::new(outside::CHANGED, format!("{}{changed}\n  the check: {command}", outside::SAID)));
+        }
+        note_left(state, &here_path);
         why = None;
         rc = match end {
             End::Exited(code) => code,
@@ -447,11 +516,13 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
             unsaved: unsaved.lines().take(20).collect(),
             log: &log_text,
             made: made.map(|file| file.to_string_lossy().into_owned()).collect(),
+            purpose: request.purpose,
+            outside: is_outside,
         })
         .unwrap_or_default();
         line.push('\n');
         append(&runs, line.as_bytes())?;
-        if rc == 0 {
+        if rc == 0 && request.purpose.is_none() {
             remember(&history, &key, secs)?;
         }
         out.say(format!("RUN {i}/{} EXIT {rc}  {}  log: {log_text}", request.times, Seconds(secs as f64).as_clock()));
@@ -471,7 +542,8 @@ pub fn run(ctx: &Ctx, request: &Request, out: &mut Out) -> Result<u8, Failure> {
     if out.broken() {
         return Ok(141); // the reader left, as SIGPIPE ended the shell
     }
-    Ok(u8::try_from(rc).unwrap_or(1))
+    // The check's own code must not say what only lbo says.
+    Ok(u8::try_from(rc).ok().filter(|rc| *rc != outside::CHANGED || check_sandbox::on().is_none()).unwrap_or(1))
 }
 
 /// Keeps how long the last passing run of this command took.

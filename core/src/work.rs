@@ -16,6 +16,7 @@ use crate::paths;
 use crate::quota::{self, Quota};
 use crate::store::{Change, Store};
 use crate::time::{Minutes, Seconds};
+use crate::trust::{keep_review, review_of, verdict};
 
 /// The board and the ledger of its runtime, which change together.
 struct Books {
@@ -64,6 +65,7 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         // Naming the role a task row has anyway means the task.
         Some(role) if books.board.task(id).is_none_or(|task| task.role() != role) => {
             start_step(folders, &mut books, id, role, args.tier(role)?, owner, now)?;
+            put_answer_away(folders, &books.board, id, role)?;
             let _ = writeln!(out, "{id}/{role} IN_PROGRESS");
         }
         _ => {
@@ -72,6 +74,20 @@ pub fn start(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
         }
     }
     store.save(books.change(folders)?)
+}
+
+/// The answer of an earlier step is none of this one. It is kept next to it, for who wants to read it.
+fn put_answer_away(folders: &Folders, board: &Board, id: &str, role: &str) -> Result<(), Failure> {
+    let name = match review_of(role, id, board.active().unwrap_or_default()) {
+        Some(review) => format!("{review}-{id}.md"),
+        None if role == "decider" => format!("decision-{id}.md"),
+        None => return Ok(()),
+    };
+    let (file, old) = (folders.finding(&name), folders.finding(&format!("{name}.old")));
+    match std::fs::rename(&file, old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new(1, format!("cannot put the earlier answer {} away: {e}", file.display()))),
+        _ => Ok(()),
+    }
 }
 
 /// A role step (gate verifier, validator, reviewer, analyst, architect, merger, docs) is not a task row. It is kept in
@@ -94,6 +110,11 @@ fn start_step(folders: &Folders, books: &mut Books, id: &str, role: &str, tier: 
     books.refuse_without_room(folders, &format!("{id}/{role}"), est, is_closing, now)?;
     let mut other = Map::new();
     other.insert("status".to_string(), Value::from("IN_PROGRESS"));
+    // What a review looks at: a commit made while it runs is not reviewed.
+    if review_of(role, id, books.board.active().unwrap_or_default()).is_some()
+        && let Some(tip) = decisions::entry(folders, &books.board, id, now).tip.filter(|tip| !tip.is_empty()) {
+        other.insert("tip".to_string(), Value::from(tip));
+    }
     books.board.steps.push(Step {
         id: id.to_string(),
         role: role.to_string(),
@@ -208,7 +229,10 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
             if role == "decider" && status == TaskStatus::Done {
                 decision = Some(decisions::from_decider(folders, args, board, id, now, out)?);
             }
-            board.steps.remove(place);
+            let step = board.steps.remove(place);
+            if let Some(review) = review_of(role, id, board.active().unwrap_or_default()).filter(|_| status == TaskStatus::Done) {
+                finish_review(folders, board, review, &step, out);
+            }
             if role == "architect" && status == TaskStatus::Done && let Some(task) = board.task_mut(id) {
                 task.arch_review = Some(true);
             }
@@ -227,6 +251,24 @@ pub fn finish(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     store.save(change)?;
     let _ = writeln!(out, "{label} {}", name(&status));
     Ok(())
+}
+
+/// The verdict of a review comes from the file it wrote, never from the one who finishes the step.
+fn finish_review(folders: &Folders, board: &mut Board, review: &str, step: &Step, out: &mut String) {
+    let path = folders.finding(&format!("{review}-{}.md", step.id));
+    let Some(passed) = verdict(&args::file_text(&path)) else {
+        let _ = writeln!(out, "no verdict recorded: {} has no line \"Verdict: CLEAR\" or \"Verdict: FINDINGS\", so this review does not count as passed", path.display());
+        return;
+    };
+    let tip = step.other.get("tip").and_then(Value::as_str).unwrap_or_default();
+    let mut reviews = board.feature.other.get("reviews").and_then(Value::as_object).cloned().unwrap_or_default();
+    let counts = keep_review(&mut reviews, review, tip, passed, &path.display().to_string());
+    board.feature.other.insert("reviews".to_string(), Value::Object(reviews));
+    let _ = writeln!(out, "review {review}: {}", match (counts, passed) {
+        (true, _) => "passed",
+        (false, true) => "earlier findings on the same content stand: fix them, or ask for a yes",
+        (false, false) => "findings",
+    });
 }
 
 fn finish_task(board: &mut Board, id: &str, status: &TaskStatus, actual: Option<f64>, args: &Args) -> Result<(), Failure> {
@@ -271,7 +313,7 @@ fn refuse_running_checks(folders: &Folders, board: &Board, id: &str, role: Optio
 
 pub fn handoff(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
     let [id, given] = args.words.as_slice() else {
-        return Err(Failure::new(1, "usage: lbo.sh handoff <task> <file | JSON | ->"));
+        return Err(Failure::new(1, "usage: lbo.sh handoff <task> <file | JSON | ->   It keeps what a stopped agent left for the one that goes on: the task's id, and a file with its handoff. Without a stopped task there is nothing to hand off; lbo.sh status shows where things stand"));
     };
     let handoff: Map<String, Value> = args::json_input(given)?;
     let store = Store::open(folders)?;
@@ -305,6 +347,10 @@ pub fn tasks(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fai
     let ids: Vec<String> = given.iter().map(|task| task.id.clone()).collect();
     for mut task in given {
         check_row(&task, &books.board, &ids)?;
+        if crate::one_worktree::is_on() && task.worktree() != "_int" {
+            task.wt = Some("_int".to_string());
+            let _ = writeln!(out, "{}: in _int, the one worktree of this session, so after the others", task.id);
+        }
         if task.est_pct.is_none() {
             let est = calibration::estimate(&books.board, args.tier(task.role())?, task.writes.len(), books.plan_scale());
             task.est_pct = Some(number(est));

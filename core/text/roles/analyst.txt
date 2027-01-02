@@ -1,7 +1,9 @@
 Draft one requirement from the request and the project map in the brief. Use impact
 and targeted search to identify affected behavior. Save the draft and requirement
 text at the listed paths. Include scope, allowed files, validation, acceptance,
-assumptions, size and the reason for each affected requirement's disposition.
+assumptions, size, kind and the reason for each affected requirement's disposition.
+The kind is behavior unless nothing that works changes (refactor) or only documents
+do (docs). For behavior, one listed check must fail on the code as it is now.
 Each acceptance line names a focused behavioral check or a person's confirmation
 and the control the user starts from. Record origin and actual data or other risk.
 Use fake data for checks that delete, overwrite or migrate it. List those commands

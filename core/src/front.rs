@@ -12,7 +12,7 @@ use crate::context::{Ctx, Project};
 use crate::folders::Folders;
 use crate::out::Out;
 use crate::view::{self, Colours};
-use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, update};
+use crate::{Failure, SHOWS_ANYWAY, as_typed, cmd, lock, owner, process, rules, secrets, update};
 
 #[derive(Clone, Copy)]
 pub enum Program {
@@ -23,10 +23,15 @@ pub enum Program {
 pub fn main(program: Program, mut given: impl Iterator<Item = String>) -> ExitCode {
     let Some(script) = given.next() else { return complain(&Failure::new(2, "the launcher names itself first; run: lbo help")) };
     let ctx = Ctx::new(PathBuf::from(script));
+    rules::call_it(&ctx);
     let words: Vec<String> = given.collect();
     let mut out = Out::stdout();
     let result = match program {
-        Program::Lbo => lbo(&ctx, &words, &mut out),
+        Program::Lbo => lbo(&ctx, &words, &mut out).inspect(|code| {
+            if let Some((command, args)) = words.split_first().filter(|_| *code == ExitCode::SUCCESS) {
+                rules::after(&ctx, command, args, &mut out);
+            }
+        }),
         Program::Loop => cmd::drive(&ctx, &words, &mut out),
     };
     lock::release_all();
@@ -38,7 +43,7 @@ pub fn complain(failure: &Failure) -> ExitCode {
     if !failure.message.is_empty() {
         let message = format!("lbo: {}", failure.message);
         let message = if std::io::stderr().is_terminal() { as_typed(&message) } else { message };
-        eprintln!("{message}");
+        eprintln!("{}", rules::for_session(&message));
     }
     ExitCode::from(failure.code)
 }
@@ -76,10 +81,23 @@ fn lbo(ctx: &Ctx, words: &[String], out: &mut Out) -> Result<ExitCode, Failure> 
             return Err(Failure::new(1, "unfinished state write: run lbo recover first"));
         }
     }
+    // Agents write these files themselves; `diff` writes what the change has.
+    let sweep = || {
+        if let Ok(root) = ctx.root() {
+            secrets::sweep(&ctx.project_path(&root));
+        }
+    };
+    if matches!(command, "accept" | "start" | "finish" | "close" | "land" | "park" | "backlog") {
+        sweep();
+    }
     if takes_the_lock(command, args) {
         lock::state(&ctx.home)?;
     }
-    cmd::run(ctx, command, args, out)
+    let result = cmd::run(ctx, command, args, out);
+    if command == "diff" {
+        sweep();
+    }
+    result
 }
 
 /// The commands that hold the state lock from their start to their end.
@@ -169,7 +187,7 @@ pub fn fitted(text: String, out: &Out) -> String {
 pub fn internal(ctx: &Ctx, project: &Project, command: &str, options: &[(&str, &str)], words: &[String], text: &mut String) -> Result<ExitCode, Failure> {
     let mut named: BTreeMap<String, String> = options.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     // What only a person can say yes to.
-    if matches!(command, "decide" | "accept" | "backlog" | "finish" | "feature" | "map-set")
+    if matches!(command, "decide" | "accept" | "backlog" | "finish" | "feature" | "map-set" | "next")
         && let Some(way_out) = owner::unattended(&project.state) {
         named.insert("unattended".to_string(), way_out);
     }

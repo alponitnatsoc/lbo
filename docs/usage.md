@@ -10,6 +10,7 @@ Ask for something in the agent, look at it in the terminal. Every command, with 
 | `/lbo next`: it is built, checked and landed. It asks when it needs you | The same |
 | `lbo dash` or `lbo status`: how far it is | In your terminal, also while the agent works |
 | `lbo decisions open`: what waits for your answer | In your terminal |
+| `lbo review`: what an unattended run decided in your name, for you to keep or change | In your terminal |
 | `/lbo resume`: go on in a new session | In the agent |
 
 In a terminal the output is laid out to be read, as wide as your window. In a pipe or a file it is the plain text that agents
@@ -74,6 +75,11 @@ Use `lbo feature defer <check> "<why>"` before verification. Keep a focused chec
 the change. A check that protects data, proves an acceptance line, or has failed on
 this content runs before landing. Record what data could be lost in `data_risk` and
 name the checks that exercise it on fake data in `data_checks`.
+
+lbo also looks for this itself, whatever the draft says. A change that adds `DROP TABLE`, a migration and the like lands only
+with a passing data check or your own yes: `lbo decide --by person <id>-risk "<question>" APPROVE "<why>"`. A change that
+deploys, publishes or pushes needs that yes. So does a check that does it: add `--check "<exact command>"`. It reads known
+commands and statements, so a script that hides them in another program is not found.
 
 An acceptance entry has `text`, `proof` (an exact listed check or `person`), and
 `control` (where it starts, or `none`). For personal confirmation use

@@ -35,6 +35,31 @@ pub fn link(target: &Path, at: &Path) -> Result<(), Failure> {
     symlink(target, at).map_err(|e| failed("link", at, e))
 }
 
+/// Another copy of the skill than the one that runs, in this place: where its link ends.
+pub fn other_copy(ctx: &Ctx, place: &Path) -> Option<PathBuf> {
+    let there = fs::canonicalize(place).ok()?;
+    (there != fs::canonicalize(&ctx.skill_dir).unwrap_or_else(|_| ctx.skill_dir.clone())).then_some(there)
+}
+
+/// The places where this tool looks for a skill called lbo. A Claude loop session loads none of the project's.
+pub fn skill_places(runtime: &str, root: &Path) -> Vec<PathBuf> {
+    let own = home_of(runtime).map(|home| home.join("skills/lbo"));
+    if runtime == "claude" {
+        return own.into_iter().collect();
+    }
+    [root.join(".agents/skills/lbo"), user_home().join(".agents/skills/lbo")].into_iter().chain(own).collect()
+}
+
+/// How to let a tool load the copy that runs.
+pub fn use_this_copy(ctx: &Ctx, place: &Path) -> String {
+    let quoted = |path: &Path| crate::context::in_shell(&path.display().to_string());
+    if place.is_symlink() {
+        format!("ln -sfn {} {}", quoted(&ctx.skill_dir), quoted(place))
+    } else {
+        format!("mv {0} {0}.old && ln -s {1} {0}", quoted(place), quoted(&ctx.skill_dir))
+    }
+}
+
 /// Puts the skill into a skills folder (`link_skill`).
 pub fn link_skill(ctx: &Ctx, skills: &Path, out: &mut Out) -> Result<(), Failure> {
     // The skill was called loop-budgeted-orchestration before 0.7.0: remove that old link so it is not loaded twice
@@ -49,6 +74,12 @@ pub fn link_skill(ctx: &Ctx, skills: &Path, out: &mut Out) -> Result<(), Failure
     }
     if here.exists() {
         out.say(format!("  kept existing {}", here.display()));
+        if let Some(other) = other_copy(ctx, &here) {
+            out.say(format!(
+                "  ATTENTION: that is another copy of lbo: {}\n    this one is: {}\n    The agent would work with the instructions of the other one, so lbo-loop does not start with it. To use this copy: {}",
+                other.display(), ctx.skill_dir.display(), use_this_copy(ctx, &here)
+            ));
+        }
         return Ok(());
     }
     make_folder(skills)?;

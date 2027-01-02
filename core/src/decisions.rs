@@ -4,7 +4,8 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value, json};
 
-use crate::Failure;
+use crate::cmd::LOW_RISK;
+use crate::{Failure, looks};
 use crate::args::{Args, file_text};
 use crate::folders::Folders;
 use crate::git::read as git;
@@ -45,6 +46,34 @@ fn line_named(backlog: &Backlog, id: &str) -> Option<String> {
     })
 }
 
+/// What nobody may approve for their own work: a failed check, a changed test, a check that never failed on the old code, a
+/// review that did not pass, and what cannot be taken back.
+const NOT_FOR_ONESELF: [&str; 6] = ["-checks", "-testdiff", "-red", "-review", "-risk", "-fits"];
+/// Where a Decider's yes does not count either.
+const ONLY_THE_PERSON: [&str; 4] = ["-checks", "-red", "-risk", "-fits"];
+
+/// A yes of somebody other than the one who did the work: the person, or a Decider or a second model that ran (their
+/// answers come from their files). A typed `--by decider` is the orchestrator's own word.
+pub fn is_separate(yes: &Decision) -> bool {
+    yes.is_by_person() || (matches!(yes.by.as_deref(), Some("decider" | "judge")) && yes.file.is_some())
+}
+
+/// The review findings that a yes to `<id>-review` is said to: each open review with a checksum of its file. It covers
+/// those and no finding that comes later.
+pub fn seen_findings(board: &Board) -> Value {
+    let reviews = board.feature.other.get("reviews").and_then(Value::as_object).cloned().unwrap_or_default();
+    let seen: Map<String, Value> = reviews
+        .iter()
+        .filter(|(_, review)| review.get("verdict").and_then(Value::as_str) != Some("pass"))
+        .filter_map(|(name, review)| {
+            // What can't be read was not seen.
+            let text = std::fs::read(review.get("file").and_then(Value::as_str).unwrap_or_default()).ok().filter(|text| !text.is_empty())?;
+            Some((name.clone(), Value::from(crate::context::cksum(&text))))
+        })
+        .collect();
+    Value::Object(seen)
+}
+
 /// In an unattended session nobody is there to say yes: what waits for the person is not answered in their place, and what
 /// they have answered is not decided again.
 fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Result<(), Failure> {
@@ -60,6 +89,16 @@ fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Re
         )));
     }
     let decisions = all(folders)?;
+    if entry.is_yes() && let Some((fid, what)) = looks::judged(id) {
+        if let Some(why) = looks::reserved(&folders.project, fid, what) {
+            return Err(Failure::new(1, format!(
+                "{id} is the person's own yes: {why}. lbo.sh decide {id} \"<question>\" \"ASK: <question>\" \"<why>\", then lbo.sh park \"waits for the person: {id}\", and go on with other work{}", args.way_out()
+            )));
+        }
+        if looks::is_settled(&decisions, id) {
+            return Err(Failure::new(1, format!("two models disagreed about {id} twice, so the safer option holds: no approval. Undo that part (one task), or lbo.sh park \"<reason>\"{}", args.way_out())));
+        }
+    }
     let Some(last) = latest(&decisions, id) else { return Ok(()) };
     if last.waits_for_person() && !entry.waits_for_person() {
         return Err(Failure::new(1, format!("{id} waits for the person's own answer (lbo.sh decisions open); an unattended session cannot give it{}", args.way_out())));
@@ -71,6 +110,24 @@ fn refuse_in_their_place(folders: &Folders, args: &Args, entry: &Decision) -> Re
         )));
     }
     Ok(())
+}
+
+/// An unattended session does not approve its own work, whoever it names.
+fn refuse_for_oneself(args: &Args, entry: &Decision) -> Result<(), Failure> {
+    let id = entry.id.as_deref().unwrap_or_default();
+    if args.option("unattended").is_none() || !entry.is_yes() || is_separate(entry) || !NOT_FOR_ONESELF.iter().any(|end| id.ends_with(end)) {
+        return Ok(());
+    }
+    let way = if id.ends_with("-checks") {
+        "Nobody but the person can approve a failed check: fix it (Diagnostician, then a fix task), or: lbo.sh park \"<reason>\"".to_string()
+    } else if ONLY_THE_PERSON.iter().any(|end| id.ends_with(end)) {
+        "Only the person's own yes counts here: lbo.sh park \"<reason>\", and go on with other work".to_string()
+    } else if crate::desk::served().is_some() {
+        format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh ask {id}. lbo-loop starts it, and records its answer")
+    } else {
+        format!("Ask the Decider: write findings/ask-{id}.md, then lbo.sh brief {id} decider, lbo.sh start {id} decider, dispatch, lbo.sh finish {id} decider DONE, which records its answer")
+    };
+    Err(Failure::new(1, format!("the session that did the work cannot approve {id} itself. {way}{}", args.way_out())))
 }
 
 pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Failure> {
@@ -91,7 +148,11 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     entry.decision = decision.to_string();
     entry.why = Some(why.to_string());
     entry.limit = Some(if limit.is_empty() { "none" } else { limit }.to_string());
+    if id.ends_with("-review") && entry.is_yes() {
+        entry.other.insert("findings".to_string(), seen_findings(&board));
+    }
     refuse_in_their_place(folders, args, &entry)?;
+    refuse_for_oneself(args, &entry)?;
     if let Some(check) = args.option("check").filter(|_| entry.is_yes()) {
         entry.other.insert("check".to_string(), Value::String(check.to_string()));
     }
@@ -110,7 +171,7 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     })) {
         entry.other.insert("criterion".to_string(), json!(line));
     }
-    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
+    let needs_a_yes = ["-accept", "-files", "-checks", "-testdiff", "-red", "-review", "-risk"].iter().any(|end| id.ends_with(end)) || entry.other.contains_key("line");
     if entry.is_by_person() && !entry.is_yes() && !entry.waits_for_person() && needs_a_yes {
         settled.push_str("  counts as a no: a yes begins with APPROVE\n");
     }
@@ -138,8 +199,34 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     Ok(())
 }
 
+/// The requirement that the id of a decision names, as `R08` in `R08-accept`: it may be set aside, or only be a request yet,
+/// while another one is being built. None when it names none (`q1`, `T1-retry`).
+fn requirement_in(folders: &Folders, id: &str) -> Option<String> {
+    let backlog = Backlog::read(folders).ok().flatten().unwrap_or_default();
+    let drafts = std::fs::read_dir(folders.draft("")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    let requests = drafts.filter_map(|name| name.strip_suffix(".request.md").or_else(|| name.strip_suffix(".json")).map(String::from));
+    let known: Vec<String> = backlog.items.iter().map(|item| item.id.clone()).chain(requests).collect();
+    let is_named = |name: &&String| !name.is_empty() && id.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+    if let Some(longest) = known.iter().filter(is_named).max_by_key(|name| name.len()) {
+        return Some(longest.clone());
+    }
+    // These are about nothing but a requirement, also one that lbo does not know yet.
+    if let Some(name) = ["-accept", "-fits"].iter().find_map(|end| id.strip_suffix(end)).filter(|name| !name.is_empty()) {
+        return Some(name.to_string());
+    }
+    // `R08-price`, in a project whose requirements are called R01, R02, ...
+    let letters = |name: &str| {
+        let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        (!letters.is_empty() && letters.len() < name.len() && letters.chars().all(|c| c.is_ascii_alphabetic())).then(|| letters.to_string())
+    };
+    let first = id.split('-').next().unwrap_or_default();
+    let named = letters(first)?;
+    known.iter().any(|name| letters(name).as_ref() == Some(&named)).then(|| first.to_string())
+}
+
 pub fn entry(folders: &Folders, board: &Board, id: &str, now: Seconds) -> Decision {
-    let req = board.active().unwrap_or_default();
+    let own = requirement_in(folders, id);
+    let req = own.as_deref().unwrap_or(board.active().unwrap_or_default());
     let branch = format!("lbo/{req}/integration");
     Decision {
         at: Some(number(now.0.floor())),
@@ -163,7 +250,7 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
         .ok_or_else(|| Failure::new(1, format!("{} must begin with a Decision: line", path.display())))?;
     let limit = after("Limit:").unwrap_or("none".to_string());
     let is_reason = |line: &&str| {
-        !(line.starts_with("Decision:") || line.starts_with("Limit:") || line.starts_with('#'))
+        !(line.starts_with("Decision:") || line.starts_with("Limit:") || line.starts_with("If wrong:") || line.starts_with('#'))
             && !line.trim().is_empty()
             && !line.trim_end().ends_with(':')
     };
@@ -180,6 +267,25 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
     entry.why = Some(why.to_string());
     entry.limit = Some(limit);
     entry.file = Some(path.display().to_string());
+    if let Some(wrong) = after("If wrong:") {
+        entry.other.insert("if_wrong".to_string(), Value::String(wrong));
+    }
+    if id.ends_with("-review") {
+        entry.other.insert("findings".to_string(), seen_findings(board));
+    }
+    if args.option("unattended").is_some() {
+        entry.other.insert("provider".to_string(), Value::String(looks::provider(board))); // it may become critical later
+    }
+    // Without the person lbo says how much is at stake. When it was not asked, that is not little.
+    let unknown = args.option("unattended").map(|_| "how much is at stake was not looked at");
+    let critical = args.option("critical").or(unknown).filter(|why| *why != LOW_RISK);
+    if let Some(why) = critical {
+        let about = [("level", "critical".to_string()), ("risk", why.to_string())];
+        entry.other.extend(about.map(|(name, value)| (name.to_string(), Value::String(value))));
+    }
     refuse_in_their_place(folders, args, &entry)?;
+    if looks::waits_for_look(&entry) {
+        let _ = writeln!(out, "  it is critical ({}), so it does not count yet: a top model looks at it when this session ends", critical.unwrap_or_default());
+    }
     Ok(entry)
 }

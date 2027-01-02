@@ -12,7 +12,8 @@ use crate::json::Json;
 use crate::landing::{Repo, array, field, plain, strings};
 use crate::out::Out;
 use crate::roles::{contract, given, raw};
-use crate::{Failure, git, model, process};
+use crate::rules::{for_session, in_session, of_project};
+use crate::{Failure, git, model, one_worktree, process};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -62,8 +63,11 @@ fn full_run(repo: &Repo, board: &Value) -> Result<(String, String), Failure> {
     let at = git::run(&repo.root, &["rev-parse", "HEAD"])?;
     let shown = |command: &mut std::process::Command| command.stdout(std::io::stderr()).status().is_ok_and(|status| status.success());
     let there = folder.to_string_lossy();
+    let _quiet = one_worktree::is_clone(&folder).then(git::quiet);
     let brought = if folder.join(".git").exists() {
         shown(&mut git::command(&folder, &["checkout", "-q", "--force", "--detach", &at]))
+    } else if one_worktree::is_on() {
+        repo.clone_at(&folder, &at).is_ok()
     } else {
         let _ = shown(&mut repo.git(&["worktree", "prune"]));
         shown(&mut repo.git(&["worktree", "add", "-q", "--detach", &there, &at]))
@@ -79,7 +83,7 @@ fn verifier_commands(repo: &Repo, board: &Value, integration: &str, lbo: &str, t
     let tree = repo.tree_of(integration);
     let (mut to_run, mut have, mut wait) = (Vec::new(), String::new(), String::new());
     for check in repo.needed_checks() {
-        let shown = format!("  {}", check.run);
+        let shown = format!("  {}", for_session(&check.run));
         let passed = (!tree.is_empty()).then(|| repo.passed(&check, &tree, None));
         if passed.as_ref().is_some_and(|p| p.ok) {
             line(&mut have, shown);
@@ -137,8 +141,7 @@ impl Brief<'_> {
         let state = self.project.state.display().to_string();
         let state = state.as_str();
         let root = self.project.root.display().to_string();
-        let skill = ctx.skill_dir.display();
-        let lbo = format!("{skill}/scripts/lbo.sh");
+        let lbo = ctx.lbo();
         let exists = |name: String| Path::new(&name).is_file();
         let row = self.row.as_ref();
 
@@ -150,6 +153,9 @@ impl Brief<'_> {
         let integration = if self.full.is_empty() { format!("   (integration branch: lbo/{fid}/integration)") } else { String::new() };
         line(text, format!("Commit to branch: {}{integration}", self.branch));
         line(text, format!("Logs dir: {state}/logs"));
+        if in_session() && let Some(files) = of_project(&self.project.root) {
+            line(text, files);
+        }
         text.push_str(include_str!("../text/brief/shell.txt"));
         line(text, format!("Build and scratch folder (outside the repo, reused between runs): {state}/build"));
         if exists(format!("{state}/reqs/{fid}.md")) {
@@ -203,6 +209,10 @@ impl Brief<'_> {
         if row.is_some() && role == "architect" {
             line(text, format!("Task: review the diagnosis and the fix plan for {id} before its last fix round. Finding: {state}/findings/diag-{fid}-{id}.md"));
             line(text, format!("Write the review to: {state}/findings/fixreview-{fid}-{id}.md"));
+        }
+        if row.is_none() && role == "architect" && id == fid {
+            line(text, format!("Diff to compare with the locked decisions: {state}/findings/{fid}.diff"));
+            line(text, format!("Write the conformance review to: {state}/findings/conformance-{fid}.md"));
         }
         let fix_shown = of_row(row, "fix").unwrap_or_else(|| "0".to_string());
         let fix: i64 = fix_shown.parse().unwrap_or(0);

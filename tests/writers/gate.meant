@@ -3,14 +3,30 @@
 >   do: lbo.sh verify
 # land itself says what is missing now, the changed tests included
 <   do: lbo.sh testdiff all and get the person's yes for anything it lists; then land mode 'ff':
+# with manual landing the work is ready to land until the person has merged it
+<       manual: report lbo/R02/integration and let the person merge;  ff: lbo.sh land ff;  squash: lbo.sh land squash "R02: <title>"
+# the same two lines as they are now
 >   do: what is listed as missing, if anything; then land mode 'ff':
-# closing is one command, no longer edits by hand
+>       manual: report lbo/R02/integration as ready to land, and let the person merge it: only then lbo.sh gate next;  ff: lbo.sh land ff;  squash: lbo.sh land squash "R02: <title>"
+# an item without a kind is a change of behavior: this one has no change, so it is named as missing
+>   missing before it can land:
+>   there is no change: R02 ends with the files it began with, so nothing was built and it cannot be DONE
+>   Build it. When it turns out that nothing has to change: lbo.sh park "nothing to change: <how you know>", and the person decides what becomes of it
+# an item without a kind is a change of behavior: without a change it cannot leave LAND
+< gate: CLOSED
 <   do: append the tasks to archive.jsonl, empty tasks, update calib, write the backlog item's result and status DONE, set loop.status DONE
->   do: lbo.sh close '{"quota_pct": <n>, "blocked": <n>, "human_stops": <n>, "sessions": <n>}'   (archives the tasks, marks the item DONE)
-# leaving LAND notes the commit that was proven, for the acceptance lines at close
+<       then show lbo.sh status, which lists requests waiting for add
+< exit 0
+> lbo: R02 cannot leave LAND yet. Missing:
+> exit 1
 < {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
-> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"LAND","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+# so it is refused the same way each time
+< lbo: the requirement is already CLOSED
+> lbo: R02 cannot leave LAND yet. Missing:
 < {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
-> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"LAND","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+< lbo: the requirement is already CLOSED
+> lbo: R02 cannot leave LAND yet. Missing:
 < {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
-> {"feature":{"gate":"CLOSED","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"proved":"c1686d707fad4a9fbbaeebd6ea0a2a5c8569d8eb","skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}
+> {"feature":{"gate":"LAND","goal":"g","id":"R02","land":"ff","own":{"a":[1,2]},"skipped":["DOCS","REVIEW"]},"loop":{"account":0,"mine":1,"mode":"auto","note":"n","runtime":"claude","status":"RUN"},"mine":"kept","tasks":[{"est_pct":1,"id":"T1","status":"DONE"}]}

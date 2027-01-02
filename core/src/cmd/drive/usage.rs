@@ -105,7 +105,8 @@ fn date(text: &str) -> Option<(&str, i64, &str)> {
     Some((name, day.parse().ok()?, rest))
 }
 
-/// "Dec 31 at 9pm" or "11:20am" in this zone (the local one without): that moment; None when none is within 8 days.
+/// "Dec 31 at 9pm" or "11:20am" in this zone (the local one without): that moment; None when none is within 8 days. Without
+/// a date it is the next such time, or the one that passed less than an hour ago: a figure can be that old.
 fn moment(zone: Option<&str>, text: &str, now: i64) -> Option<i64> {
     let (day, rest) = match date(text) {
         Some((month, day, rest)) => (Some((month, day)), rest),
@@ -128,10 +129,11 @@ fn moment(zone: Option<&str>, text: &str, now: i64) -> Option<i64> {
     let calendar = sys::calendar(now, zone)?;
     let offset = calendar.offset;
     let here = now + offset;
-    let candidates = match day {
+    let candidates: Vec<i64> = match day {
         None => {
             let today = here - here % 86_400;
-            vec![today, today + 86_400]
+            let all = [today - 86_400, today, today + 86_400];
+            return all.into_iter().map(|at| at + time - offset).find(|at| *at > now - 3600);
         }
         Some((month, day)) => {
             let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -216,4 +218,23 @@ fn limits(message: &Value) -> Option<Figures> {
     };
     let line = [five, week].iter().flat_map(|limit| [text(limit.map(|l| l.1.clone())), text(limit.and_then(|l| l.2.clone()))]).collect::<Vec<_>>();
     Figures::from_line(&line.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moment;
+
+    #[test]
+    fn a_time_without_a_date_is_the_next_one() {
+        let noon = 1_798_804_800; // 2027-01-01 12:00 UTC
+        let at = |text: &str, now: i64| moment(Some("UTC0"), text, now).map(|at| (at - now) / 60);
+        assert_eq!(at("1pm", noon), Some(60));
+        assert_eq!(at("11:20pm", noon), Some(680));
+        assert_eq!(at("3am", noon), Some(900));
+        assert_eq!(at("11:30am", noon), Some(-30)); // it has just passed
+        assert_eq!(at("10:30am", noon), Some(1350));
+        assert_eq!(at("11:50pm", noon + 43_200), Some(-10)); // midnight came in between
+        assert_eq!(at("1am", noon + 42_000), Some(80));
+        assert_eq!(at("Jan 2 at 1pm", noon), Some(1500));
+    }
 }

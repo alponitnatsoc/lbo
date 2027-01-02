@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::Failure;
+use crate::secrets::hide;
 use crate::folders::Folders;
 use crate::lock;
 use crate::model;
@@ -95,7 +96,7 @@ impl Store {
     /// Replaces the files of a change, all or none. After a failure every file is as it was, unless putting one back
     /// failed too: then the journal stays, and the next command finishes the change.
     pub fn save(&self, change: Change) -> Result<(), Failure> {
-        let files = change.files;
+        let files: Vec<(PathBuf, String)> = change.files.into_iter().map(|(path, text)| (path, hide(&text).into_owned())).collect();
         let several = files.len() > 1;
         let mut writes = Writes::default();
         let prepared = stage_all(&files).and_then(|()| if several { self.write_journal(&files, &mut writes) } else { Ok(()) });

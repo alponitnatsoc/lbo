@@ -2,6 +2,131 @@
 
 Notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+DONE means that lbo saw a check fail without the change and pass with it, and that nobody graded their own work.
+
+### Added
+
+- **A session's own records are never proof.** In an unattended loop `lbo-loop` itself starts the Decider, the reviews and the second look (`lbo ask`),
+  runs the deciding checks on the old code and on the exact commit that will land, and lands it. Its records are in a folder that no session
+  can write, in Claude Code's sandbox and in Codex's. A session asks, waits and goes on, so a landing costs no new session.
+- **Checks in a sandbox.** Those checks run without network, credentials or env files, and write to nothing but their own checkout and a temporary
+  folder. Each run has a checkout of its own, so no check can help the next one. Without a sandbox that works, `--unattended` refuses to start and
+  says why. Linux needs bubblewrap. On macOS a check can still read the environment variables of your other programs (docs/unattended.md).
+- **Checks that you approve may run outside that sandbox.** `lbo approved-checks add "<command>"`, in a terminal of your own, for tests that need a
+  browser, a simulator or a sandbox of their own. Only the exact command counts, and the list is empty until you add one. The loop lists them at its
+  start, names the landings that relied on one, and stops when its records, the lbo that runs or your branch changed during such a check.
+- **What a session changes in the plan is put back.** After each session of an unattended loop, requirements, settings, goals and requests are as you
+  confirmed them, and a requirement that a session added by itself is parked. What you do in a terminal of your own while the loop runs counts at once.
+- **A request that already works is not built.** In an unattended loop the acceptance examples become tests first, and `lbo examples` runs them on the
+  code from before. All pass: the requirement is parked as "already works", with the proof. Some pass: `report` names them. Before a change of
+  behavior lands, a second model (Sonnet or gpt-6.2-sol) is asked whether the test that failed on the old code is about what you asked for; something
+  extra parks it. With you there, `verify` shows the same facts and the agent asks you. lbo no longer advises to add a test that fails.
+- **One copy of lbo.** Before a loop starts, lbo checks that the skill each tool would load is the copy that runs. When it is another one, it refuses,
+  names both paths and says how to fix it. `lbo setup` says clearly when it keeps a link to another copy.
+- **`lbo backlog show <id>`:** one requirement with its text, checks, acceptance lines and why it waits.
+- **The loop stops when your branch moves without it.** It says from where to where, and undoes nothing. After a loop that was cut off, the next start
+  says so too, and starts nothing that time.
+- **`kind` of a requirement:** `behavior`, `refactor` or `docs`. For `behavior`, `lbo verify` runs the listed checks on the old code with the new
+  tests, and the requirement lands only when one fails there. The Analyst states it. An item without one counts as `behavior`,
+  also with you present, and lbo says so when it starts, is added or is imported.
+
+- **Approvals by risk.** In an unattended run lbo itself tells a critical approval from one of low risk: by the requirement's risks, and by what the
+  change touches (data, access, money, private data). The Decider's yes to a critical one counts after a top model has agreed, in a session of its own
+  that changes nothing: of the other provider when it can work, else of the same one, and `report` says so. When the two disagree twice, it is not approved.
+- **`lbo review`:** what was decided in your name, in plain words and the riskiest first, for you to keep or to change. `lbo-loop` asks the same
+  before it starts work. lbo deploys, publishes and pushes nothing while a critical one is not confirmed.
+- **The risk is worked out again at the landing.** A yes of the Decider that was of low risk when it was given, and is critical on the exact commit
+  that would land, doesn't count until a second model has looked at that commit. The same when risky code, or a test that the second look saw, changed after it;
+  when nothing that matters changed, nobody is asked again. This holds for changed tests, files outside the allowed paths and review findings. When no
+  second model answers, an unattended loop parks the requirement and says why.
+- **A small second look.** lbo builds what the second model sees, without a model: the question and the Decider's answer, the acceptance lines,
+  the parts of the change that the approval is about, the checks' results and a list of what was left out, in at most 24,000 characters. The
+  model gets only that, and can't read the project. It may answer "not enough" and name what it needs; it gets one more packet. After that the
+  item waits for you and the loop goes on. Its model is `models.look`.
+- **`stage` of a project:** `development`, `users` or `money` sets what makes an approval critical. Nothing set counts as real users.
+  Only the person sets it, or `has_users`: an unattended session can't.
+  A review finding about security, data loss or money gets the second look also when its requirement is low risk.
+- **Credentials in Claude loops.** A Claude loop session can't read what programs sign in with, or the project's `.env` files, with its
+  tools or through a command: lbo starts it with settings that deny them and Claude Code's sandbox on. The repository's own deny rules
+  still apply. Codex loop sessions now also can't read the project's `.env` files.
+- **Claude loops work in the sandbox.** Claude Code's sandbox lets a session commit only in the worktree it starts in, and make none. So
+  `lbo-loop` makes or repairs the integration worktree before each Claude session and starts the session there. Its tasks and agents work
+  there one at a time, and checks on other code run in clones in lbo's own folder. Codex loops and sessions with you keep their parallel
+  worktrees, and a relay can go from one to the other. In a repository without a commit, one whose own settings name a git filter
+  program, or a linked worktree, a Claude loop says why it can't start.
+- **Git in the loop's driver runs nothing that a session left behind:** no hooks, and no programs named in the repository's own git settings.
+  It uses no folder that leads to another repository.
+- **Comparing failures keeps the file's name:** an error about another file is another failure, also in a temporary folder.
+- **A check that was already broken.** When a check fails in `lbo verify`, lbo runs it once on the code from before the change, in a
+  folder of its own, and says whether it failed in the same way: the same exit code and the same failures, leaving out times, temporary
+  paths and addresses. A run that didn't end, or output that names no failure, counts as not the same. What it saw is kept in
+  `logs/before.jsonl`. Fewer failures than before is the same, as long as none is new. Only a failure that lbo saw before the
+  change too can be approved, and only by you. After a later failure of the same check, also on the same content, lbo looks again.
+- **Finished, with a test that was already failing.** When a failed check lands with your yes, `close` and `report` name it, and lbo adds
+  one backlog item to fix it (none when one that isn't finished is there already).
+- **Changed tests with you present.** Only your own yes, or the answer of a Decider that ran, approves them. The orchestrator's
+  yes doesn't count, also with you present.
+- **Review findings have a category.** Reviewers write `Category: security`, `data loss`, `money` or `other` under each finding;
+  one without a category counts as serious. A yes to leave findings covers the findings it saw, and no later one.
+- **The second look starts in an empty folder**, so nothing of the project (its memory, its instructions) loads.
+- **`lbo-loop` starts no Claude session while your settings have `sandbox.excludedCommands`**, and says what to change.
+- **`reserved` of a requirement:** approvals that only you give. A requirement whose text says "ask me before you land it" counts too.
+
+### Changed
+
+- A yes to files outside the allowed paths (`<id>-files`) is for their content. When one changes after it, lbo asks again.
+- A failed check needs your own yes, and lbo must have seen it fail in the same way before the change. The Decider's or the orchestrator's yes no longer counts.
+- An unattended session cannot record its own yes to changed tests. Only you or a Decider that ran can, and a typed `--by decider` does not count.
+- `testdiff` also lists early exits and skips that were added to a test file that was there.
+- A review that is on must have a recorded `Verdict:` on the content that lands. Before, a skipped or blocked review stopped nothing.
+- A requirement that changed nothing cannot land or close.
+- With `manual` landing a requirement is `DONE` only when you have merged it.
+- **A loop session gets its rules without asking.** It begins with the unattended rules and those for where the work is; a later step brings its own.
+  Before, a session that never ran `lbo.sh ref`, or was refused it, worked without them.
+- In a loop session lbo prints its commands with their full path, which permission rules accept as it is.
+- `diffcheck` without an argument says which command checks the whole requirement.
+
+### Fixed
+
+- **Nothing that waits for you is missing.** "WAITING FOR YOU" lists every parked requirement with its reason, also when the session recorded no
+  question. `lbo report` counts only real decisions as taken for you, not questions or second looks.
+- A question is listed under the requirement in its own id: `R08-accept` under R08, also while another requirement is being built, or R08 is only a request.
+  So your answer about a parked requirement is also kept with the commit of that one.
+- An interrupted landing that a hook had changed counts as landed only when all of the work is on the branch.
+- Briefs and the rules of a loop session ask for full paths for files and lbo.sh, and plain names for programs: Claude Code's sandbox refuses
+  `/usr/bin/grep`. Clearer answers to `lbo handoff` and `lbo backlog set <id>` without the rest.
+- The second look starts without an unused `Glob` rule and without Codex's deprecated `model_reasoning_effort` option.
+- `close` refused a landing that was interrupted after a commit hook had changed it, right after `gate next` had accepted it.
+- `doctor` said `ready: yes` while Claude Code's settings kept it from reading the skill's files. It now names the folders to add.
+- Commands that lbo prints work when the path of the skill has a space.
+- A suite that is listed under two command strings is named when the list is saved.
+
+### Security and safety
+
+- A listed line that only describes a `diffcheck` is never given to a shell. Before, punctuation or backticks in it made it a command.
+- A Claude Code loop session no longer loads the repository's own settings, so a hook or a permission rule that a repository brings has no effect there.
+  **If your two permission rules are in the repository's `.claude/`, move them to your own settings;** `lbo-loop` prints them.
+- A Codex loop session runs under a permission profile that keeps its commands from reading credentials (`~/.ssh`, `~/.aws`, `~/.netrc` and others).
+  The `--sandbox` flag that lbo passed before would have switched such a profile off. Your `sandbox_workspace_write` settings no longer count there.
+- Variables named like a key, a secret or a token no longer reach the commands of a Codex loop session.
+- With `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or a cloud-provider variable set, `lbo-loop` says so and keeps it from its sessions, so they run on your
+  subscription. `--allow-alternative-auth` passes it on.
+- lbo finds by itself what a change or a check can do that cannot be taken back. Dropping or migrating data needs a passing data check or your own yes;
+  deploying, publishing or pushing needs your own yes. Before, this depended on what the draft said.
+- Keys, tokens, passwords and private keys are taken out of what lbo saves: check logs, requests, drafts, decisions, findings and review diffs. It knows
+  common kinds of keys, values behind such names, and the values of variables named like a secret. A check with one in its text is refused: name a
+  variable instead. While a check runs, its log is not cleaned yet.
+- A `post-merge` or `post-commit` hook that changes what lands, or adds a commit that no check has seen, is refused, and the branch goes back to
+  where it was. Before, `ff` did not look, and a `squash` left the hook's commit there.
+- `lbo batch`, `lbo verify` and `lbo clean` no longer delete what you changed in the checkout of a failed run. It moves to `kept/`, as other worktrees do.
+- A loop with one runtime waits when its CLI ends at the usage limit, and goes on after the reset. Before, three such sessions stopped the loop.
+  A reset time without a date is the next such time, not always the one of tomorrow.
+- A stopped loop session leaves nothing behind, also not a process that left the session's process tree. On macOS, one of Apple's own programs that
+  left it within a second can still escape. No loop starts beside a session whose loop was killed; lbo names the process to end.
+- `LBO_CODEX_FLAGS` no longer takes the place of the permission profile, unless the flags themselves say what a session may do (`--sandbox`, `--profile`).
+
 ## [0.12.0] - 2027-01-01
 
 lbo is now one Rust program, and two ways of losing files are fixed.

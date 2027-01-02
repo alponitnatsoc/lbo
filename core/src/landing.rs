@@ -3,7 +3,7 @@
 //! By lbo.sh's rules: git holds the plan of a landing (the tag lbo/<id>) before the branch moves.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::context::{Ctx, Project, glob};
 use crate::out::Out;
-use crate::{Failure, content, git, model, process, sys};
+use crate::{Failure, content, git, model, one_worktree, process, sys};
 
 /// In any folder, but only these whole names in these capitals: an app may have `agents/`, `Claude.swift` or `docs/agents.md`.
 const AGENT_NAMES: [&str; 10] =
@@ -113,7 +113,7 @@ pub fn field<'a>(value: &'a Value, name: &str) -> &'a str {
 }
 
 /// The worktree a task uses.
-fn task_worktree(task: &Value) -> &str {
+pub fn task_worktree(task: &Value) -> &str {
     task.get("wt").and_then(Value::as_str).unwrap_or_else(|| field(task, "id"))
 }
 
@@ -289,6 +289,9 @@ impl<'a> Repo<'a> {
 
     /// Removes a worktree when nothing in it can be lost.
     pub fn put_away(&self, folder: &Path) -> bool {
+        if one_worktree::is_on() {
+            return self.is_int(folder) && self.rest(folder); // a session in its sandbox removes none
+        }
         let Some(head) = git::read(folder, &["rev-parse", "-q", "--verify", "HEAD"]) else { return false };
         if self.text(&["for-each-ref", "--count=1", "--contains", &head, "refs/heads", "refs/tags"]).is_empty() {
             return false;
@@ -309,6 +312,15 @@ impl<'a> Repo<'a> {
 
     /// Moves a worktree that `put_away` refuses to kept/, on no branch, so that it stops nothing.
     pub fn set_aside(&self, folder: &Path, out: &mut Out) -> bool {
+        self.set_aside_with(folder, false, out)
+    }
+
+    /// The same. With `ignored`, also what git ignores, when somebody may have changed it.
+    pub fn set_aside_with(&self, folder: &Path, ignored: bool, out: &mut Out) -> bool {
+        if one_worktree::is_on() && !one_worktree::is_clone(folder) {
+            // another worktree is put away by lbo-loop, before the next session
+            return !self.is_int(folder) || self.rest_keeping(folder, out);
+        }
         if !folder.join(".git").exists() {
             let _ = self.ok(&["worktree", "repair"]); // git was killed while it removed the folder
         }
@@ -324,6 +336,13 @@ impl<'a> Repo<'a> {
         }
         let _ = fs::create_dir_all(&kept);
         let to_text = to.to_string_lossy().into_owned();
+        if one_worktree::is_clone(folder) {
+            if fs::rename(folder, &to).is_err() {
+                return false;
+            }
+            out.say(format!("kept the old checkout, with files or commits that are saved nowhere else: {to_text}"));
+            return true;
+        }
         if !self.ok(&["worktree", "move", &folder.to_string_lossy(), &to_text]) {
             // it has submodules, or git does not know the folder any more
             if fs::rename(folder, &to).is_err() {
@@ -346,7 +365,9 @@ impl<'a> Repo<'a> {
             }
             let _ = git::ok(&to, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach"]);
             // what git ignores is build output, and can be gigabytes; `put_away` deletes it too
-            let _ = git::ok(&to, &["clean", "-fdXq"]);
+            if !ignored {
+                let _ = git::ok(&to, &["clean", "-fdXq"]);
+            }
         }
         out.say(format!("kept the old worktree, with files or commits that are saved nowhere else: {to_text}"));
         true
@@ -383,6 +404,55 @@ impl<'a> Repo<'a> {
         let adds = stat.lines().any(|line| line.split_whitespace().next().is_some_and(|added| added != "0"));
         let sign = if adds { b'+' } else { b'-' };
         !self.changes(before, after, sign).is_disjoint(&self.changes(from, to, sign))
+    }
+
+    /// Every line that `before..after` added or took out, by file name alone, without white space and as often as it did.
+    /// A file that is no text, and one that came or went, counts as a whole.
+    fn all_changes(&self, from: &str, to: &str) -> BTreeMap<Vec<u8>, usize> {
+        let mut found: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let binary: BTreeSet<Vec<u8>> = {
+            let stat = self.git(&["diff-tree", "-r", "-z", "--numstat", "--no-renames", from, to]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            nul_names(&stat.map(|answer| answer.stdout).unwrap_or_default()).into_iter().filter_map(|line| line.strip_prefix(b"-\t-\t").map(<[u8]>::to_vec)).collect()
+        };
+        let raw = self.git(&["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", from, to]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let parts = nul_names(&raw.map(|answer| answer.stdout).unwrap_or_default());
+        for pair in parts.chunks(2) {
+            let [about, path] = pair else { continue };
+            let about = String::from_utf8_lossy(about);
+            let fields: Vec<&str> = about.split(' ').collect();
+            let (mode, blob, status) = (fields.get(1).unwrap_or(&""), fields.get(3).unwrap_or(&""), fields.get(4).unwrap_or(&""));
+            let mut whole = match *status {
+                "A" | "D" => format!("{status} ").into_bytes(),
+                _ if binary.contains(path) => b"M ".to_vec(),
+                _ if fields.first().is_some_and(|was| was.trim_start_matches(':') != *mode) => format!("mode {mode} ").into_bytes(),
+                _ => continue,
+            };
+            whole.extend_from_slice(path);
+            if binary.contains(path) {
+                whole.extend_from_slice(blob.as_bytes());
+            }
+            *found.entry(whole).or_default() += 1;
+        }
+        let mut patch = self.git(&["diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", from, to]);
+        let patch = patch.stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
+        let (mut file, mut in_hunk) = (Vec::new(), false);
+        for line in patch.split(|byte| *byte == b'\n') {
+            if line.starts_with(b"diff --git ") {
+                (file, in_hunk) = (line.to_vec(), false);
+            } else if line.starts_with(b"@@ ") {
+                in_hunk = true;
+            } else if in_hunk && line.starts_with(b"+") || in_hunk && line.starts_with(b"-") {
+                let plain = line.iter().copied().filter(|byte| !b" \t\r".contains(byte));
+                *found.entry([file.as_slice(), b"\n"].concat().into_iter().chain(plain).collect()).or_default() += 1;
+            }
+        }
+        found
+    }
+
+    /// Is all of `before..after` among what was brought between `from` and `to`?
+    pub fn is_all_in(&self, before: &str, after: &str, from: &str, to: &str) -> bool {
+        let (work, there) = (self.all_changes(before, after), self.all_changes(from, to));
+        !work.is_empty() && work.iter().all(|(what, count)| there.get(what).is_some_and(|found| found >= count))
     }
 
     /// The commit by which `rollback` undid the landing `before..after` on a branch, if any.
@@ -557,11 +627,16 @@ impl<'a> Repo<'a> {
             }
         }
         let _ = fs::remove_dir_all(self.state.join("graph-int"));
-        shown(&mut self.git(&["worktree", "prune"]))?;
+        self.prune()?;
         if !kept.is_empty() {
             out.say(format!("kept, because it may have work that did not land:{kept}"));
         }
         Ok(more)
+    }
+
+    /// Forgets worktrees whose folder is gone. A session in its sandbox leaves that to the driver.
+    pub fn prune(&self) -> Result<(), Failure> {
+        if one_worktree::is_on() { Ok(()) } else { shown(&mut self.git(&["worktree", "prune"])) }
     }
 
     /// Work of the requirement that is not in the commit, or not committed, each with a space before it.

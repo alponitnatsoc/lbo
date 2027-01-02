@@ -132,6 +132,111 @@ for action in ("quit", "terminate"):
     assert frame.count(b"\x1b[?1049h") == frame.count(b"\x1b[?1049l") == 1, frame
     assert b"\x1b[2J" not in frame and b"\x1b[3J" not in frame, frame
 PY
+  # What was decided in the person's name: asked one by one in a terminal, and by lbo-loop before it starts work.
+  cat > "$T/worker" <<X
+#!/bin/sh
+echo worked >> "$T/worked"; exec "$L" loop "done" finished
+X
+  chmod +x "$T/worker"; export LBO_CMD="$T/worker" LBO_POLL_S=1
+  python3 - "$L" "$SKILL/scripts/loop.sh" "$S" "$T/worked" <<'PY'
+import json
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+
+lbo, loop, state, worked = sys.argv[1:]
+log = os.path.join(state, "decisions.jsonl")
+
+
+def given():
+    def one(at, name, **more):
+        return {"at": at, "id": name, "req": "R02", "question": f"question of {name}?", "decision": "APPROVE", "why": "a reason", "by": "decider", "limit": "none", "tip": "1" * 40, **more}
+    critical = {"level": "critical", "by": "judge", "judge": "codex top", "same_provider": False}
+    with open(log, "w") as file:
+        for entry in (one(1, "R02-name"), one(2, "R02-color"), one(3, "R02-files", risk="it could do damage: x", **critical), one(4, "R02-testdiff", risk="it could lose data: y", **critical)):
+            file.write(json.dumps(entry) + "\n")
+    if os.path.exists(worked):
+        os.remove(worked)
+    subprocess.run([lbo, "loop", "run", "again"], check=True, capture_output=True)
+
+
+def decided():
+    with open(log) as file:
+        return {entry["id"]: entry for entry in map(json.loads, file)}
+
+
+def talk(command, answers, **env):
+    """Runs it in a terminal; each answer is typed when the next question is there. What it printed."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(command[0], command, dict(os.environ, **env))
+    data, asked, deadline = b"", 0, time.monotonic() + 40
+    try:
+        while time.monotonic() < deadline:
+            if not select.select([fd], [], [], 0.1)[0]:
+                continue
+            try:
+                chunk = os.read(fd, 8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data += chunk
+            if data.count(b"s = later: ") > asked:
+                if asked < len(answers):
+                    assert not os.path.exists(worked), "a session began before the questions were over"
+                    os.write(fd, answers[asked].encode() + b"\n")
+                asked += 1
+        else:
+            os.kill(pid, 9)
+            raise AssertionError(f"{command} did not exit: {data!r}")
+    finally:
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, (command, status, data)
+    return data.decode().replace("\r\n", "\n")
+
+
+given()
+said = talk([lbo, "review"], ["", "call it blue", "s"])
+assert said.index("question of R02-testdiff?") < said.index("question of R02-files?") < said.index("Low risk:"), said  # the riskiest first
+now = decided()
+assert now["R02-testdiff"]["by"] == "person" and now["R02-testdiff"]["why"] == "accepted the suggestion", now
+assert now["R02-files"]["decision"] == "CHANGE: call it blue" and "your answer waits as a request" in said, said
+assert now["R02-name"]["by"] == now["R02-color"]["by"] == "decider", now
+
+given()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(lbo, [lbo, "exec", "x", "true; npm publish --x"], dict(os.environ))
+text = b""
+while True:
+    try:
+        part = os.read(fd, 8192)
+    except OSError:
+        break
+    if not part:
+        break
+    text += part
+assert os.waitpid(pid, 0)[1] != 0 and b"not confirmed yet: R02-files, R02-testdiff" in text.replace(b"R02-testdiff, R02-files", b"R02-files, R02-testdiff"), text
+
+said = talk([lbo, "review"], ["s", "s", ""])
+now = decided()
+assert now["R02-testdiff"]["by"] == now["R02-files"]["by"] == "judge" and now["R02-name"]["by"] == now["R02-color"]["by"] == "person", now
+
+given()
+said = talk([loop, "claude", "2"], ["", "", ""], LBO_ASK_S="20")
+assert all(entry["by"] == "person" for entry in decided().values()) and os.path.exists(worked), said
+
+given()
+began = time.monotonic()
+said = talk([loop, "claude", "2"], [], LBO_ASK_S="1")  # nobody answers
+assert "later: lbo review shows them again" in said and os.path.exists(worked) and time.monotonic() - began < 20, said
+assert decided()["R02-testdiff"]["by"] == "judge", said
+PY
 else
   echo 'skip pseudo-terminal checks: Python 3 and xterm terminfo required'
 fi

@@ -88,6 +88,7 @@ It also checks internal links. Update affected documentation with the change. No
 | `core/src/front.rs`, `view.rs` | What surrounds every command (lock, notes, refresh), and what a person sees in a terminal for the plain lines that agents get |
 | `core/src/context.rs`, `git.rs`, `config.rs`, `owner.rs`, `sys.rs` | Folders and the project; git; settings and role-file locks; which session owns work; the only `unsafe` code |
 | `core/src/exec.rs`, `proof.rs`, `landing.rs`, `content.rs`, `check_lines.rs` | Running checks, what has passed on which content, and landing |
+| `core/src/check_sandbox.rs`, `outside.rs` | The sandbox for the checks of an unattended loop, and the checks that the person approved to run outside it |
 | `core/src/roles.rs`, `install.rs`, `survey.rs`, `runtime.rs` | Role agents and their files, `setup`, what `init` and `doctor` find, provider sign-in |
 | `core/src/main.rs`, `args.rs` | The list of commands; the options and JSON they are given |
 | `core/src/folders.rs`, `model.rs`, `locate.rs` | Every path to a state file; one type per state file, unknown fields kept; the field a JSON error is about |
@@ -112,6 +113,7 @@ It also checks internal links. Update affected documentation with the change. No
 | [`tests/core.sh`](tests/core.sh), `tests/core/` | Compares `status`, `report` and `stale` with output recorded from the earlier shell version on sample projects |
 | [`tests/writers.sh`](tests/writers.sh), `tests/writers/` | Compares the commands that change the state with recordings of 0.8.1: output, exit code and every state file. `<case>.txt` is a recording, `<case>.meant` the lines that differ on purpose, with reasons |
 | [`tests/state.sh`](tests/state.sh) | What recordings cannot show: commands at the same time, killed commands, damaged and unknown content, loops sharing an account, and the commands added in 0.9.0 |
+| [`tests/overnight.sh`](tests/overnight.sh) | What an unattended loop needs before nobody watches it: attacks by a dishonest session, checks in the sandbox, landings by the driver |
 | [`tools/code.sh`](tools/code.sh) | For work on lbo: lists the parts of a file and prints one, so nobody reads a long file whole |
 | [`docs/`](docs/) | The guides for a person |
 | [`AGENTS.md`](AGENTS.md) | Rules for an agent that changes lbo itself (`CLAUDE.md` only points to it) |

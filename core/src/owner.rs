@@ -94,6 +94,15 @@ pub fn unattended(state: &Path) -> Option<String> {
     })
 }
 
+/// The same for what only the person confirms: while lbo-loop works here, only a terminal shows that it is them, also
+/// when they watch the loop.
+pub fn cannot_confirm(state: &Path) -> Option<String> {
+    let driver = fs::read_to_string(state.join("logs/loop-driver")).unwrap_or_default();
+    let driver = driver.trim_end_matches('\n');
+    let works = !driver.is_empty() && !owner_gone(driver) && !std::io::stdin().is_terminal();
+    unattended(state).or_else(|| works.then(|| "lbo-loop works on this project now, so only a terminal of the person's own counts".to_string()))
+}
+
 /// Did a session of lbo-loop start this, and has it ended? Then the driver may have started another one.
 pub fn session_over() -> bool {
     let set = |name: &str| std::env::var(name).unwrap_or_default();
