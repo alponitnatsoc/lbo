@@ -60,25 +60,9 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let ok = work.approved("testdiff")?;
+    let ok = work.approved(ctx, "testdiff")?;
     if !ok.is_empty() && work.holds(&ok, &integration) {
-        if work.holds(&end, &ok) {
-            asked.clear();
-        } else if which == "all" {
-            let mut seen: HashMap<Bytes, usize> = HashMap::new();
-            for line in changed(&work, &format!("{from}...{ok}")) {
-                if let Some(line) = line.strip_prefix(b"! ") {
-                    *seen.entry(line.to_vec()).or_default() += 1;
-                }
-            }
-            asked.retain(|line| match seen.get_mut(line) {
-                Some(count) if *count > 0 => {
-                    *count -= 1;
-                    false
-                }
-                _ => true,
-            });
-        }
+        take_out(&work, &mut asked, &ok, &end, (which == "all").then_some(from.as_str()));
         if asked.is_empty() {
             out.say(format!("none new: every changed assertion or test was approved in decision {}-testdiff, {}", work.id, work.yes_by("testdiff")?));
             others(out);
@@ -96,6 +80,39 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut Out) -> Result<ExitCode, Failur
     ));
     others(out);
     Ok(ExitCode::from(1))
+}
+
+/// Leaves only what was not there yet at the yes. `from` is where the whole requirement began, when all of it is asked about.
+fn take_out(work: &Work, asked: &mut Vec<Bytes>, yes: &str, end: &str, from: Option<&str>) {
+    if work.holds(end, yes) {
+        asked.clear();
+    } else if let Some(from) = from {
+        let mut seen: HashMap<Bytes, usize> = HashMap::new();
+        for line in changed(work, &format!("{from}...{yes}")) {
+            if let Some(line) = line.strip_prefix(b"! ") {
+                *seen.entry(line.to_vec()).or_default() += 1;
+            }
+        }
+        asked.retain(|line| match seen.get_mut(line) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        });
+    }
+}
+
+/// Did the requirement change assertions or tests, and is the yes that was given at this commit to all of them?
+pub fn rests_on(work: &Work, yes: &str) -> bool {
+    let integration = work.integration();
+    let from = work.start_of(&integration);
+    let mut asked: Vec<Bytes> = changed(work, &format!("{from}...{integration}")).iter().filter_map(|line| line.strip_prefix(b"! ").map(<[u8]>::to_vec)).collect();
+    if asked.is_empty() || yes.is_empty() || !work.holds(yes, &integration) {
+        return false;
+    }
+    take_out(work, &mut asked, yes, &integration, Some(&from));
+    asked.is_empty()
 }
 
 fn printed(work: &Work, args: &[&str], loud: bool) -> Bytes {

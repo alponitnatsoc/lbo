@@ -11,9 +11,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::{ExitCode, Stdio};
 
 use crate::context::Ctx;
+use crate::folders::Folders;
 use crate::landing::{LandingState, Repo, agent_files, array, branch_in, fed, field, nul_list, nul_names, shown, stop_at, strings};
 use crate::out::Out;
-use crate::{Failure, desk, front, git, owner};
+use crate::{Failure, desk, front, git, looks, owner};
 
 fn die<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(Failure::new(1, message))
@@ -147,6 +148,11 @@ fn by_driver(repo: &Repo, tip: &str, want: &str, msg: &str, out: &mut Out) -> Re
     let checks = repo.board().get("feature").map(|feature| strings(feature, "checks")).unwrap_or_default();
     let about = serde_json::json!({"id": repo.fid, "tip": tip, "mode": want, "message": msg, "checks": checks});
     let answer = desk::ask(&repo.state, "land", &about)?;
+    // A second look that lbo-loop asked for before the landing: the person reads it in these records.
+    if !array(&answer.more, "decisions").is_empty() {
+        let folders = Folders { home: repo.ctx.home.clone(), ..looks::folders_of(&repo.state, &repo.root) };
+        super::ask::keep(&folders, &answer.more)?;
+    }
     if answer.code == 0 {
         out.say(answer.said);
         return Ok(());

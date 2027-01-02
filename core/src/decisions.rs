@@ -199,9 +199,34 @@ pub fn decide(folders: &Folders, args: &Args, out: &mut String) -> Result<(), Fa
     Ok(())
 }
 
+/// The requirement that the id of a decision names, as `R08` in `R08-accept`: it may be set aside, or only be a request yet,
+/// while another one is being built. None when it names none (`q1`, `T1-retry`).
+fn requirement_in(folders: &Folders, id: &str) -> Option<String> {
+    let backlog = Backlog::read(folders).ok().flatten().unwrap_or_default();
+    let drafts = std::fs::read_dir(folders.draft("")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    let requests = drafts.filter_map(|name| name.strip_suffix(".request.md").or_else(|| name.strip_suffix(".json")).map(String::from));
+    let known: Vec<String> = backlog.items.iter().map(|item| item.id.clone()).chain(requests).collect();
+    let is_named = |name: &&String| !name.is_empty() && id.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+    if let Some(longest) = known.iter().filter(is_named).max_by_key(|name| name.len()) {
+        return Some(longest.clone());
+    }
+    // These are about nothing but a requirement, also one that lbo does not know yet.
+    if let Some(name) = ["-accept", "-fits"].iter().find_map(|end| id.strip_suffix(end)).filter(|name| !name.is_empty()) {
+        return Some(name.to_string());
+    }
+    // `R08-price`, in a project whose requirements are called R01, R02, ...
+    let letters = |name: &str| {
+        let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        (!letters.is_empty() && letters.len() < name.len() && letters.chars().all(|c| c.is_ascii_alphabetic())).then(|| letters.to_string())
+    };
+    let first = id.split('-').next().unwrap_or_default();
+    let named = letters(first)?;
+    known.iter().any(|name| letters(name).as_ref() == Some(&named)).then(|| first.to_string())
+}
+
 pub fn entry(folders: &Folders, board: &Board, id: &str, now: Seconds) -> Decision {
-    // Whether the proof fits is asked when the requirement is set aside already, so the answer names it itself.
-    let req = id.strip_suffix("-fits").unwrap_or(board.active().unwrap_or_default());
+    let own = requirement_in(folders, id);
+    let req = own.as_deref().unwrap_or(board.active().unwrap_or_default());
     let branch = format!("lbo/{req}/integration");
     Decision {
         at: Some(number(now.0.floor())),
@@ -248,11 +273,14 @@ pub fn from_decider(folders: &Folders, args: &Args, board: &Board, id: &str, now
     if id.ends_with("-review") {
         entry.other.insert("findings".to_string(), seen_findings(board));
     }
+    if args.option("unattended").is_some() {
+        entry.other.insert("provider".to_string(), Value::String(looks::provider(board))); // it may become critical later
+    }
     // Without the person lbo says how much is at stake. When it was not asked, that is not little.
     let unknown = args.option("unattended").map(|_| "how much is at stake was not looked at");
     let critical = args.option("critical").or(unknown).filter(|why| *why != LOW_RISK);
     if let Some(why) = critical {
-        let about = [("level", "critical".to_string()), ("risk", why.to_string()), ("provider", looks::provider(board))];
+        let about = [("level", "critical".to_string()), ("risk", why.to_string())];
         entry.other.extend(about.map(|(name, value)| (name.to_string(), Value::String(value))));
     }
     refuse_in_their_place(folders, args, &entry)?;

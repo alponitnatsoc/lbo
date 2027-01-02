@@ -1,12 +1,15 @@
 //! Approvals given in the person's name: which ones are critical and need a second look by another model, what a
 //! requirement keeps for the person, and what the second look said.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
 use crate::args::file_text;
-use crate::cmd::testdiff::is_test_file;
+use crate::cmd::changes::{self, Work};
+use crate::cmd::testdiff::{self, is_test_file};
 use crate::context::Ctx;
 use crate::decisions;
 use crate::folders::Folders;
@@ -15,7 +18,7 @@ use crate::model::{self, Backlog, Board, Decision, Item, number, text};
 use crate::secrets::hide;
 use crate::store::{Change, Store};
 use crate::time::Seconds;
-use crate::{Failure, lock};
+use crate::{Failure, desk, lock, owner};
 
 /// The approvals that let a requirement land: of changed tests, of files outside its paths, of a finding left as it is.
 const JUDGED: [&str; 3] = ["testdiff", "files", "review"];
@@ -104,6 +107,11 @@ pub fn waits_for_look(decision: &Decision) -> bool {
     decision.by.as_deref() == Some("decider") && decision.is_yes() && is_critical(decision) && decision.id.as_deref().is_some_and(|id| judged(id).is_some())
 }
 
+/// The commit that the second look was given, or is to be given: what was approved, or what lands when it is asked then.
+pub fn seen_commit(decision: &Decision) -> &str {
+    Some(said(decision, "saw")).filter(|saw| !saw.is_empty()).or(decision.tip.as_deref()).unwrap_or_default()
+}
+
 fn refusals(all: &[Decision], id: &str) -> usize {
     all.iter().filter(|one| one.id.as_deref() == Some(id) && is_by_judge(one) && one.decision.starts_with("NO")).count()
 }
@@ -166,6 +174,9 @@ pub fn reserved(state: &Path, fid: &str, what: &str) -> Option<String> {
     texts.iter().find_map(|text| keeps_a_yes(text)).map(|sentence| format!("the requirement says: \"{sentence}\""))
 }
 
+/// Files of a change, each with its mode and object.
+type Files = BTreeMap<String, String>;
+
 // ---- how much is at stake ----------------------------------------------------------------------------
 
 impl Repo<'_> {
@@ -192,21 +203,24 @@ impl Repo<'_> {
         })
     }
 
+    /// The risk that the requirement says it has.
+    fn declared_risk(&self, backlog: &Value) -> Option<String> {
+        let item = array(backlog, "items").iter().find(|item| field(item, "id") == self.fid).and_then(|item| serde_json::from_value::<Item>(item.clone()).ok())?;
+        for (name, what) in [("data_risk", "it could lose data"), ("other_risk", "it could do damage")] {
+            if let Some(risk) = item.risk(name).filter(|risk| !risk.is_empty()) {
+                return Some(format!("{what}: {risk}"));
+            }
+        }
+        let tags = item.other.get("tags").and_then(Value::as_array);
+        tags.is_some_and(|tags| tags.iter().any(|tag| text(tag) == "security")).then(|| "it is about security".to_string())
+    }
+
     /// Why a wrong approval of this requirement would be more than a nuisance; None when it is low risk.
     pub fn why_critical(&self) -> Result<Option<String>, Failure> {
         let backlog = self.backlog().unwrap_or_default();
         let stage = stage_of(&backlog);
-        let item = array(&backlog, "items").iter().find(|item| field(item, "id") == self.fid).and_then(|item| serde_json::from_value::<Item>(item.clone()).ok());
-        if let Some(item) = &item {
-            for (name, what) in [("data_risk", "it could lose data"), ("other_risk", "it could do damage")] {
-                if let Some(risk) = item.risk(name).filter(|risk| !risk.is_empty()) {
-                    return Ok(Some(format!("{what}: {risk}")));
-                }
-            }
-            let tags = item.other.get("tags").and_then(Value::as_array);
-            if tags.is_some_and(|tags| tags.iter().any(|tag| text(tag) == "security")) {
-                return Ok(Some("it is about security".to_string()));
-            }
+        if let Some(risk) = self.declared_risk(&backlog) {
+            return Ok(Some(risk));
         }
         let integration = self.integration();
         let Some(tip) = self.rev(&format!("refs/heads/{integration}^{{commit}}")) else { return Ok(None) };
@@ -221,6 +235,112 @@ impl Repo<'_> {
         Ok(changed.lines().filter(|file| !is_test_file(file.as_bytes())).find(|file| is_sensitive_at(file, stage)).map(|file| format!("it changes {file}")))
     }
 
+    // ---- an approval, looked at again when it has to count ---------------------------------------------
+
+    /// The files of the change up to `commit` that a second look is about, each with its mode and object: the risky code, and
+    /// the tests. All code is risky when the requirement itself says that it has a risk. Texts are not code.
+    fn at_stake(&self, commit: &str) -> Result<(Files, Files), Failure> {
+        let cannot = || Failure::new(1, format!("git could not tell what {} changed up to {commit}", self.fid));
+        let start = self.start_of(&self.integration());
+        let from = self.read(&["merge-base", &start, commit]).ok_or_else(cannot)?;
+        let answer = self.git(&["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", &from, commit]).stdin(Stdio::null()).output();
+        let answer = answer.ok().filter(|answer| answer.status.success()).ok_or_else(cannot)?;
+        let backlog = self.backlog().unwrap_or_default();
+        let (stage, is_all) = (stage_of(&backlog), self.declared_risk(&backlog).is_some());
+        let dangers = self.dangers(&from, commit)?;
+        let (mut risky, mut tests) = (Files::new(), Files::new());
+        let mut parts = answer.stdout.split(|byte| *byte == 0);
+        while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
+            let (about, file) = (String::from_utf8_lossy(about), String::from_utf8_lossy(path).into_owned());
+            let fields: Vec<&str> = about.split(' ').collect();
+            let now = format!("{} {}", fields.get(1).unwrap_or(&""), fields.get(3).unwrap_or(&""));
+            if is_test_file(path) {
+                tests.insert(file, now);
+            } else if !is_text(&file) && (is_all || is_sensitive_at(&file, stage) || dangers.iter().any(|(_, what)| what.strip_prefix(&file).is_some_and(|rest| rest.starts_with(':')))) {
+                risky.insert(file, now);
+            }
+        }
+        Ok((risky, tests))
+    }
+
+    /// Is what the second look saw still what it was? Code that is risky now, or was then, must be the same; for a yes to
+    /// changed tests, the tests it saw too. One that was added later is no part of that yes.
+    fn is_as_seen(&self, what: &str, saw: &str, now: &str) -> Result<bool, Failure> {
+        if self.tree_of(saw).is_empty() {
+            return Ok(false); // git no longer has it
+        }
+        let ((risky, tests), (risky_now, tests_now)) = (self.at_stake(saw)?, self.at_stake(now)?);
+        Ok(risky == risky_now && (what != "testdiff" || tests.iter().all(|(file, was)| tests_now.get(file) == Some(was))))
+    }
+
+    /// Why this yes of a model needs a second look at the work as it is now: how much is at stake is worked out again, since
+    /// the work went on after the yes. None when it counts as it is.
+    pub fn look_due(&self, yes: &Decision) -> Result<Option<String>, Failure> {
+        let id = yes.id.as_deref().unwrap_or_default();
+        let Some((_, what)) = judged(id).filter(|(fid, _)| *fid == self.fid) else { return Ok(None) };
+        if !yes.is_yes() || !matches!(yes.by.as_deref(), Some("decider" | "judge")) {
+            return Ok(None);
+        }
+        if waits_for_look(yes) {
+            return Ok(Some(said(yes, "risk").to_string()));
+        }
+        let Some(risk) = self.why_critical_of(id)? else { return Ok(None) };
+        let now = format!("refs/heads/{}", self.integration());
+        Ok((!is_by_judge(yes) || !self.is_as_seen(what, seen_commit(yes), &now)?).then_some(risk))
+    }
+
+    /// The same, where the work decides itself whether it lands and nobody is there. A session that lbo-loop serves does not
+    /// decide it: lbo-loop looks at its own records, on the commit that lands.
+    pub fn look_missing(&self, yes: &Decision) -> Result<Option<String>, Failure> {
+        if desk::served().is_some() || owner::unattended(&self.state).is_none() {
+            return Ok(None);
+        }
+        self.look_due(yes)
+    }
+
+    /// Does something stand or fall with this yes, and does it cover all of it?
+    fn rests_on(&self, what: &str, yes: &Decision) -> Result<bool, Failure> {
+        let at = yes.tip.as_deref().unwrap_or_default();
+        match what {
+            "review" => {
+                let open = decisions::seen_findings(&Board::read(&folders_of(&self.state, &self.root))?);
+                let seen = yes.other.get("findings").unwrap_or(&Value::Null);
+                let is_covered = |(review, now): (&String, &Value)| seen.get(review) == Some(now);
+                let same = self.same_content(&self.tree_of(at), at, &self.tree_of(&format!("refs/heads/{}", self.integration()))).is_ok();
+                Ok(same && open.as_object().is_some_and(|open| !open.is_empty() && open.iter().all(is_covered)))
+            }
+            "files" => Ok(changes::rests_on(&Work::read(self.project())?, at)),
+            _ => Ok(testdiff::rests_on(&Work::read(self.project())?, at)),
+        }
+    }
+
+    /// Before a landing: each yes that it rests on and that needs a second look gets a new line, with the commit that would
+    /// land, for which `waiting` then asks. The ids, each with its risk. `runtime` works on the project.
+    pub fn ask_again(&self, runtime: &str) -> Result<Vec<(String, String)>, Failure> {
+        let mut raised = Vec::new();
+        if self.fid.is_empty() {
+            return Ok(raised);
+        }
+        let folders = Folders { home: self.ctx.home.clone(), ..folders_of(&self.state, &self.root) };
+        let Some(tip) = self.rev(&format!("refs/heads/{}^{{commit}}", self.integration())) else { return Ok(raised) };
+        for what in JUDGED {
+            let id = format!("{}-{what}", self.fid);
+            let all = decisions::all(&folders)?;
+            let Some(last) = decisions::latest(&all, &id).filter(|last| last.is_yes() && !waits_for_look(last)) else { continue };
+            let Some(risk) = self.look_due(last)?.filter(|_| reserved(&self.state, &self.fid, what).is_none()) else { continue };
+            let given = all.iter().rev().find(|one| one.id.as_deref() == Some(&id) && one.by.as_deref() == Some("decider") && one.is_yes());
+            let Some(given) = given.filter(|_| self.rests_on(what, last).unwrap_or(false)) else { continue };
+            let mut entry = given.clone();
+            let provider = Some(said(given, "provider")).filter(|provider| !provider.is_empty()).unwrap_or(runtime).to_string();
+            let files: Vec<String> = self.at_stake(&tip)?.0.into_keys().take(RISKY_SHOWN).collect();
+            entry.other.extend([("level", json!("critical")), ("risk", json!(risk)), ("provider", json!(provider)), ("saw", json!(tip)), ("risky", json!(files))].map(|(name, value)| (name.to_string(), value)));
+            if save(&folders, last, entry, None)? {
+                raised.push((id, risk));
+            }
+        }
+        Ok(raised)
+    }
+
     /// What to say about an approval that is there but does not count; empty when there is nothing to add.
     pub fn about_look(&self, what: &str) -> String {
         let id = format!("{}-{what}", self.fid);
@@ -232,15 +352,28 @@ impl Repo<'_> {
         if waits_for_look(last) {
             return format!("\n  The Decider said yes, but this is critical ({}), so a top model has to agree. lbo-loop asks it when this session ends: end this session now, without park or halt", said(last, "risk"));
         }
-        if !is_by_judge(last) || last.is_yes() {
+        if last.is_yes() {
+            let Ok(Some(risk)) = self.look_missing(last) else { return String::new() };
+            let since = if is_by_judge(last) { "A second model agreed, but what it saw has changed since" } else { "The Decider said yes when little was at stake" };
+            return format!("\n  {since}. Now it is critical ({risk}), so a top model has to look at the work as it is now. lbo-loop asks it when this session ends and no task is open: end this session now, without park or halt");
+        }
+        if !is_by_judge(last) {
             return String::new();
         }
         let why = last.why.as_deref().unwrap_or_default();
+        if last.waits_for_person() {
+            return format!("\n  It waits for the person: {why}. lbo.sh park \"waits for the person: {id}\", and go on with other work");
+        }
         if is_settled(&all, &id) {
             return format!("\n  Two models disagreed twice, so the safer option holds: no approval. Undo that part (one task), or lbo.sh park \"<reason>\". The last reason: {why}");
         }
         format!("\n  A second model does not agree: {why}\n  Fix that. Or ask the Decider once more, with evidence against it in findings/ask-{id}.md (see {})", last.file.as_deref().unwrap_or_default())
     }
+}
+
+/// A text for people.
+fn is_text(file: &str) -> bool {
+    matches!(file.rsplit('.').next().unwrap_or_default(), "md" | "mdx" | "rst" | "adoc")
 }
 
 /// Sensitive once there are real users.
@@ -291,6 +424,8 @@ pub fn change_file(state: &Path, id: &str) -> PathBuf {
 pub const PACKET_LIMIT: usize = 24_000;
 /// How many left-out parts are named one by one; room for them is kept below the limit.
 const LEFT_OUT_SHOWN: usize = 20;
+/// How many risky files a look that comes at the landing is shown first.
+const RISKY_SHOWN: usize = 50;
 /// What one part of the packet other than the change may take.
 const PART_LIMIT: usize = 3_000;
 
@@ -349,7 +484,7 @@ pub fn packet(root: &Path, state: &Path, asked: &Decision, wanted: &str) -> Pack
         }
         part("The review findings that stay", &findings, &mut left_out);
     }
-    let tip = asked.tip.clone().unwrap_or_default();
+    let tip = seen_commit(asked);
     let approved_tree = git_out(root, &["rev-parse", "-q", "--verify", &format!("{tip}^{{tree}}")]).trim().to_string();
     let mut runs: Vec<(String, String)> = Vec::new();
     for run in crate::proof::records_in(&state.join("logs/runs.jsonl")).iter().filter(|run| field(run, "req") == fid) {
@@ -363,12 +498,13 @@ pub fn packet(root: &Path, state: &Path, asked: &Decision, wanted: &str) -> Pack
         runs.push((String::new(), format!("- on the old code with the new tests, {}: {} ({})", field(red, "cmd"), field(red, "result"), field(red, "why"))));
     }
     part("Checks, the last run of each", &runs.into_iter().map(|(_, said)| said).collect::<Vec<_>>().join("\n"), &mut left_out);
-    // The change as it was when the Decider approved it: work may have gone on since.
+    // The change as it was when the Decider approved it (work may have gone on since), or as it lands when it is asked then.
     let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
     let range = format!("{base}...{tip}");
     let names = git_out(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", &range]);
     let writes: Vec<String> = item.map(|item| item.writes.clone()).unwrap_or_default();
-    let is_about = |file: &str| match what {
+    let is_risky = |file: &str| asked.other.get("risky").and_then(Value::as_array).is_some_and(|risky| risky.iter().any(|one| one.as_str() == Some(file)));
+    let is_about = |file: &str| is_risky(file) || match what {
         "testdiff" => is_test_file(file.as_bytes()),
         "files" => !writes.iter().any(|pattern| crate::sys::pattern_matches(pattern.as_bytes(), file.as_bytes())),
         _ => findings.contains(file),
@@ -427,6 +563,9 @@ pub fn question(ctx: &Ctx, state: &Path, decision: &Decision, packet: &Packet, r
     let id = decision.id.as_deref().unwrap_or_default();
     let all = ctx.root().map(|root| decisions::all(&folders_of(state, &root)).unwrap_or_default()).unwrap_or_default();
     let before = decisions::latest(&all.iter().filter(|one| is_by_judge(one)).cloned().collect::<Vec<_>>(), id).map_or(String::new(), |no| {
+        if no.is_yes() {
+            return " An earlier look agreed, but risky code or a test that it saw has changed since, so its answer does not count any more. Judge the change as it is now.".to_string();
+        }
         format!(" This is the second and last exchange. The first look did not agree: \"{}\". Say whether the Decider's new evidence answers that.", no.why.as_deref().unwrap_or_default())
     });
     let more = if round > 1 { " This is the second packet, with what you asked for as far as it fits; if it is still not enough, the person decides." } else { "" };
@@ -479,7 +618,8 @@ pub fn record(ctx: &Ctx, state: &Path, asked: &Decision, runtime: &str, model: &
     if let Some(wrong) = line("If wrong:") {
         entry.other.insert("if_wrong".to_string(), json!(wrong));
     }
-    if !save(ctx, state, asked, entry, Some((&file, answer)))? {
+    let folders = Folders { home: ctx.home.clone(), ..folders_of(state, &ctx.root()?) };
+    if !save(&folders, asked, entry, Some((&file, answer)))? {
         return Ok(Some(format!("{id} has a newer answer, so this look does not count")));
     }
     Ok(Some(if agrees { format!("{id}: {runtime} {model} agrees. Approved for you, please confirm: lbo review") } else { format!("{id}: {runtime} {model} does not agree: {why}") }))
@@ -496,16 +636,16 @@ pub fn give_up_because(ctx: &Ctx, state: &Path, asked: &Decision, why: &str) -> 
     entry.by = Some("judge".to_string());
     entry.decision = format!("ASK: may this stay? {}", asked.question.as_deref().unwrap_or_default());
     entry.why = Some(why.to_string());
-    save(ctx, state, asked, entry, None).map(|_| ())
+    let folders = Folders { home: ctx.home.clone(), ..folders_of(state, &ctx.root()?) };
+    save(&folders, asked, entry, None).map(|_| ())
 }
 
 /// False when what was asked about is no longer the last word on it: then nothing is saved.
-fn save(ctx: &Ctx, state: &Path, asked: &Decision, mut entry: Decision, answer: Option<(&Path, &str)>) -> Result<bool, Failure> {
-    let folders = Folders { home: ctx.home.clone(), ..folders_of(state, &ctx.root()?) };
+fn save(folders: &Folders, asked: &Decision, mut entry: Decision, answer: Option<(&Path, &str)>) -> Result<bool, Failure> {
     entry.at = Some(number(Seconds::now().0.floor()));
     let held = lock::count();
-    let saved = Store::open(&folders).and_then(|store| {
-        let all = decisions::all(&folders)?;
+    let saved = Store::open(folders).and_then(|store| {
+        let all = decisions::all(folders)?;
         let last = decisions::latest(&all, asked.id.as_deref().unwrap_or_default());
         if last.map(|last| json!(last)) != Some(json!(asked)) {
             return Ok(false);

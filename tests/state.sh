@@ -2163,6 +2163,34 @@ t_look_reserved() {   # what the requirement keeps for the person waits for them
   weaker '{"reserved": true}' "keeps every approval"; ok_alone finish R01-testdiff decider READY; ok_alone decide R01-testdiff "may the line go?" "ASK: may the line go?" "it is yours"; ok_alone park "waits for the person: R01-testdiff"; ok_alone next R02
   ok decisions open; says "R01-testdiff"; ok decide --by person R01-testdiff "may it go?" APPROVE yes; is "$S/decisions.jsonl" 'select(.by == "person") | .decision == "APPROVE"'
 }
+t_look_again() {   # a yes of low risk that became critical, in a loop whose sessions land themselves: it counts after a look at the work as it is now
+  local low='{"data_risk": "none", "other_risk": "none"}'
+  weaker "$low"; no_says "it does not count yet"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"
+  no_alone "The Decider said yes when little was at stake. Now it is critical (it changes src/auth/login.x)" land ff; says "end this session now"
+  looks 1 AGREE; relay claude 2 0; says "R01-testdiff is critical"; cp "$R/look.1" "$T/out"; says "+in"; says "it changes src/auth/login.x"
+  is "$S/decisions.jsonl" "select(.by == \"judge\") | .saw == \"$(git -C "$I" rev-parse HEAD)\" and .level == \"critical\""
+  rm -f "$R/ran"; session 1 ':'; ok loop run again; relay claude 2 0; no_says "takes a second look"   # nothing changed, so nobody is asked again
+  put "$I" src/auth/login.x other login; ok exec check-1 "$CHECK"; no_alone "A second model agreed, but what it saw has changed since" land ff
+  looks 1 DISAGREE; rm -f "$R/ran"; ok loop run again; relay claude 2 0; cp "$R/look.1" "$T/out"; says "An earlier look agreed"; no_alone "A second model does not agree" land ff
+  # no model can look: it waits for the person, whose own yes counts as it always did
+  weaker "$low"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; session 1 ':'; session 2 ':'; relay claude 3 0; says "so it waits for you"; no_alone "It waits for the person: it is critical, and no second model could look at it" land ff
+  ok decide --by person R01-testdiff "may it go?" APPROVE yes; put "$I" src/auth/login.x other login; ok exec check-1 "$CHECK"; ok_alone land ff
+  # with the person there, and while a task is open, nobody is asked
+  weaker "$low"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; ok land ff; says "approved in your name, not by you: R01-testdiff"
+  weaker "$low"; put "$I" src/auth/login.x in login; edit board.json '.tasks[0].status = "READY"'; session 1 ':'; relay claude 2 0; no_says "takes a second look"
+}
+t_look_again_review() {   # a yes to a review finding is to exactly that content: code that changed after it takes the yes with it
+  reviewed performance "$(printf 'src/a.x:1 the list is sorted twice\nCategory: other')"; no_says "it does not count yet"; ok backlog set R01 '{"tags": ["performance"]}'; edit board.json ".feature.reviews.performance.tip = \"$(git -C "$I" rev-parse HEAD)\""; ok exec check-1 "$CHECK"
+  cp "$S/board.json" "$T/board"; put "$I" src/auth/login.x in login; ok exec check-1 "$CHECK"; no_alone "performance: was of other content than what would land" land ff
+  git -C "$I" reset -q --hard HEAD~1; ok backlog set R01 "$RISKY"; ok exec check-1 "$CHECK"; no_alone "The Decider said yes when little was at stake" land ff   # the same code, but the person says now that it is risky
+  ok backlog set R01 '{"other_risk": "none"}'; ok_alone land ff
+}
+t_question_of_its_own() {   # a question belongs to the requirement in its id, not to the one that is being built
+  fresh; ok backlog import "$ITEMS"; ok next R01; ok decide R08-accept "add it?" "ASK: add it?" w; is "$S/decisions.jsonl" '.req == "R08"'; ok decisions; says "R08-accept"; no_says "(R01)"
+  ok decide R02-name q "ASK: which?" w; ok decide R01-name q "ASK: which?" w; ok decide R01 q "ASK: which?" w; ok decide R09-price q "ASK: which?" w; ok decide T1-retry q "ASK: again?" w; ok decide plan q "ASK: go?" w
+  same "R08 R02 R01 R01 R09 R01 R01" "$(jq -r .req "$S/decisions.jsonl" | xargs)" "the requirement of each question"
+  mkdir -p "$S/drafts"; echo x > "$S/drafts/pay-retry.request.md"; ok decide pay-retry-limit q "ASK: how often?" w; same pay-retry "$(tail -1 "$S/decisions.jsonl" | jq -r .req)" "the requirement of a request"
+}
 confirmable() {   # R01 has landed with a critical approval that the person has not seen; R02 changed the same files since
   weaker "$RISKY"; looks 1 AGREE; session 2 '"$L" land ff > /dev/null 2>&1; "$L" loop done finished'; relay claude 3 0; ok gate next; ok close
   edit backlog.json '(.items[] | select(.id == "R02")) |= (.status = "DONE" | .writes = ["src/a.x"] | .checkpoint = {at: 4000000000, before: "x", after: "y", branch: "main", mode: "ff"})'

@@ -44,7 +44,9 @@ first, then each requirement's decisions with its checkpoint and how to undo it.
 **Critical approvals.** A yes to `-testdiff`, `-files` or `-review` can be critical (lbo decides it: a risk of the
 requirement, lost data, access, money, private data). `lbo.sh ask` then also puts it to a top model, of the other provider when it can
 work, before it answers. When that model does not agree, fix what it names, or ask once more with evidence against it in the question
-file. After a second no the safer option holds: undo that part, or park. An approval that the requirement keeps for the person is an
+file. After a second no the safer option holds: undo that part, or park. At `land` the
+risk is worked out again on the commit that would land: a yes that has become critical, or whose second look saw other risky code, is looked at once more
+before it lands. So ask for a yes when the code it is about is done. An approval that the requirement keeps for the person is an
 `ASK:` from the start.
 
 **Examples first.** For `kind: behavior` the first task of a requirement writes only tests: one for each acceptance line that a command can

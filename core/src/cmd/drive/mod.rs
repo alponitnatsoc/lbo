@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::cmd::review;
 use crate::folders::Folders;
+use crate::landing::Repo;
 use crate::model::Decision;
 use crate::context::{Ctx, Project, cksum};
 use crate::out::Out;
@@ -629,6 +630,7 @@ impl<'a> Driver<'a> {
                 }
                 _ => {}
             }
+            self.ask_again()?;
             if rc == 0 && !looks::waiting(&looks::folders_of(&self.setup.state, Path::new("."))).is_empty() {
                 (self.fails, self.stale) = (0, 0); // it ended for the second look
                 continue;
@@ -1075,8 +1077,25 @@ impl<'a> Driver<'a> {
         if self.desk.is_some() {
             return self.look_again(); // at once too, but one that met a usage limit comes here (`judge.rs`)
         }
+        self.ask_again()?;
         let (ctx, state) = (self.ctx, self.setup.state.clone());
         self.looks_in(ctx, &state, &ctx.root().unwrap_or_default())
+    }
+
+    /// In a loop whose sessions land themselves: once the work is done, a yes that became critical after it was given, or
+    /// whose second look saw other code, waits for a look. With records of its own the driver does this at the landing.
+    fn ask_again(&mut self) -> Step {
+        let board = self.board();
+        let is_done = |task: &Value| given(task, "/status").and_then(Value::as_str) == Some("DONE");
+        if self.desk.is_some() || !crate::landing::array(&board, "tasks").iter().all(is_done) {
+            return Ok(());
+        }
+        let project = self.project()?;
+        let runtime = given(&board, "/loop/runtime").and_then(Value::as_str).unwrap_or(&self.runtime).to_string();
+        if let Err(failure) = Repo::new(self.ctx, &project).and_then(|repo| repo.ask_again(&runtime)) {
+            warn(format!("loop: cannot tell whether an approval needs a second look: {}", failure.message))?;
+        }
+        Ok(())
     }
 
     /// The same for the records in `state`, of the repository at `root`.
@@ -1396,11 +1415,11 @@ impl<'a> Driver<'a> {
     }
 }
 
-/// The change as it was when the Decider approved it: work may have gone on since.
+/// The change as it was when the Decider approved it (work may have gone on since), or as it lands when it is asked then.
 fn show_approved(state: &Path, root: &Path, asked: &Decision) {
     let board: Value = model::read(&state.join("board.json")).unwrap_or_default();
     let base = board.pointer("/feature/base").and_then(Value::as_str).unwrap_or_default();
-    let range = format!("{base}...{}", asked.tip.as_deref().unwrap_or_default());
+    let range = format!("{base}...{}", looks::seen_commit(asked));
     let change = git::command(root, &["diff", "--no-ext-diff", "--no-textconv", &range]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|answer| answer.stdout).unwrap_or_default();
     let _ = fs::write(looks::change_file(state, asked.id.as_deref().unwrap_or_default()), secrets::hide(&String::from_utf8_lossy(&change)).as_ref());
 }

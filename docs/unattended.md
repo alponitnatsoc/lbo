@@ -136,6 +136,11 @@ Claude and Codex let no session write there.
   read, and records what they print.
 - **Landings.** At `lbo land` the session waits. `lbo-loop` runs the deciding checks itself, on the old code and on the exact commit that would land,
   and lands that commit. The project's git hooks do not run at such a landing.
+- **How much is at stake, again at the landing.** The Decider may say yes while little is at stake, and risky code can change after that. So before a
+  landing `lbo-loop` works the risk out again, on the exact commit that would land. A yes that is critical now gets its second look at that commit
+  first. A second look counts for what it saw: when risky code changed after it, or a test that it saw, it is asked again. Other code, texts and new test
+  files don't matter, unless the requirement itself says it has a risk: then all its code counts as risky. When no second model answers, the
+  requirement is parked and the reason says how to approve it yourself. Your own yes needs no second look.
 - **Your branch.** When the project's branch moves and `lbo-loop` did not move it, the loop stops, says from where to where, and undoes nothing. That
   is also so for a commit of your own: make those when the loop is done.
 - **Your request.** The text, acceptance lines and checks of each requirement count as they were when the loop started.

@@ -543,7 +543,13 @@ impl Driver<'_> {
             return Ok(Reply::no("lbo-loop was asked about no requirement"));
         }
         match kind {
-            "land" => self.keeping_checks(&id, |driver| driver.land(&id, about)),
+            "land" => {
+                let log = self.desk.as_ref().map(|desk| desk.state.join("decisions.jsonl")).unwrap_or_default();
+                let before = records_in(&log).len();
+                let mut reply = self.keeping_checks(&id, |driver| driver.land(&id, about))?;
+                reply.more.insert("decisions".to_string(), json!(records_in(&log).split_off(before)));
+                Ok(reply)
+            }
             "ask" => self.ask_role(&id, about),
             "accept" => self.accept_draft(&id, about),
             "examples" => self.keeping_checks(&id, |driver| driver.try_examples(&id, about)),
@@ -709,6 +715,10 @@ impl Driver<'_> {
         let (code, said) = self.own(&["verify"])?;
         if code != 0 {
             return self.not_landed(id, &said);
+        }
+        if let Some(reply) = self.looks_at_landing(id)? {
+            self.say(format!("loop: {id} did not land"))?;
+            return Ok(reply);
         }
         let proof = match self.fit_facts() {
             Ok(proof) => proof,

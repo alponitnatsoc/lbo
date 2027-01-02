@@ -20,7 +20,7 @@ mod next;
 pub mod worktrees;
 mod projects;
 mod deferred;
-mod changes;
+pub mod changes;
 mod recover;
 pub mod review;
 mod show;

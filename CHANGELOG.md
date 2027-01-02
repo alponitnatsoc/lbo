@@ -34,6 +34,10 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
   that changes nothing: of the other provider when it can work, else of the same one, and `report` says so. When the two disagree twice, it is not approved.
 - **`lbo review`:** what was decided in your name, in plain words and the riskiest first, for you to keep or to change. `lbo-loop` asks the same
   before it starts work. lbo deploys, publishes and pushes nothing while a critical one is not confirmed.
+- **The risk is worked out again at the landing.** A yes of the Decider that was of low risk when it was given, and is critical on the exact commit
+  that would land, doesn't count until a second model has looked at that commit. The same when risky code, or a test that the second look saw, changed after it;
+  when nothing that matters changed, nobody is asked again. This holds for changed tests, files outside the allowed paths and review findings. When no
+  second model answers, an unattended loop parks the requirement and says why.
 - **A small second look.** lbo builds what the second model sees, without a model: the question and the Decider's answer, the acceptance lines,
   the parts of the change that the approval is about, the checks' results and a list of what was left out, in at most 24,000 characters. The
   model gets only that, and can't read the project. It may answer "not enough" and name what it needs; it gets one more packet. After that the
@@ -85,6 +89,8 @@ DONE means that lbo saw a check fail without the change and pass with it, and th
 
 - **Nothing that waits for you is missing.** "WAITING FOR YOU" lists every parked requirement with its reason, also when the session recorded no
   question. `lbo report` counts only real decisions as taken for you, not questions or second looks.
+- A question is listed under the requirement in its own id: `R08-accept` under R08, also while another requirement is being built, or R08 is only a request.
+  So your answer about a parked requirement is also kept with the commit of that one.
 - An interrupted landing that a hook had changed counts as landed only when all of the work is on the branch.
 - Briefs and the rules of a loop session ask for full paths for files and lbo.sh, and plain names for programs: Claude Code's sandbox refuses
   `/usr/bin/grep`. Clearer answers to `lbo handoff` and `lbo backlog set <id>` without the rest.

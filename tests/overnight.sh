@@ -455,6 +455,90 @@ t_2b_a_command_that_speaks() {   # the command that failed is data too, and a te
   loop 1; not_landed; same "" "$(cat "$T/models")" "models that were asked"; is "$S/backlog.json" '.items[0].status == "PARKED" and (.items[0].parked.reason | test("longer than one look takes in"))'
 }
 
+# ---- a yes of the Decider, looked at again when it lands (bug 1 of RETEST-2027-01-01.md) ------------
+looking() {   # fresh, and what each second look was given is kept in $T/looked.<n>; $1 = more fields of R01 as JSON
+  fresh "${1:-}"; rm -f "$T"/looked.*; mv "$T/session" "$T/session.plain"
+  cat > "$T/session" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"You take a second look"*) printf '%s\n' "$*" > "$T/looked.$(($(grep -c look "$T/models") + 1))" ;; esac
+exec "$T/session.plain" "$@"
+SH
+  chmod +x "$T/session"
+}
+ASK='echo "May the old test go?" > "$S/findings/ask-R01-testdiff.md"; "$L" ask R01-testdiff'
+asked() { same "$1" "$(xargs < "$T/models")" "the models that were asked, in order"; }
+own_log() { find "$DESK/home/projects" -name decisions.jsonl; }
+t_6_a_yes_that_became_critical() {   # the case of the report: the yes came while only tests had changed, and shared code changed next
+  looking; work 'say tests/a_test.sh "true"' "$ASK" 'say src/common/tool.x shared; say src/a.x new' "$LAND"
+  loop 0; on_main new; says "decision R01-testdiff: APPROVE (by the Decider)" "$T/said"; asked "decider look fit"; says "R01-testdiff is critical"; says "it changes src/common/tool.x" "$T/looked.1"; says "+shared" "$T/looked.1"
+  tail -1 "$(own_log)" > "$T/last"; is "$T/last" ".by == \"judge\" and .saw == \"$(git rev-parse main)\" and .level == \"critical\""; tail -1 "$S/decisions.jsonl" > "$T/last"; is "$T/last" '.by == "judge" and .level == "critical"'
+  ok review; says "Critical:"
+  looking; printf 'Decision: DISAGREE\nWhy: the old test guards the shared tool\nIf wrong: it breaks\n' > "$T/look"   # and its no keeps it from landing
+  work 'say tests/a_test.sh "true"' "$ASK" 'say src/common/tool.x shared; say src/a.x new' "$LAND"; loop 1; not_landed; asked "decider look"; says "A second model does not agree: the old test guards the shared tool" "$T/said"
+}
+t_6_files_that_became_critical() {   # the same for a yes to files outside its paths
+  looking '{"writes": ["src/**"]}'; work 'say other/x.txt x; echo "May it change?" > "$S/findings/ask-R01-files.md"; "$L" ask R01-files; say src/auth/login.x in; say src/a.x new' "$LAND"
+  loop 0; on_main new; asked "decider look fit"; says "it changes src/auth/login.x" "$T/looked.1"
+  # a squash: the look is at the one commit that lands, and a second try, which makes another commit of the same content, asks nobody again
+  looking '{"writes": ["src/**"]}'; edit backlog.json '.land = "squash"'; sed -i.bak 's/cat "$T\/fit"/cat "$T\/fit"; echo FITS > "$T\/fit"/' "$T/session.plain"; : > "$T/fit"
+  work 'say other/x.txt x; echo "May it change?" > "$S/findings/ask-R01-files.md"; "$L" ask R01-files; say src/auth/login.x in; say src/a.x new; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" land squash one; echo "first: $?"; "$L" land squash "one commit"; "$L" gate next; "$L" close'
+  loop 0; on_main new; says "first: 1" "$T/said"; asked "decider look fit fit"; same "one commit" "$(git log -1 --format=%s)" "the squash commit"
+}
+t_6_a_review_that_became_critical() {   # a yes to a finding is to exactly that code, so only what counts as text can still change after it; that can make it critical too
+  looking '{"tags": ["performance"]}'; edit backlog.json '.docs = ["docs/**"]'; printf 'Verdict: FINDINGS 1\nsrc/a.x:1 sorted twice\nCategory: other\n' > "$T/review"
+  work 'say src/a.x new; "$L" ask R01 performance; echo "May it stay?" > "$S/findings/ask-R01-review.md"; "$L" ask R01-review; say docs/billing/x.md text; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" gate next; "$L" land ff; "$L" gate next; "$L" close' 
+  loop 0; on_main new; asked "review decider look fit"; says "it changes docs/billing/x.md" "$T/looked.1"; says "sorted twice" "$T/looked.1"
+}
+t_6_a_second_look_that_became_old() {   # it counts for what it saw: risky code that changed after it, or a test that it saw, is looked at again
+  local later
+  for later in 'say src/common/tool.x other' 'say src/auth/login.x in' 'say tests/a_test.sh ": nothing at all"'; do
+    looking; export later; work 'say src/common/tool.x shared; say tests/a_test.sh "true"' "$ASK" 'cp "$T/models" "$T/models.first"; eval "$later"; say src/a.x new' "$LAND"
+    loop 0; on_main new; same "decider look" "$(xargs < "$T/models.first")" "the models asked at once"; asked "decider look look fit"; says "An earlier look agreed" "$T/looked.2"; no_says "did not agree" "$T/looked.2"
+    tail -1 "$(own_log)" > "$T/last"; is "$T/last" ".by == \"judge\" and .saw == \"$(git rev-parse main)\""
+  done
+}
+t_6_nothing_that_matters_changed() {   # other code, a text and a new test after the second look: nobody is asked again, nor at a second try to land
+  looking; work 'say src/common/tool.x shared; say tests/a_test.sh "true"' "$ASK" 'say src/a.x new; say src/z.x z; say docs/auth.md text; say tests/b_test.sh "grep -q new src/a.x"' "$LAND"; edit backlog.json '.docs = ["docs/**"]'
+  loop 0; on_main new; asked "decider look fit"
+  looking '{"data_risk": "none", "other_risk": "users could see the data of others"}'   # the requirement says it of all its code
+  work 'say src/a.x new; say tests/a_test.sh "true"' "$ASK" 'say docs/x.md text' "$LAND"; edit backlog.json '.docs = ["docs/**"]'; loop 0; on_main new; asked "decider look fit"
+  looking '{"data_risk": "none", "other_risk": "users could see the data of others"}'
+  work 'say src/a.x newer; say tests/a_test.sh "true"' "$ASK" 'say src/a.x new' "$LAND"; loop 0; on_main new; asked "decider look look fit"
+}
+t_6_no_second_model() {   # nobody can look at it: it is parked with the reason, and the person's own yes lets it land without another question
+  looking; : > "$T/look"; work 'say tests/a_test.sh "true"' "$ASK" 'say src/common/tool.x shared; say src/a.x new' "$LAND"
+  loop 1; not_landed; says "R01 is set aside: the Decider's yes R01-testdiff needs a second look at what would land"; is "$S/backlog.json" '.items[0].status == "PARKED" and (.items[0].parked.reason | test("it changes src/common/tool.x") and test("no second model could look at it") and test("decide --by person R01-testdiff"))'
+  ok decisions open; says "R01-testdiff"; says "no second model could look at it"
+  ok decide --by person R01-testdiff "May it stay?" APPROVE "I looked at it"; ok backlog requeue R01; : > "$T/models"
+  printf '%s\n' '"$L" next R01; "$L" wt _int; "$L" verify; "$L" gate next; "$L" land ff; "$L" gate next; "$L" gate next; "$L" close' > "$T/work"; loop 0; on_main new; asked fit
+}
+t_6_a_yes_that_stays_low() {   # of low risk when it is given and when it lands: no extra question
+  looking; work 'say tests/a_test.sh "true"' "$ASK" 'say src/a.x new; say src/z.x z' "$LAND"; loop 0; on_main new; asked "decider fit"; no_says "is critical"; same "" "$(jq -r 'select(.level) | .id' "$(own_log)")" "critical records"
+  looking; work 'say tests/a_test.sh "true"' "$ASK" 'say tests/a_test.sh "grep -q . src/a.x"; say src/common/tool.x shared; say src/a.x new' "$LAND"   # the old test is back, so the yes lets nothing land
+  loop 0; on_main new; asked "decider fit"
+}
+
+t_6_a_usage_limit_at_the_landing() {   # the look at the landing meets a usage limit: it is asked again after the reset, and then it lands
+  looking; mkdir -p "$T/bin" "$T/claude"; echo '{"permissions":{"allow":["Bash"]}}' > "$T/claude/settings.json"; date +%s > "$T/clock"; echo 10 > "$T/used"
+  cat > "$T/bin/claude" <<'SH'
+#!/usr/bin/env bash
+at() { jq -nr "$(cat "$T/clock") + $1 | gmtime | strftime(\"%b %d at %I:%M%p (UTC)\") | sub(\"AM\"; \"am\") | sub(\"PM\"; \"pm\") | gsub(\" 0\"; \" \")"; }
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'; exit ;;
+  "-p /usage") jq -n --arg t "You use your subscription
+
+Current session: $(cat "$T/used")% used · 1m of 5h · resets $(at 600)
+Current week (all models): 20% used · day 7 of 7 · resets $(at 259200)" '{result: $t}'; exit ;;
+esac
+case "$*" in *"You take a second look"*) if [ ! -e "$T/met" ]; then : > "$T/met"; echo 100 > "$T/used"; exit 1; fi ;; esac
+exec "$T/session" "$@"
+SH
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/codex"; printf '#!/bin/sh\necho $(($(cat "%s/clock") + $1)) > "%s/clock"; echo 10 > "%s/used"\n' "$T" "$T" "$T" > "$T/nap"; chmod +x "$T/bin/claude" "$T/bin/codex" "$T/nap"
+  printf '%s\n' 'if [ "$(grep -c . "$T/sessions")" = 1 ]; then' "${BUILD/wt _int/wt _int > /dev/null}" 'say tests/a_test.sh true' "$ASK" 'say src/common/tool.x shared; say src/a.x new; "$L" finish T1 DONE; "$L" verify; fi; "$L" flow; cp "$T/said" "$T/said.$(grep -c . "$T/sessions")"' > "$T/work"
+  PATH=$T/bin:$PATH CLAUDE_CONFIG_DIR=$T/claude LBO_PROMPT="go on" LBO_USAGE_WAIT_S=0 LBO_CLOCK_CMD="cat $T/clock" LBO_SLEEP_CMD="$T/nap" LBO_POLL_S=1 "$SKILL/scripts/loop.sh" claude 3 --unattended > "$T/out" 2>&1
+  same 2 "$(grep -c "takes a second look" "$T/out")" "how often it was asked"; says "a top model has to agree" "$T/said.1"; on_main new; same 2 "$(grep -c . "$T/sessions")" "sessions"; asked "decider look fit"
+}
+
 # ---- running them --------------------------------------------------------------------------------
 if [ -n "${ONLY:-}" ]; then
   T=$(cd "$(mktemp -d)" && pwd -P); export T; export HOME=$T/user; mkdir -p "$HOME"; trap 'cd /; rm -rf "${T:?}"' EXIT; : > "$T/out"

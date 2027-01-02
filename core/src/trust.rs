@@ -239,7 +239,9 @@ impl Repo<'_> {
         let Some(yes) = decisions::latest(&all, &format!("{}-{what}", self.fid)) else { return false };
         let at = yes.tip.clone().unwrap_or_default();
         let whose = yes.is_by_person() || (what == "review" && decisions::is_separate(yes) && !looks::waits_for_look(yes) && looks::reserved(&self.state, &self.fid, what).is_none());
-        yes.is_yes() && whose && !at.is_empty() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(tip)).is_ok()
+        let counts = yes.is_yes() && whose && !at.is_empty() && self.same_content(&self.tree_of(&at), &at, &self.tree_of(tip)).is_ok();
+        // when it can't be worked out again how much is at stake, it does not count
+        counts && matches!(self.look_missing(yes), Ok(None))
     }
 
     // ---- a check that failed without the change ----------------------------------------------------

@@ -199,6 +199,34 @@ impl Driver<'_> {
         Ok(looked)
     }
 
+    /// Before a landing: how much is at stake is worked out again on the exact commit that lands. A yes of the Decider that is
+    /// critical now, and that no second model saw with this code, is looked at first. A reply when nobody could: then the
+    /// requirement is set aside. A no keeps it from landing in `land` itself.
+    pub(super) fn looks_at_landing(&mut self, id: &str) -> Step<Option<Reply>> {
+        let Some(desk) = &self.desk else { return Ok(None) };
+        let ctx = Ctx { home: desk.home.clone(), skill_dir: self.ctx.skill_dir.clone(), source_dir: self.ctx.source_dir.clone(), script: self.ctx.script.clone() };
+        let project = Project { root: desk.repo.clone(), state: desk.state.clone() };
+        let raised = match Repo::new(&ctx, &project).and_then(|repo| repo.ask_again(&self.runtime)) {
+            Ok(raised) => raised,
+            Err(failure) => return Ok(Some(Reply::no(format!("lbo-loop could not work out again how much is at stake, so {id} did not land: {}", failure.message)))),
+        };
+        if raised.is_empty() {
+            return Ok(None);
+        }
+        self.look_again()?;
+        let Some(desk) = &self.desk else { return Ok(None) };
+        let all = decisions::all(&desk.folders()).unwrap_or_default();
+        let open = raised.iter().find_map(|(about, risk)| Some((about, risk, decisions::latest(&all, about).filter(|last| last.waits_for_person())?)));
+        let Some((about, risk, last)) = open else { return Ok(None) };
+        let reason = format!(
+            "the Decider's yes {about} needs a second look at what would land, as {risk}, and nobody could give it: {}. Nothing landed. To say it yourself: lbo decide --by person {about} \"May it stay?\" \"APPROVE\" \"<why>\", then lbo backlog requeue {id}",
+            last.why.as_deref().unwrap_or_default()
+        );
+        desk.set_item(id, |item| super::desk::park_item(item, &reason)).or_else(|failure| fail(1, format!("loop: {}", failure.message)))?;
+        self.say(format!("loop: {id} is set aside: {reason}"))?;
+        Ok(Some(Reply::park(&reason, format!("{id} did not land: {reason}. lbo-loop sets it aside. Go on with other work"))))
+    }
+
     /// What the session gets: the answer, and the driver's records of it.
     fn told(&mut self, id: &str, role: &str, file: &str, text: &str, before: usize) -> Step<Reply> {
         let Some(desk) = &self.desk else { return Ok(Reply::no("")) };
