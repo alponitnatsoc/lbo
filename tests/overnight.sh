@@ -486,7 +486,7 @@ t_6_files_that_became_critical() {   # the same for a yes to files outside its p
 }
 t_6_a_review_that_became_critical() {   # a yes to a finding is to exactly that code, so only what counts as text can still change after it; that can make it critical too
   looking '{"tags": ["performance"]}'; edit backlog.json '.docs = ["docs/**"]'; printf 'Verdict: FINDINGS 1\nsrc/a.x:1 sorted twice\nCategory: other\n' > "$T/review"
-  work 'say src/a.x new; "$L" ask R01 performance; echo "May it stay?" > "$S/findings/ask-R01-review.md"; "$L" ask R01-review; say docs/billing/x.md text; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" gate next; "$L" land ff; "$L" gate next; "$L" close' 
+  work 'say src/a.x new; "$L" ask R01 performance; echo "May it stay?" > "$S/findings/ask-R01-review.md"; "$L" ask R01-review; say docs/billing/x.md text; "$L" finish T1 DONE; "$L" verify; "$L" gate next; "$L" gate next; "$L" gate next; "$L" land ff; "$L" gate next; "$L" close'
   loop 0; on_main new; asked "review decider look fit"; says "it changes docs/billing/x.md" "$T/looked.1"; says "sorted twice" "$T/looked.1"
 }
 t_6_a_second_look_that_became_old() {   # it counts for what it saw: risky code that changed after it, or a test that it saw, is looked at again
